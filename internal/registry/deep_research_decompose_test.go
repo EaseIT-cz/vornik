@@ -51,12 +51,16 @@ func TestDeepResearchDecomposeShape(t *testing.T) {
 	if !ok || syn.Role != "writer" {
 		t.Fatalf("deep-research synthesize step missing or wrong role: %+v", syn)
 	}
-	if syn.OnSuccess != "publish" {
-		t.Errorf("synthesize on_success = %q; want publish", syn.OnSuccess)
+	// The report is the deliverable: the host-local publish tail left the
+	// product (https://docs.vornik.io, Amendment 2026-11-28), so a new
+	// install's deep research no longer ends FAILED for want of the service.
+	if syn.OnSuccess != "done" {
+		t.Errorf("synthesize on_success = %q; want done", syn.OnSuccess)
 	}
-	pub, ok := deep.Steps["publish"]
-	if !ok || pub.Role != "publisher" {
-		t.Fatalf("deep-research publish step missing or wrong role: %+v", pub)
+	for id, st := range deep.Steps {
+		if st.Role == "publisher" {
+			t.Errorf("deep-research step %q runs on a publisher role, which no install ships", id)
+		}
 	}
 
 	// The leaf: a single bounded researcher pass, no decomposition.

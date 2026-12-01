@@ -673,7 +673,7 @@ func runBenchAgentRun(cmd *cobra.Command, _ []string) error {
 	// check needs, so its journal's power block stays zero (§9.2).
 	var power agentbench.PowerCheck
 	if !preReg.IsMeasurement() {
-		power, err = agentbench.CheckPower(preReg.SigmaD, preReg.SigmaN, preReg.TargetDelta, availablePairs)
+		power, err = agentbench.CheckPowerAt(preReg.SigmaD, preReg.SigmaN, preReg.TargetDelta, availablePairs, preReg.Alpha)
 		if err != nil {
 			return err
 		}
@@ -1235,7 +1235,7 @@ func runBenchAgentReport(cmd *cobra.Command, args []string) error {
 	p := j.Manifest.Power
 	if p.SigmaD > 0 {
 		_, _ = fmt.Fprintf(w, "sigma_d\t%.4f (n=%d)\n", p.SigmaD, p.SigmaN)
-		_, _ = fmt.Fprintf(w, "resolvable delta\t%.4f at %d pairs\n", p.ResolvableDelta, p.AvailablePairs)
+		_, _ = fmt.Fprintln(w, resolvableLine(p))
 	}
 	printScoreCoverage(w, j.TaskScores)
 	return w.Flush()
@@ -2098,4 +2098,10 @@ func releaseTaskSetsUnreleased(publishedOK bool, paths ...string) error {
 			"or pass --published-task-set to run anyway and record that in the journal", p)
 	}
 	return nil
+}
+
+// resolvableLine is the report's resolvable-delta row, naming the α the run
+// was sized at (#931): the same floor means less at a stricter α.
+func resolvableLine(p agentbench.PowerCheck) string {
+	return fmt.Sprintf("resolvable delta\t%.4f at %d pairs, alpha %g", p.ResolvableDelta, p.AvailablePairs, p.EffectiveAlpha())
 }

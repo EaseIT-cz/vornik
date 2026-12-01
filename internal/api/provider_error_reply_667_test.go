@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -90,24 +89,30 @@ func TestOllamaBuffered667_NoProviderText(t *testing.T) {
 	}
 }
 
+// lastDoneReason667 reads a streamed error back as "error: <code>: <message>"
+// for the assertions below. Since #960 an error before any text is the
+// buffered HTTP error (respondError's {"error": {"code", "message"}}), not
+// a done:true frame; this rebuilds the same string from it.
 func lastDoneReason667(t *testing.T, rr *httptest.ResponseRecorder) string {
 	t.Helper()
-	scanner := bufio.NewScanner(rr.Body)
-	var last struct {
-		Done       bool   `json:"done"`
-		DoneReason string `json:"done_reason"`
+	var body struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
 	}
-	for scanner.Scan() {
-		_ = json.Unmarshal(scanner.Bytes(), &last)
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil || body.Error.Code == "" {
+		t.Fatalf("status %d, body %q: want the HTTP error envelope", rr.Code, rr.Body.String())
 	}
-	if !last.Done {
-		t.Fatal("the error frame must have done:true")
+	msg := body.Error.Message
+	if !strings.HasPrefix(msg, body.Error.Code) {
+		msg = body.Error.Code + ": " + msg
 	}
-	return last.DoneReason
+	return "error: " + msg
 }
 
-// Streamed errors: the final frame names the code once and carries no
-// provider text.
+// Streamed errors before any text (the HTTP error since #960): the reply
+// names the code once and carries no provider text.
 func TestOllamaStream667_NoProviderText(t *testing.T) {
 	unhealthy := &chat.ModelUnhealthyError{Route: "r1", Model: "m1", State: "open", OpenSince: time.Unix(0, 0).UTC()}
 	overflow := &chat.RouteOverflowError{Route: "r1", Depth: 4, Waited: time.Second}

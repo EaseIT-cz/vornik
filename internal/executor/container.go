@@ -542,6 +542,9 @@ func (e *Executor) executeAgentStep(ctx context.Context, task *persistence.Task,
 	// (resolveRoleToolBudget) and the tool-audit count (persistToolAuditFromResult);
 	// left zero so the three columns stay NULL for non-agent paths.
 	var agentStamp agentBudgetStamp
+	if plan != nil && plan.workflow != nil {
+		agentStamp.WorkflowID = plan.workflow.ID // migration 266, GitHub #954
+	}
 	// taintStamp carries the migration-137 taint-lineage columns stamped on the
 	// outcome row for agent steps only. Populated from persistToolAuditFromResult's
 	// StepTaint classification at both the warm and ephemeral call sites; left
@@ -867,6 +870,15 @@ func (e *Executor) executeAgentStep(ctx context.Context, task *persistence.Task,
 	// Warm path: reuse a warm container if the role policy allows it.
 	// Falls back to ephemeral container if the warm pool is exhausted.
 	isReplay := counterfactual.ExtractPayload(task.Payload).IsReplay
+	// GitHub #953: a warm role's running container keeps its static tool
+	// budget, so a step's maxToolIterations cannot reach it (also when the
+	// warm pool is exhausted and the step falls through to an ephemeral spawn:
+	// stepToolBudget keeps warm roles static, as resolveRoleToolBudget does).
+	if roleConfig.RuntimePolicy == "warm" && step.MaxToolIterations > 0 {
+		e.logger.Warn().Str("execution_id", execution.ID).Str("step", stepID).Str("role", step.Role).
+			Int("max_tool_iterations", step.MaxToolIterations).
+			Msg("tool_budget: the step's maxToolIterations is ignored: a warm role keeps its static budget")
+	}
 	if roleConfig.RuntimePolicy == "warm" && e.warmPool != nil && !isReplay {
 		cid, result, werr := e.executeWarmAgentStep(ctx, task, execution, plan, stepID, roleConfig, input, workspaceDir, timeout, stepStart, preStepArtifactSnapshot)
 		if werr == nil {
@@ -894,6 +906,7 @@ func (e *Executor) executeAgentStep(ctx context.Context, task *persistence.Task,
 				}
 				taintStampVal = e.taintStampFromStep(stepTaint)
 				e.recordLLMUsageFromResult(ctx, task, execution, stepID, step.Role, effectiveModel, result)
+				agentStamp.TestVerdict = testVerdictFromResult(result) // GitHub #954
 			}
 			// Output-shape contract applies to warm runs too; missing
 			// required keys downgrade the apparent success into an
@@ -982,7 +995,19 @@ func (e *Executor) executeAgentStep(ctx context.Context, task *persistence.Task,
 		// a checkpoint-retry (not the tighter autonomy cap). Coupled with the
 		// step-timeout twin in workflow.go via the same helper.
 		autonomousTask := e.budgetAutonomous(ctx, task)
-		if eff, inject := resolveRoleToolBudget(roleConfig, toolbudget.Tier(budgetTier),
+		// GitHub #951: the task's starting commit, so the tester can check the
+		// task kept the public API it started with. Not applicable without a
+		// worktree; a git failure is logged, since the check would otherwise
+		// vanish for this run without a trace.
+		if plan != nil && plan.worktreeDir != "" {
+			if base, berr := taskBaseCommit(ctx, projectRootFromWorktree(plan.worktreeDir), task.ID); berr != nil {
+				e.logger.Warn().Err(berr).Str("execution_id", execution.ID).Str("step", stepID).
+					Msg("task base commit: not computed; the tester's API check is skipped for this step")
+			} else if base != "" {
+				extraEnv["VORNIK_TASK_BASE_COMMIT"] = base
+			}
+		}
+		if eff, inject := stepToolBudget(step.MaxToolIterations, roleConfig, toolbudget.Tier(budgetTier),
 			autonomousTask, e.config.ToolBudget); inject {
 			extraEnv["VORNIK_MAX_TOOL_ITERATIONS"] = strconv.Itoa(eff)
 			e.metrics.RecordToolBudgetResolved(step.Role, budgetTier)
@@ -1198,6 +1223,7 @@ func (e *Executor) executeAgentStep(ctx context.Context, task *persistence.Task,
 		taintStampVal = e.taintStampFromStep(stepTaint)
 		e.recordLLMUsageFromResult(ctx, task, execution, stepID, step.Role, effectiveModel, rawResultBytes)
 		e.stampMemoryPeak(&agentStamp, rawResultBytes, step.Role, execution.ID, stepID)
+		agentStamp.TestVerdict = testVerdictFromResult(rawResultBytes)
 	} else {
 		e.logger.Warn().Str("execution_id", execution.ID).Str("step", stepID).
 			Msg("audit: result.json is empty or missing — no audit entries")

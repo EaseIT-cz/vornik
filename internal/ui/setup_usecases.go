@@ -17,9 +17,13 @@ type SetupUseCase struct {
 // setupUseCases is the design's list, in its order (§ Primary Use-Case
 // Decision): generic assistant, then companion. The automated-development
 // template does not exist yet (Slice 3), so it is not offered.
+//
+// The personal assistant is assistant-project, the id the quickstart seeds
+// from configs/projects: creating "assistant" from the same template
+// collided with the seeded swarm file (#947).
 func (s *Server) setupUseCases(dispatcher string) []SetupUseCase {
 	cases := []SetupUseCase{
-		{Key: "assistant", Title: "A personal assistant", Body: "Answers questions, drafts text, keeps reminders and runs small jobs for you.", Slug: "personal-assistant", ProjectID: "assistant", DisplayName: "Personal Assistant"},
+		{Key: "assistant", Title: "A personal assistant", Body: "Answers questions, drafts text, keeps reminders and runs small jobs for you.", Slug: "personal-assistant", ProjectID: "assistant-project", DisplayName: "Personal Assistant"},
 		{Key: "companion", Title: "A companion for your coding agent", Body: "Gives Claude Code or Codex long-term memory and background reviews.", Slug: "companion", ProjectID: "companion", DisplayName: "Companion"},
 	}
 	for i := range cases {

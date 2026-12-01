@@ -10147,4 +10147,21 @@ CREATE INDEX IF NOT EXISTS idx_companion_key_oidc_trusts_key ON companion_key_oi
 		// if a later version rolls back.
 		Down: ``,
 	},
+	{
+		Version: 266,
+		Name:    "execution_step_outcomes_test_verdict_workflow_id",
+		// GitHub #954 (instincts-learn-from-visible-tests design): the verdict
+		// a step reports about the project's own tests, and the workflow it
+		// ran in. Nullable: rows written before this have neither, and mine as
+		// they always did.
+		Up: `
+ALTER TABLE execution_step_outcomes ADD COLUMN IF NOT EXISTS test_verdict TEXT
+    CHECK (test_verdict IS NULL OR test_verdict IN ('passed', 'failed'));
+ALTER TABLE execution_step_outcomes ADD COLUMN IF NOT EXISTS workflow_id TEXT;
+`,
+		Down: `
+ALTER TABLE execution_step_outcomes DROP COLUMN IF EXISTS workflow_id;
+ALTER TABLE execution_step_outcomes DROP COLUMN IF EXISTS test_verdict;
+`,
+	},
 }

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"vornik.io/vornik/internal/untrusted"
+
 	"vornik.io/vornik/internal/persistence"
 )
 
@@ -18,6 +20,7 @@ const (
 	RefusalCodeParse          = "parse_error"
 	RefusalCodeValidator      = "validator_error"
 	RefusalCodeInertTimeout   = "step_timeout_exceeds_wall_clock"
+	RefusalCodePromptBudget   = "step_prompt_over_budget"
 	priorRefusalWindow        = 30 * 24 * time.Hour
 	priorRefusalCandidatePage = 20
 	// Bounds on what reaches the assistant's intent.
@@ -27,7 +30,7 @@ const (
 
 // RefusalCodes returns the declared pre-trial refusal codes.
 func RefusalCodes() []string {
-	return []string{RefusalCodeParse, RefusalCodeValidator, RefusalCodeInertTimeout}
+	return []string{RefusalCodeParse, RefusalCodeValidator, RefusalCodeInertTimeout, RefusalCodePromptBudget}
 }
 
 // refusalReason is the one way a refusal reason is written: "<code>: <detail>".
@@ -60,7 +63,12 @@ type PriorRefusalInfo struct {
 // trial — and returns the first whose newest trial carries refusal reasons.
 // A replay-gate failure is not a refusal and is skipped. nil, nil means none;
 // an error means the lookup failed, which is not the same thing.
-func PriorRefusal(ctx context.Context, cands persistence.WorkflowHealingCandidateRepository, trials persistence.WorkflowHealingTrialRepository, projectID, workflowID string, now time.Time) (*PriorRefusalInfo, error) {
+//
+// scrub, when non-nil, is applied to each reason's detail (the text after its
+// daemon-written "<code>: " prefix) BEFORE the reason is cut, so a secret
+// straddling the cut leaves no fragment (config-assistant design §6.3.4e
+// item 4a, GitHub #930). The details embed values a model wrote.
+func PriorRefusal(ctx context.Context, cands persistence.WorkflowHealingCandidateRepository, trials persistence.WorkflowHealingTrialRepository, projectID, workflowID string, now time.Time, scrub func(string) string) (*PriorRefusalInfo, error) {
 	if cands == nil || trials == nil {
 		return nil, nil
 	}
@@ -86,7 +94,7 @@ func PriorRefusal(ctx context.Context, cands persistence.WorkflowHealingCandidat
 		// Every trial of the candidate, newest first — a candidate re-trialled
 		// after a refusal (trial_failed is not terminal) keeps the refusal in
 		// an older trial (review a6ff F4).
-		if info := newestRefusalTrial(c.ID, trs, cutoff); info != nil {
+		if info := newestRefusalTrial(c.ID, trs, cutoff, scrub); info != nil {
 			return info, nil
 		}
 	}
@@ -98,7 +106,7 @@ func PriorRefusal(ctx context.Context, cands persistence.WorkflowHealingCandidat
 //
 // Only FINISHED trials count: the window is on finished_at, and a failed
 // trial with no finish time is anomalous, not a refusal to report.
-func newestRefusalTrial(candidateID string, trs []*persistence.HealingTrial, cutoff time.Time) *PriorRefusalInfo {
+func newestRefusalTrial(candidateID string, trs []*persistence.HealingTrial, cutoff time.Time, scrub func(string) string) *PriorRefusalInfo {
 	var finished []*persistence.HealingTrial
 	for _, tr := range trs {
 		if tr != nil && tr.Verdict == persistence.HealingTrialFailed && tr.FinishedAt != nil {
@@ -132,7 +140,7 @@ func newestRefusalTrial(candidateID string, trs []*persistence.HealingTrial, cut
 			if len(reasons) == maxPriorRefusalReasons {
 				break
 			}
-			reasons = append(reasons, boundReason(r))
+			reasons = append(reasons, boundReason(scrubReasonDetail(r, scrub)))
 		}
 		if len(reasons) > 0 {
 			return &PriorRefusalInfo{CandidateID: candidateID, RefusedAt: at, Reasons: reasons}
@@ -147,6 +155,18 @@ func candidateTime(c *persistence.HealingCandidate) time.Time {
 		return time.Time{}
 	}
 	return c.CreatedAt
+}
+
+// scrubReasonDetail scrubs the detail of a "<code>: <detail>" reason and keeps
+// the code, which the daemon wrote and Constraint's timeout rule reads.
+func scrubReasonDetail(r string, scrub func(string) string) string {
+	if scrub == nil {
+		return r
+	}
+	if i := strings.Index(r, ": "); i >= 0 && isRefusalReason(r) {
+		return r[:i+2] + scrub(r[i+2:])
+	}
+	return scrub(r)
 }
 
 // boundReason flattens newlines and cuts a reason to the rune bound: the
@@ -175,6 +195,10 @@ func (p *PriorRefusalInfo) Constraint() string {
 			break
 		}
 	}
+	// The reasons carry values a model wrote, so they are data inside an
+	// untrusted block; the framing and the rule are the daemon's and stay
+	// outside it (design §6.3.4e item 4a).
 	return fmt.Sprintf("A previous candidate for this workflow (%s, refused %s) was refused before trial: %s. %s",
-		p.CandidateID, p.RefusedAt.UTC().Format("2006-01-02"), strings.Join(p.Reasons, "; "), rule)
+		p.CandidateID, p.RefusedAt.UTC().Format("2006-01-02"),
+		untrusted.WrapLabeled("prior_refusal", strings.Join(p.Reasons, "; ")), rule)
 }

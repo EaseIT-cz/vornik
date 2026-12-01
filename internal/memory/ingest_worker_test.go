@@ -481,7 +481,6 @@ func newIngestWorkerForTest(
 		indexer:  nil, // set via testIndexer below
 		logger:   zerolog.Nop(),
 		cfg:      cfg,
-		stopped:  make(chan struct{}),
 	}
 	w.testIndexer = idx
 	return w

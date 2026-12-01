@@ -180,34 +180,10 @@ func lintRole(sw *registry.Swarm, role registry.SwarmRole, hasStepPrompt bool) [
 		out = append(out, fmt.Sprintf("prompt references tool %q but it is not in permissions.allowedTools", tool))
 	}
 
-	// 4. allowedTools entries that never appear in the prompt. This
-	//    is narrowly scoped to memory_search — operators kept hitting
-	//    this warning on file_edit / git_status / git_log entries
-	//    that the agent discovers via the tool catalog without needing
-	//    a prompt hint. memory_search is different: without an
-	//    explicit "use memory_search" instruction, models default to
-	//    answering from training knowledge even when the question is
-	//    about project-specific data.
-	//
-	//    Detection: extractToolReferences only matches backtick-quoted
-	//    or call-syntax mentions, which misses bare-name occurrences
-	//    like "memory_search for prior conversation context" — that
-	//    style produced a false positive on ibkr-trader-swarm/lead.
-	//    Fall back to a literal substring check on the (lowercased)
-	//    prompt so any mention counts as "the operator surfaced it".
-	worthMentioning := map[string]bool{
-		"memory_search": true,
-	}
-	loweredPrompt := strings.ToLower(prompt)
-	for tool := range allowed {
-		if !worthMentioning[tool] {
-			continue
-		}
-		if referenced[tool] || strings.Contains(loweredPrompt, tool) {
-			continue
-		}
-		out = append(out, fmt.Sprintf("allowedTools includes %q but the prompt never mentions it", tool))
-	}
+	// 4. (removed, GitHub #171) "allowedTools includes memory_search but the
+	//    prompt never mentions it". The shared prelude now says when to use
+	//    memory_search (registry.MemorySearchHint), so the finding could fire
+	//    only if the prelude lost the line, which its own test catches.
 
 	// 5. Missing untrusted-content awareness when the role retrieves
 	//    external text. Check against the EFFECTIVE prompt
@@ -235,7 +211,7 @@ func lintRole(sw *registry.Swarm, role registry.SwarmRole, hasStepPrompt bool) [
 	// prompt) because those are about what the operator wrote — the
 	// builtin prelude can't usefully contradict role-level output
 	// shape, and it never includes a JSON skeleton.
-	lowered := loweredPrompt
+	lowered := strings.ToLower(prompt)
 
 	// 6. Contradictory output directives: JSON-only vs. narrative prose.
 	hasJSONOnly := strings.Contains(lowered, "output only") ||

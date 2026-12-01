@@ -2248,6 +2248,14 @@ type ExecutionStepOutcome struct {
 	// see who's still on the legacy plain-autonomy layout.
 	ContextSource string `json:"context_source,omitempty"`
 
+	// TestVerdict is what this step reported about the project's own tests:
+	// "passed" or "failed" from a boolean testing.passed in its output, ""
+	// for every other step (GitHub #954). WorkflowID is the workflow the step
+	// ran in, "" on rows written before migration 266. Instinct mining reads
+	// both (instincts-learn-from-visible-tests design).
+	TestVerdict string `json:"test_verdict,omitempty"`
+	WorkflowID  string `json:"workflow_id,omitempty"`
+
 	// ComplexityTier is the resolved toolbudget tier that was
 	// injected into the agent container at spawn time (e.g.
 	// "standard", "complex", "open_ended"). Empty/NULL on
@@ -2774,8 +2782,10 @@ type ExecutionStepOutcomeFilter struct {
 	Outcome      *string
 	Since        *time.Time
 	Until        *time.Time
-	PageSize     int
-	Offset       int
+	// HasTestVerdict keeps only rows with a test verdict (GitHub #954).
+	HasTestVerdict bool
+	PageSize       int
+	Offset         int
 }
 
 // TaskFilter defines filtering options for task queries.

@@ -377,14 +377,21 @@
                 </div>
                 <div class="p-5 space-y-4 text-sm text-gray-300">
                     <p class="text-xs text-gray-500">
-                        Memory gives projects long-term recall via an embedding endpoint
-                        (OpenAI-compatible <code>/v1/embeddings</code>).
+                        Memory gives projects long-term recall. Keyword search alone needs
+                        nothing more; an embedding endpoint (OpenAI-compatible
+                        <code>/v1/embeddings</code>) adds recall by meaning.
                     </p>
                     <label class="flex items-center gap-2">
                         <input type="checkbox" id="mem-enabled" {{if .MemoryPrefill.Enabled}}checked{{end}} class="rounded border-control bg-dark-900/50">
                         <span class="text-gray-200">Enable memory for this installation</span>
                     </label>
                     <div id="mem-fields" class="{{if not .MemoryPrefill.Enabled}}hidden {{end}}space-y-3">
+                        <label class="flex items-center gap-2">
+                            <input type="checkbox" id="mem-keyword-only" {{if and .MemoryPrefill.Enabled (not .MemoryPrefill.EmbeddingEndpoint)}}checked{{end}} class="rounded border-control bg-dark-900/50">
+                            <span class="text-gray-200">Keyword search only (no embedding endpoint)</span>
+                        </label>
+                        <p class="text-xs text-gray-500">Recall then matches words, not meaning. Add an endpoint here later; notes saved meanwhile are embedded then.</p>
+                        <div id="mem-embedding-fields" class="{{if and .MemoryPrefill.Enabled (not .MemoryPrefill.EmbeddingEndpoint)}}hidden {{end}}space-y-3">
                         <label class="block">
                             <span class="text-xs uppercase tracking-wide text-gray-500">Embedding endpoint (base URL)</span>
                             <input type="text" id="mem-endpoint" value="{{.MemoryPrefill.EmbeddingEndpoint}}" placeholder="http://localhost:11434/v1"
@@ -406,6 +413,7 @@
                                 <input type="number" id="mem-dimension" value="{{if .MemoryPrefill.EmbeddingDimension}}{{.MemoryPrefill.EmbeddingDimension}}{{end}}" placeholder="1536" min="1"
                                        class="mt-1 w-full rounded-md border border-control bg-dark-900/50 px-3 py-2 text-gray-100">
                             </label>
+                        </div>
                         </div>
                     </div>
                     {{if not .ChatConfigured}}
@@ -430,6 +438,8 @@
                       var els = {
                         enabled: document.getElementById('mem-enabled'),
                         fields: document.getElementById('mem-fields'),
+                        keywordOnly: document.getElementById('mem-keyword-only'),
+                        embeddingFields: document.getElementById('mem-embedding-fields'),
                         endpoint: document.getElementById('mem-endpoint'),
                         apiKey: document.getElementById('mem-api-key'),
                         model: document.getElementById('mem-model'),
@@ -444,7 +454,17 @@
                         els.fields.classList.toggle('hidden', !els.enabled.checked);
                       });
 
+                      els.keywordOnly.addEventListener('change', function () {
+                        els.embeddingFields.classList.toggle('hidden', els.keywordOnly.checked);
+                      });
+
                       function proposal() {
+                        var keywordOnly = els.keywordOnly.checked;
+                        if (keywordOnly) {
+                          // #950: the embedding fields stay empty; the API
+                          // refuses keyword_only with any of them.
+                          return { enabled: els.enabled.checked, keyword_only: keywordOnly };
+                        }
                         var dim = parseInt(els.dimension.value, 10);
                         return {
                           enabled: els.enabled.checked,
@@ -495,6 +515,10 @@
 
                       function renderResult(res) {
                         if (res.skipped) { pill('ok', 'Memory disabled', ['Nothing to validate.']); return; }
+                        if (res.keyword_only) {
+                          pill('ok', 'Keyword search only', (res.failures || []).map(function (f) { return f.message + (f.remediation ? ' — ' + f.remediation : ''); }));
+                          return;
+                        }
                         if (res.embedding_ok) {
                           var lines = ['Embedding endpoint reachable (dimension ' + res.returned_dimension + ').'];
                           (res.failures || []).forEach(function (f) { lines.push(f.message + (f.remediation ? ' — ' + f.remediation : '')); });

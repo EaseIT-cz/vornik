@@ -235,7 +235,11 @@ func (a *Assembler) assembleFailedTask(ctx context.Context, ref FailureRef) (Gro
 		bundle.References = append(bundle.References, trusted(r))
 	}
 
-	learned, lerr := playbook.LearnedRemediations(ctx, a.Learned, class, task.ProjectID, "", a.learnedLimit())
+	wf := ""
+	if task.WorkflowID != nil {
+		wf = *task.WorkflowID // GitHub #954: workflow-scoped recovery instincts
+	}
+	learned, lerr := playbook.LearnedRemediationsForWorkflow(ctx, a.Learned, class, task.ProjectID, "", wf, a.learnedLimit())
 	if lerr != nil {
 		return GroundingBundle{}, fmt.Errorf("fixitdoctor: learned remediations for task %s: %w", ref.ID, lerr)
 	}

@@ -257,3 +257,31 @@ func TestAutopilot921_AFailedTrialRejectsTheCandidate(t *testing.T) {
 		t.Fatalf("no reject call: %v", f.calls)
 	}
 }
+
+// GitHub #935: a trial still running when the wait ended kept its candidate,
+// whose proposal held the workflow's one pending slot; arm D's last three
+// rounds then failed "workflow already has a pending proposal".
+func TestAutopilot935_ATimedOutTrialRejectsTheCandidate(t *testing.T) {
+	runDir, f := setupAutopilot809(t)
+	f.trialVerdict = "trial_running"
+	saved := benchAutopilotTrialWait
+	benchAutopilotTrialWait = 0
+	t.Cleanup(func() { benchAutopilotTrialWait = saved })
+	var out bytes.Buffer
+	benchAgentAutopilotCmd.SetOut(&out)
+	if err := runBenchAgentAutopilot(benchAgentAutopilotCmd, nil); err != nil {
+		t.Fatalf("autopilot: %v\n%s", err, out.String())
+	}
+	var st agentbench.AutopilotState
+	raw, err := os.ReadFile(filepath.Join(runDir, "autopilot.json"))
+	if err != nil || json.Unmarshal(raw, &st) != nil {
+		t.Fatalf("autopilot.json: %v", err)
+	}
+	var steps []string
+	for _, e := range st.Events {
+		steps = append(steps, e.Step+":"+e.Verdict)
+	}
+	if got := strings.Join(steps, ","); got != "intent:,trigger:,generate:,trial:trial_timeout,reject:rejected" {
+		t.Fatalf("steps = %s; calls %v", got, f.calls)
+	}
+}

@@ -1,6 +1,6 @@
 # AI transparency
 
-**Last updated:** 1 November 2026
+**Last updated:** 28 November 2026
 
 If a message told you *"You are interacting with an AI system"*, this page
 explains what that means, where your messages go, and how to check whether
@@ -45,10 +45,15 @@ the operator of the deployment:
 | OpenRouter | Routing to further providers |
 | Google Cloud (Vertex AI) | Language model inference |
 | Ollama Cloud | Language model inference, including image input |
+| Any OpenAI-compatible endpoint the operator names | Language model inference, at the host the operator configured |
+| Claude Code or Codex run as a command-line tool | Language model inference; the tool decides where it sends the call, and Vornik cannot see that destination |
 | Local models (for example Ollama) | Inference with nothing sent outside |
 
 A deployment that uses only local models sends nothing outside. Ask the
-operator which configuration applies. This list is also the sub-processor
+operator which configuration applies. A copy of your data that the
+operator exports for you lists every model provider their configuration
+sends to, and says so when it cannot tell a destination (a command-line
+tool, or an endpoint with no host). This list is also the sub-processor
 list for data protection ([compliance status](compliance.md)).
 
 ## How AI-generated output is marked
@@ -148,6 +153,7 @@ curl -s -X POST "https://<vornik-host>/provenance/verify" \
   -H 'Content-Type: application/json' \
   -d '{"mark":"<the mark>","sha256":"<the content hash>"}'
 # {"valid":true,"matches":true,"statement":"…","source_type":"trainedAlgorithmicMedia",…}
+# ("matches" is present only when you sent a sha256)
 ```
 
 A mark that does not verify gets `{"valid":false,"statement":"This mark does
@@ -155,7 +161,7 @@ not verify."}`, with no detail of what failed.
 
 **Check it without asking the deployment.** The public keys are at
 `https://<vornik-host>/.well-known/vornik-ai-mark-keys`, each with its key id
-and the period it signed in. A mark is `base64url(payload).base64url(signature)`:
+and the date it began signing; an earlier key also shows when the next one replaced it. A mark is `base64url(payload).base64url(signature)`:
 the signature is Ed25519 over the decoded payload bytes, and the payload's
 `kid` names the key.
 
@@ -180,8 +186,10 @@ obliges the controller to tell you what they hold, why, on what legal basis,
 who else sees it, how long they keep it and where it came from, even though
 you never used their system. Two things Vornik does help them answer:
 
-- it records where each piece of data came from, so a controller can answer
-  "where did you get this about me?";
+- a copy of a person's data that the controller exports says, for each
+  item, what kind of source it came from (for example "a file uploaded to
+  this deployment" or "a chat turn you sent"). It does not yet name the
+  exact file, message or channel;
 - its image analysis refuses to identify people, infer emotions, or deduce
   race, religion, politics, union membership, health, sex life or sexual
   orientation from appearance.
@@ -193,3 +201,5 @@ project's `docs/legal/art14-notice-template.md`.
 
 Contact the operator of the deployment you are using. For the Vornik project:
 **enterprise@vornik.io**.
+
+<!-- summary-reviewed-through: 2026.12.0 -->

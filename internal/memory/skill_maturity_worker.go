@@ -7,6 +7,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/stopsignal"
 )
 
 // Knowledge-skill maturity engine (LLD 2026-07-07-knowledge-skill-
@@ -90,7 +91,7 @@ type SkillMaturityWorker struct {
 	// Now is injectable for tests; nil → time.Now.
 	Now func() time.Time
 
-	stopped chan struct{}
+	stopped stopsignal.Signal
 }
 
 func (w *SkillMaturityWorker) now() time.Time {
@@ -103,17 +104,18 @@ func (w *SkillMaturityWorker) now() time.Time {
 // Run drives the periodic loop until ctx is cancelled or the worker is
 // structurally disabled (nil Skills repo or non-positive Interval).
 func (w *SkillMaturityWorker) Run(ctx context.Context) {
-	if w == nil || w.Skills == nil {
+	if w == nil {
+		return
+	}
+	// Every return below closes Stopped, the early ones included (#927).
+	defer w.stopped.Close()
+	if w.Skills == nil {
 		return
 	}
 	if w.Interval <= 0 {
 		w.Logger.Debug().Msg("skill-maturity worker disabled by config")
 		return
 	}
-	if w.stopped == nil {
-		w.stopped = make(chan struct{})
-	}
-	defer close(w.stopped)
 	w.Logger.Info().Dur("interval", w.Interval).Msg("skill-maturity worker started")
 	defer w.Logger.Info().Msg("skill-maturity worker stopped")
 
@@ -137,10 +139,7 @@ func (w *SkillMaturityWorker) Run(ctx context.Context) {
 
 // Stopped returns a channel closed when Run exits (test sync).
 func (w *SkillMaturityWorker) Stopped() <-chan struct{} {
-	if w.stopped == nil {
-		w.stopped = make(chan struct{})
-	}
-	return w.stopped
+	return w.stopped.C()
 }
 
 // tick evaluates every active/trusted skill once. Per-skill failure is

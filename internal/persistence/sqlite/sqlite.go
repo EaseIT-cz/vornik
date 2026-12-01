@@ -289,6 +289,11 @@ var sqliteAdditiveColumns = []additiveColumn{
 	{"execution_step_outcomes", "container_memory_peak_bytes", `INTEGER`},
 	{"execution_step_outcomes", "prompt_user_hash", `TEXT NOT NULL DEFAULT ''`},
 	{"execution_step_outcomes", "prompt_tools_hash", `TEXT NOT NULL DEFAULT ''`},
+	// Postgres migration 266 (GitHub #954): the step's own test verdict and
+	// its workflow. Nullable; SQLite cannot add a CHECK with ALTER, so an
+	// upgraded database relies on the writer, which writes only the two values.
+	{"execution_step_outcomes", "test_verdict", `TEXT`},
+	{"execution_step_outcomes", "workflow_id", `TEXT`},
 	// Postgres migration 180 — which BODY of a skill an execution ran with
 	// (LLD 2026-09-08-execution-ratings-approval-paths-design §4). NULLABLE on
 	// purpose: a row written before this has an unknowable body, and a

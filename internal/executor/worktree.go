@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -1746,4 +1747,58 @@ func containsPath(paths []string, p string) bool {
 		}
 	}
 	return false
+}
+
+// taskBaseCommit is the merge base of a task's worktree branch and the
+// project's HEAD, resolved at the call (GitHub #951, dev-pipeline API-kept
+// design): what the task changed relative to the newest project state it
+// started from or merged in. The process-spawn law allows rev-list and refuses
+// merge-base, so it is computed from `rev-list --boundary <branch> ^HEAD`: the
+// boundary commits are the HEAD-side parents of the task's own commits, and
+// the merge base is the newest of them, the one with the most ancestors (when
+// the task merged the project tip in, both the original fork point and that
+// tip are boundary commits, and the tip is the merge base). With no task
+// commits the base is the branch tip.
+//
+// ("", nil) means not applicable: the task has no worktree branch. An error
+// means the caller has a worktree and git cannot answer (the project root is
+// not a repository, or a git call failed), which the caller logs: the API check
+// would otherwise vanish silently for that run.
+func taskBaseCommit(ctx context.Context, projectDir, taskID string) (string, error) {
+	if projectDir == "" || !isGitRepo(projectDir) {
+		return "", fmt.Errorf("project root %q is not a git repository", projectDir)
+	}
+	branch := worktreeBranch(taskID)
+	if _, err := gitExec.output(ctx, "-C", projectDir, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch); err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return "", nil
+	}
+	out, err := gitExec.output(ctx, "-C", projectDir, "rev-list", "--boundary", branch, "^HEAD")
+	if err != nil {
+		return "", fmt.Errorf("rev-list --boundary %s ^HEAD: %w", branch, err)
+	}
+	best, bestCount := "", -1
+	for _, line := range strings.Split(string(out), "\n") {
+		sha, ok := strings.CutPrefix(strings.TrimSpace(line), "-")
+		if !ok || sha == "" {
+			continue
+		}
+		n, err := gitExec.output(ctx, "-C", projectDir, "rev-list", "--count", sha)
+		if err != nil {
+			return "", fmt.Errorf("rev-list --count %s: %w", sha, err)
+		}
+		if c, err := strconv.Atoi(strings.TrimSpace(string(n))); err == nil && c > bestCount {
+			best, bestCount = sha, c
+		}
+	}
+	if best != "" {
+		return best, nil
+	}
+	tip, err := gitExec.output(ctx, "-C", projectDir, "rev-parse", "--verify", branch+"^{commit}")
+	if err != nil {
+		return "", fmt.Errorf("rev-parse %s: %w", branch, err)
+	}
+	return strings.TrimSpace(string(tip)), nil
 }

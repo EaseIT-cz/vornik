@@ -1,0 +1,41 @@
+{
+  "why": "GitHub #956 (agent-quality benchmark design 12.44): the polyglot prompt says to keep every existing signature and the model never sees the suite, so these seeds could not be solved as imported: a seed may leave a name for the model to write only when the seed or the prompt shows it. Each corrected seed carries the reference exported API with stub bodies; v1 keeps the seeds as imported.",
+  "seeds": {
+    "pg-go-octal": {
+      "seed": "testdata/polyglot-fixes/go/octal/seed",
+      "reason": "stub declared ParseOctal(input string, expectedNum int64, expectErr bool); the suite calls ParseOctal(string) (int64, error)"
+    },
+    "pg-go-trinary": {
+      "seed": "testdata/polyglot-fixes/go/trinary/seed",
+      "reason": "stub declared ParseTrinary(arg string, want int64, ok bool); the suite calls ParseTrinary(string) (int64, error)"
+    },
+    "pg-go-hexadecimal": {
+      "seed": "testdata/polyglot-fixes/go/hexadecimal/seed",
+      "reason": "stub declared ParseHex(in string, out int64, errCase string) and no HandleErrors; the suite calls ParseHex(string) (int64, error) and HandleErrors([]string) []string"
+    },
+    "pg-go-protein-translation": {
+      "seed": "testdata/polyglot-fixes/go/protein-translation/seed",
+      "reason": "the suite needs ErrInvalidBase, which neither the stub nor the prompt names; the seed declares ErrStop and ErrInvalidBase as the reference does"
+    },
+    "pg-python-proverb": {
+      "seed": "testdata/polyglot-fixes/python/proverb/seed",
+      "reason": "stub declared proverb(); the suite calls proverb(*rhyme_items, qualifier=...)"
+    },
+    "pg-python-go-counting": {
+      "seed": "testdata/polyglot-fixes/python/go-counting/seed",
+      "reason": "the suite imports BLACK, WHITE and NONE, which neither the stub nor the prompt names; the seed declares them with the reference values"
+    },
+    "pg-go-palindrome-products": {
+      "seed": "testdata/polyglot-fixes/go/palindrome-products/seed",
+      "reason": "the suite reads Product.Factorizations; the stub only says \"Define Product type here.\" and the prompt never names the field; the seed declares the reference struct"
+    },
+    "pg-python-phone-number": {
+      "seed": "testdata/polyglot-fixes/python/phone-number/seed",
+      "reason": "the suite reads number.area_code and calls number.pretty(), named nowhere the model sees; the seed names both"
+    },
+    "pg-python-dot-dsl": {
+      "seed": "testdata/polyglot-fixes/python/dot-dsl/seed",
+      "reason": "the suite reads g.nodes and g.edges on Graph, named nowhere the model sees; the seed names them in Graph.__init__"
+    }
+  }
+}

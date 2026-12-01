@@ -13,7 +13,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/rs/zerolog"
 
-	"vornik.io/vornik/internal/aidisclosure"
 	"vornik.io/vornik/internal/executor"
 	forgeapi "vornik.io/vornik/internal/forge"
 	"vornik.io/vornik/internal/secrets"
@@ -94,7 +93,8 @@ func dedupe(in []string) []string {
 }
 
 // postCheckRun posts the check run beside the review: retried once, then
-// logged and counted. It never fails the posted review.
+// logged and counted. It never fails the posted review. body is the
+// published review body, footer included.
 func (h *PostReviewHandler) postCheckRun(ctx context.Context, provider forgeapi.ForgeProvider, job *forgeapi.ForgeJob,
 	in executor.SystemStepInput, body string, g *groundResult) {
 	poster, ok := provider.(forgeapi.CheckRunPoster)
@@ -108,7 +108,9 @@ func (h *PostReviewHandler) postCheckRun(ctx context.Context, provider forgeapi.
 	}
 	spec := forgeapi.CheckRunSpec{
 		Name: "Vornik review", HeadSHA: reviewedHead(in, job), Conclusion: checkRunConclusion(in.Step.CheckConclusion, kept),
-		Title: checkRunTitle(kept), Summary: aidisclosure.WithFooter(strings.TrimSpace(body), h.disclosure.PublicationNotice()),
+		// body is the review as published: scanned and already carrying the
+		// disclosure footer, so footing it here doubled it (GitHub #966).
+		Title: checkRunTitle(kept), Summary: strings.TrimSpace(body),
 		Annotations: checkRunAnnotations(kept),
 	}
 	err := poster.CreateCheckRun(ctx, job.Repo, spec)

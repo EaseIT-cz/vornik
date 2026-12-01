@@ -11,6 +11,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/stopsignal"
 )
 
 // IngestWorker drains project_ingest_queue, fetches the source
@@ -103,7 +104,7 @@ type IngestWorker struct {
 	cfg     IngestWorkerConfig
 	cancel  context.CancelFunc
 	wg      sync.WaitGroup
-	stopped chan struct{}
+	stopped stopsignal.Signal
 
 	mu             sync.Mutex
 	consecutiveBad int
@@ -168,7 +169,6 @@ func NewIngestWorker(
 		indexer:  indexer,
 		logger:   logger,
 		cfg:      cfg,
-		stopped:  make(chan struct{}),
 	}
 }
 
@@ -253,13 +253,13 @@ func (w *IngestWorker) Stop() {
 		w.cancel()
 	}
 	w.wg.Wait()
-	close(w.stopped)
+	w.stopped.Close() // a second Stop is a no-op, not a panic (#927)
 	w.logger.Info().Msg("memory ingest worker stopped")
 }
 
 // Stopped returns a channel closed when the worker has fully
 // stopped. Tests use it to synchronise without polling.
-func (w *IngestWorker) Stopped() <-chan struct{} { return w.stopped }
+func (w *IngestWorker) Stopped() <-chan struct{} { return w.stopped.C() }
 
 // run is the drain loop. One goroutine handles every project.
 // Adding per-project goroutines would speed up high-queue-depth

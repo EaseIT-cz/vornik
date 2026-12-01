@@ -89,3 +89,13 @@ func TestTranscriptRedact_PostgresContract(t *testing.T) {
 func TestDataSubjectEscalation_PostgresContract(t *testing.T) {
 	repotest.RunDataSubjectEscalationSuite(t, NewDataSubjectRepository(newIntegrationDB(t).DB))
 }
+
+// GitHub #472: per-item origins, linked-on dates and the artifact chain.
+func TestDataSubjectProvenance_PostgresContract(t *testing.T) {
+	db := newIntegrationDB(t)
+	repotest.RunDataSubjectProvenanceSuite(t, NewDataSubjectRepository(db.DB),
+		func(ctx context.Context, q string, args ...any) error {
+			_, err := db.DB.ExecContext(ctx, q, args...)
+			return err
+		})
+}

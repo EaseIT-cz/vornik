@@ -90,30 +90,22 @@ func TestPublishGate_MissingOkKeyDoesNotReachDone(t *testing.T) {
 		"the non-matching route must land on a failing destination")
 }
 
-// Guard against the inline fixture drifting from what the shipped workflow
-// actually declares — otherwise these behavioural tests could keep passing
-// against a gate nobody runs.
-func TestConfirmPublishedGate_MatchesShippedDeepResearch(t *testing.T) {
+// The inline fixture above is the engine's own contract for a publish gate
+// (T-1089). Until 2026-11-28 it was also checked against the shipped
+// deep-research; that workflow no longer publishes (its service was
+// host-local; https://docs.vornik.io, Amendment 2026-11-28), so the
+// fixture stands alone, and deep-research must not carry the gate it no
+// longer needs.
+func TestConfirmPublishedGate_ShippedDeepResearchNoLongerPublishes(t *testing.T) {
 	root := repoRootFromExecutorTest(t)
-	path := filepath.Join(root, "configs", "workflows", "deep-research.md")
-	content, err := os.ReadFile(path)
+	content, err := os.ReadFile(filepath.Join(root, "configs", "workflows", "deep-research.md"))
 	require.NoError(t, err)
-
 	wf, err := registry.ParseWorkflowMarkdown(content, "deep-research.md")
 	require.NoError(t, err)
-	require.NotNil(t, wf)
-
-	gate, ok := wf.Steps["confirm_published"]
-	require.True(t, ok, "deep-research must declare the confirm_published gate")
-	assert.Equal(t, publishGateStep().Gates, gate.Gates,
-		"inline fixture drifted from the shipped deep-research gate")
-	assert.Equal(t, publishGateStep().OnFail, gate.OnFail)
-	assert.Empty(t, gate.OnSuccess,
-		"confirm_published must not set on_success (clean fall-through would reopen T-1089)")
-
-	// And the target terminals must mean what the gate assumes.
+	_, gated := wf.Steps["confirm_published"]
+	assert.False(t, gated, "deep-research still declares confirm_published, a gate for a publish step it no longer has")
+	assert.Equal(t, "done", wf.Steps["synthesize"].OnSuccess)
 	assert.Equal(t, "COMPLETED", wf.Terminals["done"].Status)
-	assert.Equal(t, "FAILED", wf.Terminals["publish_failed"].Status)
 }
 
 // repoRootFromExecutorTest walks up to the module root so the test can read the

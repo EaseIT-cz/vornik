@@ -3033,7 +3033,7 @@ func (c *Container) adminUIOptions(deps adminUIDeps) []ui.ServerOption { //nolin
 	if inv := newEmailChannelInventory(c.EmailChannels, c.EmailProjects); inv != nil {
 		opts = append(opts, ui.WithEmailChannelInventory(inv))
 	}
-	if inv := newDispatcherToolInventory(c.Dispatcher); inv != nil {
+	if inv := newDispatcherToolInventory(c.Dispatcher, c.Registry); inv != nil {
 		opts = append(opts, ui.WithDispatcherToolInventory(inv))
 	}
 	if c.mcpManager != nil {

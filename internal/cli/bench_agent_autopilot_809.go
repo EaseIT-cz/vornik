@@ -352,11 +352,13 @@ func (a *autopilot) repair(d agentbench.AutopilotDue) error {
 	if err := a.event(agentbench.AutopilotEvent{Step: "trial", Workflow: d.Workflow, TriggerID: trig.TriggerID, CandidateID: cand, TaskRuns: d.RunsTotal, Verdict: verdict}); err != nil {
 		return err
 	}
-	if verdict == "trial_failed" {
+	if verdict == "trial_failed" || verdict == "trial_timeout" {
 		// A failed candidate's proposal holds the workflow's one pending slot
 		// until the candidate is rejected; without this every later trigger
 		// for the workflow failed "workflow already has a pending proposal"
-		// (GitHub #921).
+		// (GitHub #921). A trial still running when the wait ends holds it
+		// too (#935: arm D's last three rounds); its later result cannot
+		// overwrite the rejection, since a terminal status is never replaced.
 		if err := a.call(http.MethodPost, "/api/v1/admin/workflow-healing/candidates/"+cand+"/reject", map[string]any{}, nil); err != nil {
 			return a.event(agentbench.AutopilotEvent{Step: "reject", Workflow: d.Workflow, TriggerID: trig.TriggerID, CandidateID: cand, TaskRuns: d.RunsTotal, Verdict: "refused", Detail: err.Error()})
 		}

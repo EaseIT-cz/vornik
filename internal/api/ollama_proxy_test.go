@@ -388,10 +388,9 @@ func TestOllamaChat_StreamingEmitsNDJSON(t *testing.T) {
 // with a final done:true + done_reason carrying the error. Open
 // WebUI hangs on a half-open response without this.
 func TestOllamaChat_StreamErrorEmitsErrorFrame(t *testing.T) {
-	stub := &streamingStub{
-		model: "stub",
-		err:   errors.New("upstream rate limit"),
-	}
+	// Since #960 an error before any text is an HTTP error; this test
+	// sends text first, so the error rides the stream.
+	stub := &sseStub{model: "stub", texts: []string{"hi"}, err: errors.New("upstream rate limit")}
 	s := NewServer(WithChatProvider(stub))
 	body := bytes.NewBufferString(`{"messages":[{"role":"user","content":"hi"}]}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/chat", body)
@@ -401,22 +400,14 @@ func TestOllamaChat_StreamErrorEmitsErrorFrame(t *testing.T) {
 	// Status was already 200 by the time the error hit (headers
 	// flushed at stream start). The error must come through as
 	// the final NDJSON frame.
-	scanner := bufio.NewScanner(rr.Body)
-	var last ollamaChatResponse
-	for scanner.Scan() {
-		_ = json.Unmarshal(scanner.Bytes(), &last)
+	// GitHub #960: the last line is Ollama's {"error"} line, with no done.
+	// GitHub #667: it names the class, never the provider's text.
+	msg, done := ollamaErrorLineOf(t, rr.Body.String())
+	if done {
+		t.Error("the error line carries done")
 	}
-	if !last.Done {
-		t.Error("error frame must have done:true")
-	}
-	// GitHub #667: the frame names the class, never the provider's text
-	// (before 2026-11-07 this test required the provider's text, which
-	// pinned the leak of an upstream account name to the caller).
-	if strings.Contains(last.DoneReason, "upstream rate limit") {
-		t.Errorf("DoneReason = %q forwards the provider's text", last.DoneReason)
-	}
-	if !strings.HasPrefix(last.DoneReason, "error: PROVIDER_ERROR: ") {
-		t.Errorf("DoneReason = %q, want the PROVIDER_ERROR class", last.DoneReason)
+	if strings.Contains(msg, "upstream rate limit") || !strings.HasPrefix(msg, "PROVIDER_ERROR: ") {
+		t.Errorf("error line %q, want the PROVIDER_ERROR class without the provider's text", msg)
 	}
 }
 

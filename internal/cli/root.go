@@ -55,7 +55,29 @@ var rootCmd = &cobra.Command{
 
 // Execute runs the root command.
 func Execute() error {
+	quietExitsEverywhere(rootCmd)
 	return rootCmd.Execute()
+}
+
+// quietExitsEverywhere wraps every command's RunE so that an error with an
+// empty message, the CLI's quiet exit (exitCodeError, featureExitError: the
+// command already said what went wrong), stops cobra printing "Error:" and
+// the usage text. Cobra reads both flags after RunE returns. An error with a
+// message is untouched (#948: doctor's warnings printed a usage dump).
+func quietExitsEverywhere(c *cobra.Command) {
+	if run := c.RunE; run != nil {
+		cmd := c
+		c.RunE = func(cc *cobra.Command, args []string) error {
+			err := run(cc, args)
+			if err != nil && err.Error() == "" {
+				cmd.SilenceErrors, cmd.SilenceUsage = true, true
+			}
+			return err
+		}
+	}
+	for _, sub := range c.Commands() {
+		quietExitsEverywhere(sub)
+	}
 }
 
 // RootCmd exposes the assembled command tree for tooling (e.g. the docs

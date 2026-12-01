@@ -30,11 +30,12 @@ import (
 // baseline measures nothing, so the window and the architect were removed
 // together. §6.3.4b records the reasoning and the rollback.
 //
-// healingAssistant is the assistant as this comparison needs it. An interface
-// so the api package does not import configassist for one call, and so the
-// comparison is testable without an engine.
+// healingAssistant is the assistant as the producer needs it, an interface so
+// the producer is testable without an engine. It takes the whole
+// configassist.HealingRequest, so a new field survives the call; the service
+// adapter forwards the request whole and only sets Shadow (design §6.3.4e).
 type healingAssistant interface {
-	ProposeForHealing(ctx context.Context, projectID, workflowID, reason string, evidenceExecutionIDs []string) (*persistence.ControlPlaneProposal, error)
+	ProposeForHealing(ctx context.Context, req configassist.HealingRequest) (*persistence.ControlPlaneProposal, error)
 }
 
 // healingReason renders what regressed, for the assistant's intent.
@@ -69,8 +70,10 @@ func (s *Server) healingIntent(ctx context.Context, t *persistence.HealingTrigge
 	if s.healingNow != nil {
 		now = s.healingNow
 	}
+	// The reasons embed values a model wrote: scrubbed before their cut
+	// (design §6.3.4e item 4a); Constraint wraps them.
 	prior, err := workflowhealing.PriorRefusal(ctx, s.healingCandidateRepo, s.healingTrialRepo,
-		t.ProjectID, t.WorkflowID, now().UTC())
+		t.ProjectID, t.WorkflowID, now().UTC(), s.scrubText)
 	if err != nil {
 		s.logger.Warn().Err(err).Str("trigger_id", t.ID).Str("workflow_id", t.WorkflowID).
 			Msg("prior refusal lookup failed; the assistant runs without it")
@@ -113,8 +116,16 @@ func (s *Server) generateAssistantCandidate(ctx context.Context, t *persistence.
 	if s.healingAssistant == nil || t == nil {
 		return nil, errHealingProducerUnavailable
 	}
-	cp, err := s.healingAssistant.ProposeForHealing(ctx, t.ProjectID, t.WorkflowID,
-		s.healingIntent(ctx, t), t.EvidenceExecutionIDs)
+	ev := s.healingEvidence(ctx, t)
+	cp, err := s.healingAssistant.ProposeForHealing(ctx, configassist.HealingRequest{
+		ProjectID:            t.ProjectID,
+		WorkflowID:           t.WorkflowID,
+		Reason:               s.healingIntent(ctx, t),
+		EvidenceExecutionIDs: t.EvidenceExecutionIDs,
+		EvidenceRuns:         ev.Runs,
+		EvidenceUnread:       ev.Unread,
+		EvidenceRunsCut:      ev.RunsCut,
+	})
 	if err != nil {
 		return nil, err
 	}

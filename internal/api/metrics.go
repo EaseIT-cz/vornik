@@ -124,6 +124,13 @@ type APIMetrics struct {
 	// vornik_chat_proxy_length_cutoffs_total — GitHub #100,
 	// 09-agent-runtime-contract.md §8.4 (amendment 2026-10-08).
 	ChatProxyLengthCutoffsTotal *prometheus.CounterVec
+	// ChatProxyStreamDisconnectsTotal counts streamed chat-proxy replies
+	// whose client went away before the last frame, by role and model,
+	// both bounded as the length-cutoff counter's are. Their spend is not
+	// recorded (no final response), so this is where they show.
+	// vornik_chat_proxy_stream_disconnects_total — GitHub #959, OpenAI chat
+	// proxy design §8.2.
+	ChatProxyStreamDisconnectsTotal *prometheus.CounterVec
 }
 
 // NewAPIMetrics creates and registers API metrics.
@@ -215,13 +222,19 @@ func NewAPIMetrics(reg *prometheus.Registry) *APIMetrics {
 			Name:      "length_cutoffs_total",
 			Help:      "Chat-proxy responses cut off at the output cap (finish_reason length), by role and model.",
 		}, []string{"role", "model"}),
+		ChatProxyStreamDisconnectsTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: "vornik",
+			Subsystem: "chat_proxy",
+			Name:      "stream_disconnects_total",
+			Help:      "Streamed chat-proxy replies whose client went away before the last frame, by role and model.",
+		}, []string{"role", "model"}),
 		BacklogDepositsTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: "vornik",
 			Name:      "backlog_deposits_total",
 			Help:      "backlog-deposit endpoint outcomes, by project and outcome (accepted/duplicate/secret/cap/cooldown/invalid).",
 		}, []string{"project", "outcome"}),
 	}
-	reg.MustRegister(m.RequestsTotal, m.RequestDuration, m.ActiveRequests, m.CostAttributionTotal, m.ExecutionsStuck, m.ApprovalsTotal, m.WebhookRelayReceivedTotal, m.WebhookRepoScopeTotal, m.NodeHeartbeatReceivedTotal, m.SupportReportGeneratedTotal, m.SupportReportBytesTotal, m.BacklogDepositsTotal, m.MCPResultGuardFindingsTotal, m.MCPResultGuardScanSeconds, m.LLMExchangeRecordFailedTotal, m.ChatProxyLengthCutoffsTotal)
+	reg.MustRegister(m.RequestsTotal, m.RequestDuration, m.ActiveRequests, m.CostAttributionTotal, m.ExecutionsStuck, m.ApprovalsTotal, m.WebhookRelayReceivedTotal, m.WebhookRepoScopeTotal, m.NodeHeartbeatReceivedTotal, m.SupportReportGeneratedTotal, m.SupportReportBytesTotal, m.BacklogDepositsTotal, m.MCPResultGuardFindingsTotal, m.MCPResultGuardScanSeconds, m.LLMExchangeRecordFailedTotal, m.ChatProxyLengthCutoffsTotal, m.ChatProxyStreamDisconnectsTotal)
 	return m
 }
 
@@ -455,4 +468,14 @@ func (m *APIMetrics) RecordChatProxyLengthCutoff(role, model string) {
 		return
 	}
 	m.ChatProxyLengthCutoffsTotal.WithLabelValues(role, model).Inc()
+}
+
+// RecordChatProxyStreamDisconnect counts one streamed reply whose client went
+// away before the last frame; nil-safe so a server built without metrics
+// still serves.
+func (m *APIMetrics) RecordChatProxyStreamDisconnect(role, model string) {
+	if m == nil || m.ChatProxyStreamDisconnectsTotal == nil {
+		return
+	}
+	m.ChatProxyStreamDisconnectsTotal.WithLabelValues(role, model).Inc()
 }

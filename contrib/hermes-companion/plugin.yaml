@@ -1,5 +1,5 @@
 name: vornik-companion
-version: 0.23.5
+version: 0.23.6
 requires_hermes: ">=0.21.5"
 manifest_version: 2
 # Declared, not inferred: Hermes classifies an undeclared plugin whose
@@ -14,6 +14,8 @@ description: >-
   no credentials: work that touches mail, calendar, documents or accounts is
   delegated to operator-authored broker workflows on a Vornik daemon, which
   return a bounded, schema-validated result instead of raw access.
+  0.23.6 — Tests only: the delegate tests hide Hermes's own modules, so
+  they pass in a Python that has Hermes installed (they failed 8 there).
   0.23.5 — The vornik-admin skill teaches the five workspace patterns:
   sealed project memory by default, shared_memory for jobs on one topic,
   never sharing a private-data job with one that reaches the web,

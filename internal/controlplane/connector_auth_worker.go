@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+
+	"vornik.io/vornik/internal/stopsignal"
 )
 
 // ConnectorAuthWorker pushes an operator alert when an MCP connector starts
@@ -57,7 +59,7 @@ type ConnectorAuthWorker struct {
 	// actually want, at the cost of a migration and a row nobody reads.
 	alerted map[string]time.Time
 	now     func() time.Time
-	stopped chan struct{}
+	stopped stopsignal.Signal
 }
 
 // ConnectorAuthFailure is one connector's recent auth-class failure count.
@@ -102,16 +104,17 @@ func (w *ConnectorAuthWorker) clock() time.Time {
 // Run scans on a ticker until ctx is done. Leader-gated, like every other
 // control-plane worker: two daemons must not both alert.
 func (w *ConnectorAuthWorker) Run(ctx context.Context) {
-	if w == nil || w.Failures == nil {
+	if w == nil {
+		return
+	}
+	// Every return below closes Stopped, the early ones included (#927).
+	defer w.stopped.Close()
+	if w.Failures == nil {
 		return
 	}
 	if w.alerted == nil {
 		w.alerted = map[string]time.Time{}
 	}
-	if w.stopped == nil {
-		w.stopped = make(chan struct{})
-	}
-	defer close(w.stopped)
 	w.Logger.Info().Dur("interval", w.interval()).Msg("connector-auth alert worker started")
 	defer w.Logger.Info().Msg("connector-auth alert worker stopped")
 

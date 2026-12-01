@@ -128,14 +128,22 @@ func (h *Checker) decideRegistryImage(ctx context.Context, tag, daemonRev string
 	// inspection: a stale pull, or a deliberate local build under the same tag.
 	// The check reports both and prints NO bare pull — pulling is correct for
 	// the first and destroys the second.
-	return registryVerdict{
-		Detail: fmt.Sprintf(
-			"%s: INDETERMINATE — local %s is not the digest the registry serves. "+
-				"Either this image is a stale pull (then: podman pull %s), "+
-				"or it was built locally under this tag (then: rebuild it, and the local build is current). "+
-				"Which one is not recoverable by inspection, so this check will not guess.",
-			tag, shortDigest(local), tag),
-	}
+	return registryVerdict{Detail: indeterminateDetail(tag, local)}
+}
+
+// indeterminateDetail is the E2c text. It names the uid risk of the pull
+// remedy (GitHub #934): the published agent image runs as uid 1000, so on a
+// host whose user is another uid a pull replaces a matching local build and
+// breaks the sandbox tools; `make build-agent` rebuilds for this host's uid.
+func indeterminateDetail(tag, local string) string {
+	return fmt.Sprintf(
+		"%s: INDETERMINATE — local %s is not the digest the registry serves. "+
+			"Either this image is a stale pull (then: podman pull %s), "+
+			"or it was built locally under this tag (then: rebuild it, and the local build is current). "+
+			"Which one is not recoverable by inspection, so this check will not guess. "+
+			"If your uid is not the published image's (uid 1000), rebuild with `make build-agent` instead of pulling: "+
+			"a pull replaces a matching local build and breaks the sandbox tools.",
+		tag, shortDigest(local), tag)
 }
 
 // localDigest reads the image's own manifest digest through the injected seam.

@@ -821,6 +821,11 @@ type agentBudgetStamp struct {
 	// same way, whose hashes ride the row's input_hash/result_hash (migration
 	// 178, step-I/O persistence design §3). Nil bytes = no file.
 	StepIO stepIOFiles
+	// TestVerdict and WorkflowID ride the row (migration 266, GitHub #954):
+	// the step's own testing.passed report ("passed" | "failed" | ""), and the
+	// workflow it ran in.
+	TestVerdict string
+	WorkflowID  string
 }
 
 // taintStamp carries the three migration-137 taint-lineage columns, populated
@@ -934,6 +939,8 @@ func (e *Executor) recordStepOutcomeWithSignalsAndBudget(
 		EffectiveToolBudget: budget.EffectiveToolBudget,
 		ToolCallsUsed:       budget.ToolCallsUsed,
 		AgentImageID:        budget.AgentImageID,
+		TestVerdict:         budget.TestVerdict,
+		WorkflowID:          budget.WorkflowID,
 		// Migration-169: the container's exit status, so the residual
 		// failure bucket can be grouped by exit code instead of regexed
 		// out of error_detail.

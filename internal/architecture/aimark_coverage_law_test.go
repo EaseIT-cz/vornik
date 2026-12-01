@@ -84,7 +84,9 @@ var markRows = map[string]markRow{
 	"internal/telegram Bot.sendDocumentToForumOnce":  {false, "a file: marked at creation or recorded at harvest"},
 	"internal/telegram Bot.sendPhotoBytes":           {false, "an image file: recorded at harvest when an agent produced it"},
 	// Named surfaces (no common shape to find them by).
-	"internal/api Server.ChatCompletions":             {true, "row 18"},
+	"internal/api Server.serveBufferedChat":           {true, "row 18: the buffered reply (ChatCompletions dispatches, #959)"},
+	"internal/api Server.finishStream":                {true, "row 18: a stream's last chunk (#959)"},
+	"internal/api Server.endStreamWithError":          {true, "row 18: a cut stream's error frame (#959)"},
 	"internal/api Server.OllamaChat":                  {true, "row 19"},
 	"internal/api Server.OllamaGenerate":              {true, "row 19"},
 	"internal/api Server.companionArtifactDownload":   {true, "row 22"},

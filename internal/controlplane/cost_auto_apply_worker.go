@@ -25,6 +25,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/stopsignal"
 )
 
 // CostAutoApplyWorker is the Phase-4 auto-apply worker. Deps are interfaces/funcs
@@ -66,7 +67,7 @@ type CostAutoApplyWorker struct {
 	Now        func() time.Time
 	Logger     zerolog.Logger
 
-	stopped    chan struct{}
+	stopped    stopsignal.Signal
 	reconciled bool
 }
 
@@ -106,13 +107,14 @@ func (w *CostAutoApplyWorker) swarmAllowed(s string) bool {
 // Run drives the periodic loop until ctx is cancelled. Leader-gated (it MUTATES).
 // On the first leader pass it runs the crash reconciler once (D8) before the scan.
 func (w *CostAutoApplyWorker) Run(ctx context.Context) {
-	if w == nil || w.Proposals == nil || w.Canaries == nil || w.Apply == nil || w.ReadFile == nil {
+	if w == nil {
 		return
 	}
-	if w.stopped == nil {
-		w.stopped = make(chan struct{})
+	// Every return below closes Stopped, the early ones included (#927).
+	defer w.stopped.Close()
+	if w.Proposals == nil || w.Canaries == nil || w.Apply == nil || w.ReadFile == nil {
+		return
 	}
-	defer close(w.stopped)
 	w.Logger.Info().Dur("interval", w.interval()).Int("min_passed_canaries", w.minPassed()).
 		Msg("control-plane cost-auto-apply worker started")
 	defer w.Logger.Info().Msg("control-plane cost-auto-apply worker stopped")
@@ -148,10 +150,7 @@ func (w *CostAutoApplyWorker) Run(ctx context.Context) {
 
 // Stopped returns a channel closed when Run exits (test sync).
 func (w *CostAutoApplyWorker) Stopped() <-chan struct{} {
-	if w.stopped == nil {
-		w.stopped = make(chan struct{})
-	}
-	return w.stopped
+	return w.stopped.C()
 }
 
 // tick runs one scan pass. No-op unless BOTH the auto-apply kill-switch and the

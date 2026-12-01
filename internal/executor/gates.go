@@ -278,3 +278,30 @@ func parseGateValue(raw string) (any, error) {
 	}
 	return raw, nil
 }
+
+// testVerdictFromResult is what a step reported about the project's own
+// tests: "passed" or "failed" from a boolean testing.passed, read the way the
+// gates read it (envelope-aware), or "" when the step reported none (GitHub
+// #954, instincts-learn-from-visible-tests design). It never reads anything but
+// the step's own output.
+func testVerdictFromResult(result []byte) string {
+	if len(result) == 0 {
+		return ""
+	}
+	payload, err := normalizedResultPayload(result)
+	if err != nil {
+		return ""
+	}
+	v, ok := lookupJSONPath(payload, "testing.passed")
+	if !ok {
+		return ""
+	}
+	switch b, isBool := v.(bool); {
+	case !isBool:
+		return ""
+	case b:
+		return "passed"
+	default:
+		return "failed"
+	}
+}

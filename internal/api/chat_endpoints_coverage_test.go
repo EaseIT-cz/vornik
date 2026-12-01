@@ -335,15 +335,13 @@ func TestOllamaChat_NonStreamingNilResponse502(t *testing.T) {
 	}
 }
 
-// TestOllamaChat_StreamingDeltaShrinkResetsPrev — if the
-// streaming provider's accumulated text "rewinds" (an unlikely
-// but possible upstream behaviour: a partial revision), the
-// onText callback emits a fresh delta from the accumulated head
-// rather than truncating. Locks the non-prefix recovery branch.
-func TestOllamaChat_StreamingDeltaShrinkResetsPrev(t *testing.T) {
-	// Sequence: "abc" then "ax" — the second emit doesn't start
-	// with the first, so the callback resets prev and emits "ax"
-	// as a fresh delta.
+// TestOllamaChat_StreamingDeltaShrinkEndsTheStream — if the streaming
+// provider's accumulated text "rewinds" (a partial revision), an Ollama
+// client cannot retract text it holds, so the stream ends with a
+// STREAM_RESTARTED error line instead of resending from the head (GitHub
+// #960; until then the layer resent, duplicating the reply).
+func TestOllamaChat_StreamingDeltaShrinkEndsTheStream(t *testing.T) {
+	// Sequence: "abc" then "ax" — the second does not start with the first.
 	stub := &nonMonotonicStub{
 		model:  "stub",
 		chunks: []string{"abc", "ax"},
@@ -357,11 +355,11 @@ func TestOllamaChat_StreamingDeltaShrinkResetsPrev(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d", rr.Code)
 	}
-	// Just verify the response framing didn't fall apart. Real
-	// streaming non-prefix is rare; we only need the branch to
-	// execute without panicking and to close with done:true.
-	if !strings.Contains(rr.Body.String(), `"done":true`) {
-		t.Errorf("final frame missing: %s", rr.Body.String())
+	if msg, _ := ollamaErrorLineOf(t, rr.Body.String()); !strings.HasPrefix(msg, "STREAM_RESTARTED") {
+		t.Errorf("last line error %q, want STREAM_RESTARTED: %s", msg, rr.Body.String())
+	}
+	if strings.Contains(rr.Body.String(), `"content":"ax"`) {
+		t.Errorf("the rewritten text was resent: %s", rr.Body.String())
 	}
 }
 
@@ -461,35 +459,23 @@ func TestOllamaGenerate_StreamingHappyPath(t *testing.T) {
 	}
 }
 
-// TestOllamaGenerate_StreamingProviderError emits a final
-// done:true frame with the error in done_reason, mirroring
-// OllamaChat's same behaviour.
+// TestOllamaGenerate_StreamingProviderError ends a stream that already sent
+// text with Ollama's {"error"} line and no done (GitHub #960), naming the
+// class, never the provider's text (#667).
 func TestOllamaGenerate_StreamingProviderError(t *testing.T) {
-	stub := &streamingStub{
-		model: "stub",
-		err:   errors.New("upstream rate limit"),
-	}
+	stub := &sseStub{model: "stub", texts: []string{"hi"}, err: errors.New("upstream rate limit")}
 	s := NewServer(WithChatProvider(stub))
 	body := bytes.NewBufferString(`{"prompt":"hi"}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/generate", body)
 	rr := httptest.NewRecorder()
 	s.OllamaGenerate(rr, req)
 
-	scanner := strings.Split(strings.TrimSpace(rr.Body.String()), "\n")
-	if len(scanner) == 0 {
-		t.Fatal("no NDJSON frames emitted")
+	msg, done := ollamaErrorLineOf(t, rr.Body.String())
+	if done {
+		t.Error("the error line carries done")
 	}
-	last := scanner[len(scanner)-1]
-	var final ollamaGenerateResponse
-	if err := json.Unmarshal([]byte(last), &final); err != nil {
-		t.Fatalf("decode last: %v — line=%s", err, last)
-	}
-	if !final.Done {
-		t.Error("final frame should have done:true")
-	}
-	// GitHub #667: the class surfaces, never the provider's text.
-	if strings.Contains(final.DoneReason, "upstream rate limit") || !strings.HasPrefix(final.DoneReason, "error: PROVIDER_ERROR: ") {
-		t.Errorf("DoneReason = %q, want the PROVIDER_ERROR class without the provider's text", final.DoneReason)
+	if strings.Contains(msg, "upstream rate limit") || !strings.HasPrefix(msg, "PROVIDER_ERROR: ") {
+		t.Errorf("error line %q, want the PROVIDER_ERROR class without the provider's text", msg)
 	}
 }
 

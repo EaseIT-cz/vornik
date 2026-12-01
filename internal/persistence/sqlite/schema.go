@@ -638,7 +638,11 @@ CREATE TABLE IF NOT EXISTS execution_step_outcomes (
     -- migration 178 parity: the two files at the container boundary
     -- (task.json in, result.json out) as hashes into step_prompts.
     input_hash             TEXT NOT NULL DEFAULT '',
-    result_hash            TEXT NOT NULL DEFAULT ''
+    result_hash            TEXT NOT NULL DEFAULT '',
+    -- migration 266 parity (GitHub #954): the step's own test verdict and
+    -- its workflow; NULL on rows written before.
+    test_verdict           TEXT CHECK (test_verdict IS NULL OR test_verdict IN ('passed', 'failed')),
+    workflow_id            TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_step_outcomes_execution ON execution_step_outcomes(execution_id);
 CREATE INDEX IF NOT EXISTS idx_step_outcomes_prompt_system ON execution_step_outcomes(prompt_system_hash) WHERE prompt_system_hash <> '';

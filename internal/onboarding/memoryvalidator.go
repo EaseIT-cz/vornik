@@ -21,6 +21,9 @@ type MemoryConfigProposal struct {
 	EmbeddingModel     string `json:"embedding_model"`
 	BedrockRegion      string `json:"bedrock_region"`
 	EmbeddingDimension int    `json:"embedding_dimension"`
+	// KeywordOnly turns memory on with keyword search and no embedding
+	// endpoint (GitHub #940); it contradicts any embedding field.
+	KeywordOnly bool `json:"keyword_only"`
 }
 
 // MemoryValidationResult is the setup-guide memory decision payload shared
@@ -41,8 +44,12 @@ type MemoryValidationResult struct {
 	// ReturnedDimension. Advisory: a mismatch is the classic cause of
 	// pgvector insert failures, but the operator may be intentionally
 	// re-declaring (the returned value is authoritative).
-	DimensionMatches bool           `json:"dimension_matches"`
-	Failures         []CheckFailure `json:"failures,omitempty"`
+	DimensionMatches bool `json:"dimension_matches"`
+	// KeywordOnly is true when a valid keyword-only proposal was accepted:
+	// memory is on with keyword search, and EmbeddingOK stays false because
+	// nothing was probed (GitHub #940).
+	KeywordOnly bool           `json:"keyword_only,omitempty"`
+	Failures    []CheckFailure `json:"failures,omitempty"`
 }
 
 // embedProbe returns the first embedding vector for a fixed probe string,
@@ -115,6 +122,31 @@ func (v MemoryValidator) Validate(ctx context.Context, p MemoryConfigProposal) M
 
 	result := MemoryValidationResult{}
 	provider := strings.TrimSpace(p.EmbeddingProvider)
+	if p.KeywordOnly {
+		// Keyword-only memory (GitHub #940): nothing to probe. Any embedding
+		// field contradicts the choice and is refused, even under force.
+		// The key and the dimension count too: a key would be written to
+		// secrets/memory.env with no config key naming it (review 1d65 F1).
+		if provider != "" || strings.TrimSpace(p.EmbeddingEndpoint) != "" ||
+			strings.TrimSpace(p.EmbeddingModel) != "" || strings.TrimSpace(p.BedrockRegion) != "" ||
+			strings.TrimSpace(p.EmbeddingAPIKey) != "" || p.EmbeddingDimension != 0 {
+			result.Failures = append(result.Failures, CheckFailure{
+				Name:        "keyword_only_with_embedding",
+				Severity:    "blocking",
+				Message:     "keyword_only was asked for together with an embedding endpoint, model or region",
+				Remediation: "Choose one: keyword_only for keyword search with no embedding endpoint, or the embedding fields for semantic recall.",
+			})
+			return result
+		}
+		result.KeywordOnly = true
+		result.Failures = append(result.Failures, CheckFailure{
+			Name:        "keyword_only",
+			Severity:    "advisory",
+			Message:     "Memory is on with keyword search: recall matches words, not meaning.",
+			Remediation: "Add an embedding endpoint later for semantic recall.",
+		})
+		return result
+	}
 	if strings.EqualFold(provider, "bedrock") {
 		if strings.TrimSpace(p.BedrockRegion) == "" || strings.TrimSpace(p.EmbeddingModel) == "" {
 			result.Failures = append(result.Failures, CheckFailure{

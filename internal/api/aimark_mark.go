@@ -55,7 +55,7 @@ const executorWarmKeyCreator = "executor-warm"
 // call). A ledger failure still returns the mark: the output is never
 // withheld (§14.7).
 func (s *Server) markOutput(ctx context.Context, r *http.Request, text, surface string) string {
-	if s.aiMarker == nil || executorAgentKey(r) {
+	if !s.markCapable(r) {
 		return ""
 	}
 	compact, _, err := s.aiMarker.New(ctx, []byte(text), surface, "")
@@ -63,6 +63,14 @@ func (s *Server) markOutput(ctx context.Context, r *http.Request, text, surface 
 		s.logger.Warn().Err(err).Str("surface", surface).Msg("AI output mark not created; output sent unmarked")
 	}
 	return compact
+}
+
+// markCapable reports whether a reply to r is marked: a marker is wired and
+// the key is not one an executor minted for an agent. markOutput and the
+// stream's eager AI-Disclosure header both ask it, so they cannot disagree
+// about who is marked (OpenAI chat proxy design §8.2, GitHub #959).
+func (s *Server) markCapable(r *http.Request) bool {
+	return s.aiMarker != nil && !executorAgentKey(r)
 }
 
 // setMarkHeaders puts the mark on a response.
@@ -85,7 +93,9 @@ func chatResponseText(resp *chat.ChatResponse) string {
 // ollamaMark marks Ollama-compatible output (row 19). headers is false on a
 // stream, whose headers are already sent: the final line carries the mark.
 func (s *Server) ollamaMark(w http.ResponseWriter, r *http.Request, text string, headers bool) *aiGenerated {
-	compact := s.markOutput(r.Context(), r, text, "ollama_api")
+	// Detached: a stream can end after its call was cancelled (a rewrite),
+	// and the mark's ledger row must still land (#960).
+	compact := s.markOutput(context.WithoutCancel(r.Context()), r, text, "ollama_api")
 	if compact == "" {
 		return nil
 	}

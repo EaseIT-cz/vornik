@@ -6,8 +6,6 @@ tools:
   - file_read
   - read_many_files
   - current_time
-  - mcp__pagedrop__pagedrop_publish_page
-  - mcp__pagedrop__pagedrop_publish_doc
 requiredOutputKeys: ["published"]
 runtime: { cpu: "1", memory: "1Gi", maxTokens: 2048 }
 modelTier: trivial

@@ -17,6 +17,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/stopsignal"
 )
 
 // LeaderGate gates the tick to the elected leader so two daemons don't
@@ -269,7 +270,7 @@ type TuneWorker struct {
 	toolBreaches    map[ProjectToolKey]int
 	reclaimStreaks  map[WorkflowStepKey]int
 	bindingStreaks  map[WorkflowStepKey]int
-	stopped         chan struct{}
+	stopped         stopsignal.Signal
 }
 
 // WorkflowStepKey identifies a step for the timeout-reclaim streak counter.
@@ -455,7 +456,12 @@ func (w *TuneWorker) reclaimRatio() float64 {
 // Run drives the periodic loop until ctx is cancelled or the worker is
 // structurally disabled (nil deps or non-positive Interval).
 func (w *TuneWorker) Run(ctx context.Context) {
-	if w == nil || w.Proposals == nil || w.Metrics == nil {
+	if w == nil {
+		return
+	}
+	// Every return below closes Stopped, the early ones included (#927).
+	defer w.stopped.Close()
+	if w.Proposals == nil || w.Metrics == nil {
 		return
 	}
 	if w.Interval <= 0 {
@@ -474,10 +480,6 @@ func (w *TuneWorker) Run(ctx context.Context) {
 	if w.reclaimStreaks == nil {
 		w.reclaimStreaks = map[WorkflowStepKey]int{}
 	}
-	if w.stopped == nil {
-		w.stopped = make(chan struct{})
-	}
-	defer close(w.stopped)
 	w.Logger.Info().Dur("interval", w.Interval).Msg("control-plane tune worker started")
 	defer w.Logger.Info().Msg("control-plane tune worker stopped")
 
@@ -501,10 +503,7 @@ func (w *TuneWorker) Run(ctx context.Context) {
 
 // Stopped returns a channel closed when Run exits (test sync).
 func (w *TuneWorker) Stopped() <-chan struct{} {
-	if w.stopped == nil {
-		w.stopped = make(chan struct{})
-	}
-	return w.stopped
+	return w.stopped.C()
 }
 
 // tick reads each signal and proposes for any instance that has been breaching

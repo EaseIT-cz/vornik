@@ -4,12 +4,16 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
+	"errors"
 	"fmt"
+	"io"
 	"strings"
+	"syscall"
 	"time"
 
-	// Import lib/pq driver for PostgreSQL
-	_ "github.com/lib/pq"
+	"github.com/lib/pq"
+	"github.com/rs/zerolog/log"
 
 	"vornik.io/vornik/internal/persistence"
 )
@@ -55,6 +59,11 @@ type Config struct {
 
 	// ConnectTimeout is the timeout for establishing connections.
 	ConnectTimeout time.Duration
+
+	// StartupWait is how long Connect keeps retrying the errors a starting
+	// server gives (isStartingServerError) before it returns the last one.
+	// Zero means one try (#945).
+	StartupWait time.Duration
 }
 
 // DefaultConfig returns a Config with sensible defaults.
@@ -117,16 +126,71 @@ func Connect(ctx context.Context, cfg Config) (*DB, error) {
 	db.SetConnMaxLifetime(cfg.ConnMaxLifetime)
 	db.SetConnMaxIdleTime(cfg.ConnMaxIdleTime)
 
-	// Verify connectivity with timeout
-	pingCtx, cancel := context.WithTimeout(ctx, cfg.ConnectTimeout)
-	defer cancel()
-
-	if err := db.PingContext(pingCtx); err != nil {
+	if err := pingUntilStarted(ctx, db, cfg); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("failed to connect to database: %w", err)
 	}
 
 	return &DB{DB: db, config: cfg}, nil
+}
+
+// pingUntilStarted pings the server, and while it answers like a server
+// that is still starting, pings again every second until cfg.StartupWait
+// has passed or ctx ends. On a first install the daemon starts while
+// PostgreSQL in its container initialises, and the port forwarder resets the
+// connection (#945).
+func pingUntilStarted(ctx context.Context, db *sql.DB, cfg Config) error {
+	start := time.Now()
+	deadline := start.Add(cfg.StartupWait)
+	var lastLog time.Time
+	for {
+		pingCtx, cancel := context.WithTimeout(ctx, cfg.ConnectTimeout)
+		err := db.PingContext(pingCtx)
+		cancel()
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return fmt.Errorf("%w (last error: %v)", ctx.Err(), err)
+		}
+		if !isStartingServerError(err) || !time.Now().Before(deadline) {
+			if cfg.StartupWait > 0 && isStartingServerError(err) {
+				return fmt.Errorf("database still not accepting connections after %s: %w", time.Since(start).Round(time.Second), err)
+			}
+			return err
+		}
+		if time.Since(lastLog) >= 10*time.Second {
+			log.Info().Err(err).Dur("waited", time.Since(start).Round(time.Second)).
+				Msg("database is not accepting connections yet; waiting for it to start")
+			lastLog = time.Now()
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%w (last error: %v)", ctx.Err(), err)
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+// isStartingServerError reports whether err is what a PostgreSQL server
+// gives while it starts or restarts: SQLSTATE 57P03 (starting up) or 57P01
+// (terminating for a restart) once it answers, and before that a refused,
+// reset or cut connection, or a try that ran out of time. A wrong password,
+// a missing database, a TLS failure or an unknown host are not.
+func isStartingServerError(err error) bool {
+	var pqErr *pq.Error
+	if errors.As(err, &pqErr) {
+		return pqErr.Code == "57P03" || pqErr.Code == "57P01"
+	}
+	for _, target := range []error{
+		syscall.ECONNREFUSED, syscall.ECONNRESET, syscall.EPIPE,
+		io.EOF, io.ErrUnexpectedEOF, driver.ErrBadConn, context.DeadlineExceeded,
+	} {
+		if errors.Is(err, target) {
+			return true
+		}
+	}
+	return false
 }
 
 // Migrate runs all pending migrations.

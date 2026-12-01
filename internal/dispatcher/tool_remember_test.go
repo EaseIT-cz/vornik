@@ -30,7 +30,7 @@ func TestRemember_DeniedByDefault(t *testing.T) {
 	// No gate wired at all — the capability is absent.
 	te := &ToolExecutor{}
 	res := te.remember(context.Background(), `{"content":"the deadline is Friday"}`, "")
-	if !strings.Contains(res.Content, "not available on this deployment") {
+	if !strings.Contains(res.Content, "not enabled for this conversation") {
 		t.Fatalf("an unwired capability must refuse; got: %s", res.Content)
 	}
 
@@ -41,7 +41,7 @@ func TestRemember_DeniedByDefault(t *testing.T) {
 		WithCallSiteForTest(context.Background(), "slack", "T1/C1#main"),
 		`{"content":"the deadline is Friday"}`, "",
 	)
-	if !strings.Contains(res.Content, "not available on this deployment") {
+	if !strings.Contains(res.Content, "not enabled for this conversation") {
 		t.Fatalf("an ungranted channel must refuse; got: %s", res.Content)
 	}
 }
@@ -81,7 +81,7 @@ func TestRemember_RefusesWithoutAnOriginatingChannel(t *testing.T) {
 	te := &ToolExecutor{memoryWrite: gate}
 
 	res := te.remember(context.Background(), `{"content":"x"}`, "")
-	if !strings.Contains(res.Content, "not available on this deployment") {
+	if !strings.Contains(res.Content, "not enabled for this conversation") {
 		t.Fatalf("no originating channel must refuse; got: %s", res.Content)
 	}
 	if len(gate.asked) != 0 {
@@ -101,7 +101,7 @@ func TestRemember_GrantedChannelSaysTheWritePathIsNotBuiltYet(t *testing.T) {
 		`{"content":"the deadline is Friday"}`, "",
 	)
 	low := strings.ToLower(res.Content)
-	if strings.Contains(low, "not available on this deployment") {
+	if strings.Contains(low, "not enabled for this conversation") {
 		t.Fatalf("a granted channel must pass the gate; got: %s", res.Content)
 	}
 	if !strings.Contains(low, "not") || !strings.Contains(low, "yet") {
@@ -148,7 +148,7 @@ func TestSetMemoryWriteGate_WritesThroughToTheToolExecutor(t *testing.T) {
 		WithCallSiteForTest(context.Background(), "slack", "T1/C1#main"),
 		`{"content":"x"}`, "",
 	)
-	if strings.Contains(res.Content, "not available on this deployment") {
+	if strings.Contains(res.Content, "not enabled for this conversation") {
 		t.Errorf("still refusing after the gate was wired: %s", res.Content)
 	}
 }
@@ -172,4 +172,22 @@ func TestRemember_IsInTheToolCatalogue(t *testing.T) {
 		}
 	}
 	t.Fatal("remember is not registered in DispatcherTools")
+}
+
+// Reference host, 2026-11-28: on a Telegram chat whose channel was not granted,
+// the old text "not available on this deployment" read as "memory does not
+// work here", and the model told the operator a scheduled task would store the
+// facts. The text is true in every refused case and says nothing was saved.
+// Design: 2026-07-30-chat-memory-write-design.md, Amendment 2026-11-28.
+func TestRemember_RefusalSaysNothingWasSaved(t *testing.T) {
+	te := &ToolExecutor{memoryWrite: &stubMemoryWriteGate{allow: map[string]bool{}}}
+	res := te.remember(WithCallSiteForTest(context.Background(), "telegram", "559741208"), `{"content":"x"}`, "")
+	for _, want := range []string{"not enabled for this conversation", "nothing was saved", "tell the user it was not saved"} {
+		if !strings.Contains(res.Content, want) {
+			t.Errorf("refusal %q lacks %q", res.Content, want)
+		}
+	}
+	if strings.Contains(res.Content, "deployment") {
+		t.Errorf("refusal %q still speaks of the deployment, which is false when another channel is granted", res.Content)
+	}
 }

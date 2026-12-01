@@ -767,7 +767,7 @@ func (s *Server) learnedRemediationsForTask(ctx context.Context, task *persisten
 	var merged []playbook.LearnedRemediation
 	seenInstinct := map[string]bool{}
 	for _, p := range pairs {
-		rems, lerr := playbook.LearnedRemediations(ctx, s.instinctRepo, p.class, task.ProjectID, p.role, 3)
+		rems, lerr := playbook.LearnedRemediationsForWorkflow(ctx, s.instinctRepo, p.class, task.ProjectID, p.role, taskWorkflowID(task), 3)
 		if lerr != nil {
 			s.logger.Debug().Err(lerr).Str("task_id", taskID).Str("error_class", p.class).
 				Msg("learned-remediation overlay: instinct lookup failed; skipping class")
@@ -845,4 +845,13 @@ func isChangelogArtifact(name string) bool {
 		}
 	}
 	return true
+}
+
+// taskWorkflowID is the task's workflow, or "" when it names none (GitHub
+// #954: recovery instincts are scoped to the workflow they were learned in).
+func taskWorkflowID(task *persistence.Task) string {
+	if task == nil || task.WorkflowID == nil {
+		return ""
+	}
+	return *task.WorkflowID
 }

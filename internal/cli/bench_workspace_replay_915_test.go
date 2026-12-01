@@ -312,3 +312,30 @@ func TestRetryGitRace_RetriesAFailureThenSucceeds(t *testing.T) {
 		t.Fatalf("a lasting failure: err=%v calls=%d, want the error after 3", err, calls)
 	}
 }
+
+// VM gate, 2026-11-28 (0b7311bc5): the 2026-11-25 fix retried the prune, but
+// the `git worktree list` after it ran while a replay's remove was half done
+// and failed "fatal: Invalid path ... exit status 128", so Prepare refused.
+// The list now retries with the prune. Deterministic: the seam fails the
+// first list exactly as git did.
+func TestBenchWorkspace915_AListThatHitsTheRemoveRaceIsRetried(t *testing.T) {
+	dir := t.TempDir()
+	if out, err := exec.Command("git", "-C", dir, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+	calls := 0
+	w := gitWorkspace{dir: dir, worktreeList: func(_ context.Context) (string, error) {
+		calls++
+		if calls == 1 {
+			return "", errors.New("git worktree list --porcelain: exit status 128: fatal: Invalid path '" + dir + "/.git/worktrees/task_replay'")
+		}
+		return "worktree " + dir + "\nHEAD 0000000000000000000000000000000000000000\nbranch refs/heads/main\n", nil
+	}}
+	others, err := w.liveWorktrees(context.Background())
+	if err != nil {
+		t.Fatalf("a list that hit the remove race once was not retried: %v", err)
+	}
+	if len(others) != 0 || calls != 2 {
+		t.Fatalf("others=%v calls=%d, want none after the retry, on the second list", others, calls)
+	}
+}

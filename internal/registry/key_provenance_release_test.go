@@ -32,9 +32,19 @@ func TestSinceTagsNameAPublishedRelease(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the public release notes: %v", err)
 	}
+	// A release is published when it has a section heading (from 2026.12 a
+	// heading carries a codename: "## 2026.12.0 — Cifa") or, once its line
+	// is rolled up under "Earlier releases", a bullet there
+	// ("- **2026.9.6** — ..."). Counting headings alone failed every since tag
+	// of a release the moment its line rolled up (2026-11-28, 2026.9.x).
 	releases := map[string]bool{}
-	for _, m := range regexp.MustCompile(`(?m)^## (\d{4}\.\d{1,2}\.\d+)\s*$`).FindAllStringSubmatch(string(raw), -1) {
-		releases[m[1]] = true
+	for _, re := range []*regexp.Regexp{
+		regexp.MustCompile(`(?m)^## (\d{4}\.\d{1,2}\.\d+)(?:\s+—\s+\S.*)?\s*$`),
+		regexp.MustCompile(`(?m)^- \*\*(\d{4}\.\d{1,2}\.\d+)\*\* — `),
+	} {
+		for _, m := range re.FindAllStringSubmatch(string(raw), -1) {
+			releases[m[1]] = true
+		}
 	}
 	if len(releases) < 10 {
 		t.Fatalf("found %d release headings in the public release notes; the parse is wrong", len(releases))

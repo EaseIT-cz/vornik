@@ -72,7 +72,7 @@ func (p *priorFixture) add(t *testing.T, id, workflow string, status persistence
 // lookup reads workflow w1; other workflows' rows are the noise it must skip.
 func (p *priorFixture) lookup(t *testing.T) *PriorRefusalInfo {
 	t.Helper()
-	got, err := PriorRefusal(context.Background(), p.cands, p.trials, "p1", "w1", p.now)
+	got, err := PriorRefusal(context.Background(), p.cands, p.trials, "p1", "w1", p.now, nil)
 	if err != nil {
 		t.Fatalf("PriorRefusal: %v", err)
 	}
@@ -165,7 +165,7 @@ func TestPriorRefusal_KeepsOnlyRefusalReasonsAndBoundsThem(t *testing.T) {
 func TestPriorRefusal_ARepositoryErrorIsReturned(t *testing.T) {
 	p := newPriorFixture()
 	p.cands.listErr = errors.New("db down")
-	if _, err := PriorRefusal(context.Background(), p.cands, p.trials, "p1", "w1", p.now); err == nil {
+	if _, err := PriorRefusal(context.Background(), p.cands, p.trials, "p1", "w1", p.now, nil); err == nil {
 		t.Fatal("a failed lookup must say so, not read as 'no prior refusal'")
 	}
 }
@@ -189,13 +189,15 @@ func TestRefusalCodes_AreTheCodesTheTrialWrites(t *testing.T) {
 	for _, c := range RefusalCodes() {
 		declared[c] = true
 	}
-	if len(declared) != 3 {
-		t.Fatalf("RefusalCodes = %v, want the three pre-trial codes", RefusalCodes())
+	// Four since #952 added step_prompt_over_budget.
+	if len(declared) != 4 {
+		t.Fatalf("RefusalCodes = %v, want the four pre-trial codes", RefusalCodes())
 	}
 	broken := strings.Replace(recipeWorkflowMD, "description: \"Writes then reviews a change, then deploys.\"\n", "", 1)
 	cases := map[string]string{
 		"inert timeout":   withReviewTimeout("2h"),
 		"validator error": broken,
+		"prompt budget":   withWritePrompt(MaxStepPromptChars + 1),
 	}
 	for name, md := range cases {
 		res, _ := runWallClockTrial(t, md, liveGenome(t, recipeWorkflowMD), persistence.HealingTrialModeStatic)

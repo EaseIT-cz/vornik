@@ -44,8 +44,9 @@ func (r *ExecutionStepOutcomeRepository) Record(ctx context.Context, o *persiste
 			untrusted_content_used, untrusted_sources, requires_review,
 			container_exit_code, container_memory_peak_bytes,
 			prompt_system_hash, prompt_user_hash, prompt_tools_hash,
-			input_hash, result_hash
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30)`,
+			input_hash, result_hash,
+			test_verdict, workflow_id
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32)`,
 		o.ID, o.ProjectID, o.TaskID, o.ExecutionID, o.StepID,
 		o.Role, o.Model, emptyStringToNullable(o.AgentImageID), o.Outcome, nullableString(o.AttributedToStepID),
 		o.ErrorClass, o.ErrorDetail, nullableInt64(o.DurationMS),
@@ -57,6 +58,7 @@ func (r *ExecutionStepOutcomeRepository) Record(ctx context.Context, o *persiste
 		nullableInt(o.ContainerExitCode), nullableInt64(o.ContainerMemoryPeakBytes),
 		o.PromptHashes.System, o.PromptHashes.User, o.PromptHashes.Tools,
 		o.PromptHashes.Input, o.PromptHashes.Result,
+		emptyStringToNullable(o.TestVerdict), emptyStringToNullable(o.WorkflowID),
 	)
 	return mapDBError(err)
 }
@@ -299,7 +301,8 @@ func (r *ExecutionStepOutcomeRepository) List(ctx context.Context, f persistence
 		       untrusted_content_used, untrusted_sources, requires_review,
 		       container_exit_code, container_memory_peak_bytes,
 		       prompt_system_hash, prompt_user_hash, prompt_tools_hash,
-		       input_hash, result_hash
+		       input_hash, result_hash,
+		       test_verdict, workflow_id
 		FROM execution_step_outcomes WHERE 1=1`
 	args := make([]any, 0, 10)
 	pos := 1
@@ -358,6 +361,9 @@ func (r *ExecutionStepOutcomeRepository) List(ctx context.Context, f persistence
 		args = append(args, *f.Until)
 		pos++
 	}
+	if f.HasTestVerdict {
+		query += " AND test_verdict IS NOT NULL"
+	}
 
 	// id is the secondary sort key so two rows recorded in the same
 	// Postgres microsecond come back in a deterministic order. Without
@@ -399,6 +405,8 @@ func (r *ExecutionStepOutcomeRepository) List(ctx context.Context, f persistence
 			containerExitCode   sql.NullInt64
 			memoryPeak          sql.NullInt64
 			agentImageID        sql.NullString
+			testVerdict         sql.NullString
+			workflowID          sql.NullString
 		)
 		if err := rows.Scan(
 			&o.ID, &o.ProjectID, &o.TaskID, &o.ExecutionID, &o.StepID,
@@ -410,9 +418,11 @@ func (r *ExecutionStepOutcomeRepository) List(ctx context.Context, f persistence
 			&containerExitCode, &memoryPeak,
 			&o.PromptHashes.System, &o.PromptHashes.User, &o.PromptHashes.Tools,
 			&o.PromptHashes.Input, &o.PromptHashes.Result,
+			&testVerdict, &workflowID,
 		); err != nil {
 			return nil, err
 		}
+		o.TestVerdict, o.WorkflowID = testVerdict.String, workflowID.String
 		if len(signals) > 0 {
 			o.HallucinationSignals = signals
 		}

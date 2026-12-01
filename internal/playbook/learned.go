@@ -64,6 +64,9 @@ type LearnedRemediation struct {
 type learnedTrigger struct {
 	Role       string `json:"role"`
 	ErrorClass string `json:"error_class"`
+	// TaskType is the workflow a recovery instinct was learned in, set since
+	// migration 266 (GitHub #954); empty on older instincts.
+	TaskType string `json:"task_type"`
 }
 
 // LearnedRemediationLister is the read-only slice of
@@ -94,6 +97,14 @@ type LearnedRemediationLister interface {
 // repo nil yields (nil, nil) so an un-wired daemon degrades to the
 // static corpus with no error. The function is read-only.
 func LearnedRemediations(ctx context.Context, repo LearnedRemediationLister, class, project, role string, limit int) ([]LearnedRemediation, error) {
+	return LearnedRemediationsForWorkflow(ctx, repo, class, project, role, "", limit)
+}
+
+// LearnedRemediationsForWorkflow is LearnedRemediations for a task in
+// workflow: an instinct scoped to another workflow (trigger task_type, GitHub
+// #954) is left out; an unscoped one, and every one when workflow is "", is
+// kept.
+func LearnedRemediationsForWorkflow(ctx context.Context, repo LearnedRemediationLister, class, project, role, workflow string, limit int) ([]LearnedRemediation, error) {
 	if repo == nil || class == "" || project == "" {
 		return nil, nil
 	}
@@ -140,6 +151,9 @@ func LearnedRemediations(ctx context.Context, repo LearnedRemediationLister, cla
 			continue
 		}
 		if role != "" && tr.Role != "" && tr.Role != role {
+			continue
+		}
+		if workflow != "" && tr.TaskType != "" && tr.TaskType != workflow {
 			continue
 		}
 		out = append(out, LearnedRemediation{

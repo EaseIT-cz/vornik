@@ -97,11 +97,10 @@ func TestLintRole_UtilityToolsNotRequiredInPrompt(t *testing.T) {
 	}
 }
 
-// TestLintRole_MemorySearchStillRequiredInPrompt is the positive
-// pairing for the above: memory_search SHOULD still produce the
-// finding when the prompt never mentions it, because without the
-// explicit instruction the model won't retrieve project context.
-func TestLintRole_MemorySearchStillRequiredInPrompt(t *testing.T) {
+// TestLintRole171_NoMemorySearchMentionFinding replaces the old rule-4
+// test (GitHub #171): the shared prelude now says when to use memory_search,
+// so a role prompt that never names it is not a finding.
+func TestLintRole171_NoMemorySearchMentionFinding(t *testing.T) {
 	sw := &registry.Swarm{ID: "s"}
 	role := registry.SwarmRole{
 		Name:         "lead",
@@ -110,14 +109,9 @@ func TestLintRole_MemorySearchStillRequiredInPrompt(t *testing.T) {
 			AllowedTools: []string{"memory_search", "file_read"},
 		},
 	}
-	var found bool
 	for _, f := range lintRole(sw, role, false) {
-		if strings.Contains(f, "memory_search") && strings.Contains(f, "never mentions") {
-			found = true
-			break
-		}
+		assert.NotContains(t, f, "never mentions", "rule 4 is removed (#171): %s", f)
 	}
-	assert.True(t, found, "memory_search should still be flagged when the prompt ignores it")
 }
 
 // TestLintRole_EmptyPromptStillFlags is a sanity check that the

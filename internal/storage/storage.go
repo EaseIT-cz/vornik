@@ -615,6 +615,9 @@ func openPostgres(ctx context.Context, cfg config.DatabaseConfig) (*Backend, err
 		MaxIdleConns:    5,
 		ConnMaxLifetime: 5 * time.Minute,
 		ConnectTimeout:  10 * time.Second,
+		// A first install starts the daemon while PostgreSQL initialises in
+		// its container (#945); the unit's TimeoutStartSec=300 bounds it.
+		StartupWait: 60 * time.Second,
 	}
 
 	pgDB, err := postgres.Connect(ctx, pgCfg)

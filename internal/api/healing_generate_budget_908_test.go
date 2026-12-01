@@ -21,6 +21,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"vornik.io/vornik/internal/configassist"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/rs/zerolog"
@@ -39,7 +40,7 @@ type deadlineHealingAssistant struct {
 	hasDL    bool
 }
 
-func (d *deadlineHealingAssistant) ProposeForHealing(ctx context.Context, _, _, _ string, _ []string) (*persistence.ControlPlaneProposal, error) {
+func (d *deadlineHealingAssistant) ProposeForHealing(ctx context.Context, _ configassist.HealingRequest) (*persistence.ControlPlaneProposal, error) {
 	d.mu.Lock()
 	d.deadline, d.hasDL = ctx.Deadline()
 	d.mu.Unlock()

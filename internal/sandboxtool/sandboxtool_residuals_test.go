@@ -176,6 +176,7 @@ func TestSpawnGrammar_AcceptsEveryArgvTheRunnerBuilds(t *testing.T) {
 	r := newRunner(t, f, func(c *Config) {
 		c.Image = "localhost/vornik-agent:test"
 		c.Timeouts = map[Feature]time.Duration{FeatureRender: 30 * time.Millisecond}
+		c.User = "1001:1001" // the --user a one-shot now carries must parse too (#934)
 	})
 	_, _ = r.Run(context.Background(), renderSpec()) // times out: stop, inspect, rm
 	close(f.block)

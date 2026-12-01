@@ -26,6 +26,33 @@ import (
 // arithmetic.
 const zAlphaBetaSquared = 7.8489
 
+// DefaultAlpha is the two-sided α a run is sized at when its pre-registration
+// states none.
+const DefaultAlpha = 0.05
+
+// effectiveAlpha is the one rule for an unstated alpha: 0 reads as DefaultAlpha.
+func effectiveAlpha(alpha float64) float64 {
+	if alpha == 0 {
+		return DefaultAlpha
+	}
+	return alpha
+}
+
+// zSquaredAt is (z₁₋α/₂ + z₀.₈)² for a two-sided test at alpha with power 0.8
+// (#931). Zero means DefaultAlpha. At 0.05 it is the constant, so no committed
+// pair count moves by a rounding difference.
+func zSquaredAt(alpha float64) (float64, error) {
+	if effectiveAlpha(alpha) == DefaultAlpha {
+		return zAlphaBetaSquared, nil
+	}
+	if math.IsNaN(alpha) || alpha <= 0 || alpha >= 0.5 {
+		return 0, fmt.Errorf("alpha must be in (0, 0.5), got %g", alpha)
+	}
+	z := func(p float64) float64 { return math.Sqrt2 * math.Erfinv(2*p-1) }
+	sum := z(1-alpha/2) + z(0.8)
+	return sum * sum, nil
+}
+
 // RequiredPairs is the smallest number of paired tasks that can resolve an
 // effect of size delta given a measured per-task-difference sigma.
 //
@@ -34,6 +61,15 @@ const zAlphaBetaSquared = 7.8489
 // the noise floor has not been measured yet — and §5.4 forbids a gate before it
 // has been.
 func RequiredPairs(sigmaD, delta float64) (int, error) {
+	return RequiredPairsAt(sigmaD, delta, 0)
+}
+
+// RequiredPairsAt is RequiredPairs at a two-sided alpha (0 means DefaultAlpha).
+func RequiredPairsAt(sigmaD, delta, alpha float64) (int, error) {
+	zz, err := zSquaredAt(alpha)
+	if err != nil {
+		return 0, err
+	}
 	if math.IsNaN(sigmaD) || math.IsInf(sigmaD, 0) || sigmaD <= 0 {
 		return 0, fmt.Errorf("sigma_d must be positive: an unmeasured noise floor cannot " +
 			"size a run, and §5.4 forbids gating before the noise-floor pass reports one")
@@ -43,7 +79,7 @@ func RequiredPairs(sigmaD, delta float64) (int, error) {
 			"infinitely many pairs")
 	}
 	ratio := sigmaD / delta
-	required := math.Ceil(zAlphaBetaSquared * ratio * ratio)
+	required := math.Ceil(zz * ratio * ratio)
 	maxInt := float64(int(^uint(0) >> 1))
 	if math.IsNaN(required) || math.IsInf(required, 0) || required > maxInt {
 		return 0, fmt.Errorf("required pair count overflows int for sigma_d=%g delta=%g", sigmaD, delta)
@@ -58,13 +94,22 @@ func RequiredPairs(sigmaD, delta float64) (int, error) {
 // "no change" from a run that could never have seen the change is the specific
 // dishonesty §5.5 exists to prevent.
 func ResolvableDelta(sigmaD float64, pairs int) (float64, error) {
+	return ResolvableDeltaAt(sigmaD, pairs, 0)
+}
+
+// ResolvableDeltaAt is ResolvableDelta at a two-sided alpha (0 means DefaultAlpha).
+func ResolvableDeltaAt(sigmaD float64, pairs int, alpha float64) (float64, error) {
+	zz, err := zSquaredAt(alpha)
+	if err != nil {
+		return 0, err
+	}
 	if math.IsNaN(sigmaD) || math.IsInf(sigmaD, 0) || sigmaD <= 0 {
 		return 0, fmt.Errorf("sigma_d must be positive")
 	}
 	if pairs <= 0 {
 		return 0, fmt.Errorf("pairs must be positive")
 	}
-	result := sigmaD * math.Sqrt(zAlphaBetaSquared/float64(pairs))
+	result := sigmaD * math.Sqrt(zz/float64(pairs))
 	if math.IsNaN(result) || math.IsInf(result, 0) {
 		return 0, fmt.Errorf("resolvable delta is non-finite")
 	}
@@ -83,7 +128,14 @@ type PowerCheck struct {
 	// an inconclusive result readable.
 	ResolvableDelta float64 `json:"resolvableDelta"`
 	Adequate        bool    `json:"adequate"`
+	// Alpha is the two-sided α the check used; omitted at the default, so a
+	// journal sized at 0.05 keeps its bytes (#931).
+	Alpha float64 `json:"alpha,omitempty"`
 }
+
+// EffectiveAlpha is the alpha the check used, with an unstated one read as
+// DefaultAlpha.
+func (p PowerCheck) EffectiveAlpha() float64 { return effectiveAlpha(p.Alpha) }
 
 // CheckPower sizes a run and reports whether it can answer its question.
 //
@@ -93,14 +145,20 @@ type PowerCheck struct {
 // spread manufactures significance because it is the denominator, so the n the
 // σ came from travels with it into every report.
 func CheckPower(sigmaD float64, sigmaN int, targetDelta float64, availablePairs int) (PowerCheck, error) {
+	return CheckPowerAt(sigmaD, sigmaN, targetDelta, availablePairs, 0)
+}
+
+// CheckPowerAt is CheckPower at a two-sided alpha (0 means DefaultAlpha), which
+// it records in the result.
+func CheckPowerAt(sigmaD float64, sigmaN int, targetDelta float64, availablePairs int, alpha float64) (PowerCheck, error) {
 	if sigmaN <= 0 {
 		return PowerCheck{}, fmt.Errorf("sigma_n must be positive")
 	}
-	required, err := RequiredPairs(sigmaD, targetDelta)
+	required, err := RequiredPairsAt(sigmaD, targetDelta, alpha)
 	if err != nil {
 		return PowerCheck{}, err
 	}
-	resolvable, err := ResolvableDelta(sigmaD, availablePairs)
+	resolvable, err := ResolvableDeltaAt(sigmaD, availablePairs, alpha)
 	if err != nil {
 		return PowerCheck{}, err
 	}
@@ -112,6 +170,7 @@ func CheckPower(sigmaD float64, sigmaN int, targetDelta float64, availablePairs 
 		AvailablePairs:  availablePairs,
 		ResolvableDelta: resolvable,
 		Adequate:        availablePairs >= required,
+		Alpha:           alpha,
 	}, nil
 }
 
@@ -129,11 +188,11 @@ func (p PowerCheck) Refuse() error {
 	if p.SigmaN <= 0 {
 		return fmt.Errorf("refusing to gate: sigma_n must be positive")
 	}
-	required, err := RequiredPairs(p.SigmaD, p.TargetDelta)
+	required, err := RequiredPairsAt(p.SigmaD, p.TargetDelta, p.Alpha)
 	if err != nil {
 		return fmt.Errorf("refusing to gate: invalid power inputs: %w", err)
 	}
-	resolvable, err := ResolvableDelta(p.SigmaD, p.AvailablePairs)
+	resolvable, err := ResolvableDeltaAt(p.SigmaD, p.AvailablePairs, p.Alpha)
 	if err != nil {
 		return fmt.Errorf("refusing to gate: invalid available pairs: %w", err)
 	}

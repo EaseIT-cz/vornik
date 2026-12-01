@@ -71,9 +71,11 @@ func newFakeEmbedder(t *testing.T, dim int) (*Embedder, func()) {
 }
 
 func TestProcessBatch_EmptyQueueNoop(t *testing.T) {
+	// A configured embedder (never called: the queue is empty). An
+	// unconfigured one now skips the dequeue entirely (#940).
 	r, mock, cleanup := newRepo(t)
 	defer cleanup()
-	w := NewWorker(Config{EmbeddingDimension: 3}, r, NewEmbedder(Config{}), zerolog.Nop())
+	w := NewWorker(Config{EmbeddingDimension: 3}, r, NewEmbedder(Config{EmbeddingEndpoint: "http://embedder.invalid/v1", EmbeddingModel: "m"}), zerolog.Nop())
 	w.setMetrics(freshMetrics())
 
 	mock.ExpectQuery("FROM memory_embed_dlq").

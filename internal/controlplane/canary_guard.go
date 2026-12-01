@@ -26,6 +26,7 @@ import (
 
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/quality"
+	"vornik.io/vornik/internal/stopsignal"
 )
 
 // costQualityDetectorProposedBy is the ProposedBy identity the prompt-token-budget
@@ -93,7 +94,7 @@ type CanaryGuardWorker struct {
 	Now    func() time.Time
 	Logger zerolog.Logger
 
-	stopped chan struct{}
+	stopped stopsignal.Signal
 }
 
 func (w *CanaryGuardWorker) now() time.Time {
@@ -169,13 +170,14 @@ func (w *CanaryGuardWorker) swarmAllowed(s string) bool {
 // initial scan after a short settle, then ticks on Interval. tick honours the
 // kill-switch internally, so the gate is respected on every pass.
 func (w *CanaryGuardWorker) Run(ctx context.Context) {
-	if w == nil || w.Proposals == nil || w.Canaries == nil || w.Quality == nil {
+	if w == nil {
 		return
 	}
-	if w.stopped == nil {
-		w.stopped = make(chan struct{})
+	// Every return below closes Stopped, the early ones included (#927).
+	defer w.stopped.Close()
+	if w.Proposals == nil || w.Canaries == nil || w.Quality == nil {
+		return
 	}
-	defer close(w.stopped)
 	w.Logger.Info().Dur("interval", w.interval()).Msg("control-plane canary guard started")
 	defer w.Logger.Info().Msg("control-plane canary guard stopped")
 
@@ -204,10 +206,7 @@ func (w *CanaryGuardWorker) Run(ctx context.Context) {
 
 // Stopped returns a channel closed when Run exits (test sync).
 func (w *CanaryGuardWorker) Stopped() <-chan struct{} {
-	if w.stopped == nil {
-		w.stopped = make(chan struct{})
-	}
-	return w.stopped
+	return w.stopped.C()
 }
 
 // tick runs one pass: DISCOVER (only when enabled — design §4 step 1) then

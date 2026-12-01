@@ -357,6 +357,9 @@ type AdminDispatcherToolRow struct {
 	Description    string
 	BackingService string // short type label, "" for always-on
 	Available      bool
+	// Note qualifies Available for the operator, e.g. the channels remember
+	// may write from (chat memory-write design, Amendment 2026-11-28).
+	Note string
 }
 
 // AdminIntegrationsDispatcherToolsData backs

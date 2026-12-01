@@ -184,6 +184,50 @@ d="$(rollup_fixture draft-line 10 9 8 7)"
 printf '# vornik 2026.10.1\n\n> **Draft.** Not yet released.\n' >"$d/notes/2026.10.1.md"
 expect 0 "a line in preparation does not count against the three" "$d/notes" "$d/index.md"
 
+# --- installers stamped for the newest dated release (GitHub #928) ---
+# Enterprise packaging design, Amendment 2026-11-27: the 2026.11.8 tag was
+# refused by the release job because its notes were dated and its installers
+# still said 2026.11.7. With --installers ROOT the check refuses that state on
+# the commit, before any tag.
+# Found at: production (the release job's refusal; compared as e2e-lane).
+# Regression test at: unit (these fixture tests). Lower because: only a tag
+# push reaches the release job.
+inst() { # inst ROOT PODMAN_REF MACOS_REF
+	mkdir -p "$1/deployments/podman" "$1/deployments/macos"
+	printf 'DEFAULT_VORNIK_REF="%s"\n' "$2" >"$1/deployments/podman/quickstart.sh"
+	# shellcheck disable=SC2016  # the ${...} is literal installer text
+	printf 'REF="${VORNIK_REF:-%s}"\n' "$3" >"$1/deployments/macos/install.sh"
+}
+d="$(fixture inst-stale 2026-01-09 'A release.')"; inst "$d/i" 2026.1.0 2026.1.0
+out="$("$script" --installers "$d/i" "$d/notes" "$d/index.md" 2>&1)" && rc=0 || rc=$?
+if [ "$rc" -eq 1 ] && grep -q "podman" <<<"$out" && grep -q "quickstart-stamp-ref REF=2026.1.1" <<<"$out" && grep -q "Release date" <<<"$out"; then pass "dated notes with installers on the previous release fail, naming the installer and the remedies"; else fail "stale stamp: rc=$rc $out"; fi
+d="$(fixture inst-ok 2026-01-09 'A release.')"; inst "$d/i" 2026.1.1 2026.1.1
+expect 0 "installers stamped for the newest dated release pass" --installers "$d/i" "$d/notes" "$d/index.md"
+d="$(fixture inst-prep '' 'A release.')"; inst "$d/i" 2026.1.0 2026.1.0
+expect 0 "a release in preparation (undated) leaves the installers on the newest dated one" --installers "$d/i" "$d/notes" "$d/index.md"
+d="$(fixture inst-ahead '' 'A release.')"; inst "$d/i" 2026.1.1 2026.1.1
+out="$("$script" --installers "$d/i" "$d/notes" "$d/index.md" 2>&1)" && rc=0 || rc=$?
+if [ "$rc" -eq 1 ] && grep -qi "date" <<<"$out"; then pass "installers stamped ahead of the newest dated release fail, saying to date the notes"; else fail "stamped ahead: rc=$rc $out"; fi
+d="$(fixture inst-mac 2026-01-09 'A release.')"; inst "$d/i" 2026.1.1 2026.1.0
+out="$("$script" --installers "$d/i" "$d/notes" "$d/index.md" 2>&1)" && rc=0 || rc=$?
+if [ "$rc" -eq 1 ] && grep -q "macos" <<<"$out" && ! grep -q "podman installer" <<<"$out"; then pass "only the installer that differs is named"; else fail "macos only: rc=$rc $out"; fi
+d="$(fixture inst-rc 2026-01-09 'A release.')"; inst "$d/i" 2026.1.1 2026.1.1
+printf '# vornik 2026.1.2-rc1\n\n**Release date:** 2026-01-10\n' >"$d/notes/2026.1.2-rc1.md"
+printf '\n---\n\n## 2026.1.2-rc1\n\nA candidate.\n\n- **Rc.** Tried.\n' >>"$d/index.md"
+out="$("$script" --installers "$d/i" "$d/notes" "$d/index.md" 2>&1)" && rc=0 || rc=$?
+if ! grep -q "installer" <<<"$out" || [ "$rc" -eq 0 ]; then pass "a dated suffixed notes file is not the installers' reference"; else fail "rc file: rc=$rc $out"; fi
+d="$(fixture inst-rel '' 'A release.')"; inst "$d/i" 2026.1.0 2026.1.0
+out="$("$script" --release 2026.1.1 --installers "$d/i" "$d/notes" "$d/index.md" 2>&1)" && rc=0 || rc=$?
+if [ "$rc" -ne 0 ] && grep -q "quickstart-stamp-ref REF=2026.1.1" <<<"$out"; then pass "--release refuses a tag whose installers are not stamped for it"; else fail "--release stamp: rc=$rc $out"; fi
+mkdir -p "$tmp/inst-none/notes"
+printf '# vornik 2026.1.0\n\n**Release date:** \n' >"$tmp/inst-none/notes/2026.1.0.md"
+printf '# Release Notes\n\n## 2026.1.0\n\nA release.\n\n- **Thing.** Done.\n' >"$tmp/inst-none/index.md"
+inst "$tmp/inst-none/i" 2025.12.1 2025.12.1
+expect 0 "with no dated release the installer check is skipped" --installers "$tmp/inst-none/i" "$tmp/inst-none/notes" "$tmp/inst-none/index.md"
+mkdir -p "$tmp/inst-missing"
+d="$(fixture inst-missing-notes 2026-01-09 'A release.')"
+expect 1 "a missing installer is an error, never a skip" --installers "$tmp/inst-missing" "$d/notes" "$d/index.md"
+
 if [ "$fails" -gt 0 ]; then
 	echo "check-release-notes-sections_test: $fails failure(s)"
 	exit 1

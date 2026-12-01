@@ -140,24 +140,22 @@ func TestOpenAIAlias_CanonicalStillWorks(t *testing.T) {
 	}
 }
 
-// TestChatCompletions_StreamTrueRejected pins the typed error
-// for stream:true. openai-python sends this by default for many
-// integrations; returning a buffered JSON body silently
-// surfaced as a 500 on the client side (operator-observed
-// 2026-05-16). The handler now returns a clear 400 +
-// STREAMING_NOT_SUPPORTED envelope so the SDK shows the right
-// remediation.
-func TestChatCompletions_StreamTrueRejected(t *testing.T) {
+// TestChatCompletions_StreamTrueStreams pins stream:true on the OpenAI
+// alias. openai-python sends it by default for many integrations; until
+// GitHub #959 the handler refused it with STREAMING_NOT_SUPPORTED (a
+// buffered body surfaced as a 500 on the client, operator-observed
+// 2026-05-16). It is now served as server-sent events ending in [DONE].
+func TestChatCompletions_StreamTrueStreams(t *testing.T) {
 	s := NewServer(WithChatProvider(openaiStub{model: "stub-model"}))
 	body := bytes.NewBufferString(`{"stream":true,"messages":[{"role":"user","content":"hi"}]}`)
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", body)
 	rr := httptest.NewRecorder()
 	s.ChatCompletions(rr, req)
-	if rr.Code != http.StatusBadRequest {
-		t.Fatalf("stream:true: status = %d, want 400", rr.Code)
+	if rr.Code != http.StatusOK || rr.Header().Get("Content-Type") != "text/event-stream" {
+		t.Fatalf("stream:true: status %d, Content-Type %q, want 200 text/event-stream", rr.Code, rr.Header().Get("Content-Type"))
 	}
-	if !bytes.Contains(rr.Body.Bytes(), []byte("STREAMING_NOT_SUPPORTED")) {
-		t.Errorf("body should mention STREAMING_NOT_SUPPORTED, got %q", rr.Body.String())
+	if !bytes.HasSuffix(rr.Body.Bytes(), []byte("data: [DONE]\n\n")) || !bytes.Contains(rr.Body.Bytes(), []byte(`"content":"ok"`)) {
+		t.Errorf("body should stream the reply and end in [DONE], got %q", rr.Body.String())
 	}
 }
 

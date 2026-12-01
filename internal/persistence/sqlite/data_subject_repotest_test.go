@@ -143,3 +143,13 @@ func TestTranscriptRedact_Contract(t *testing.T) {
 func TestDataSubjectEscalation_Contract(t *testing.T) {
 	repotest.RunDataSubjectEscalationSuite(t, sqlite.NewDataSubjectRepository(newTestDB(t).DB))
 }
+
+// GitHub #472: per-item origins, linked-on dates and the artifact chain.
+func TestDataSubjectProvenance_Contract(t *testing.T) {
+	db := newTestDB(t)
+	repotest.RunDataSubjectProvenanceSuite(t, sqlite.NewDataSubjectRepository(db.DB),
+		func(ctx context.Context, q string, args ...any) error {
+			_, err := db.ExecContext(ctx, q, args...)
+			return err
+		})
+}

@@ -119,8 +119,8 @@ come from the credential store (above).
 
 Named secrets push credentials *into* an agent. The opposite problem is a
 credential that comes *out* of a tool: some tools mint an access credential for
-the artifact they produce — canonically PageDrop, whose publish tools return a
-**viewing password** for the page. You need that password, but the outbound
+the artifact they produce: a page-publishing tool, for example, may return a
+**viewing password** for the page it published. You need that password, but the outbound
 secret-redactor (which scrubs agent chat replies and notifications) treats a
 password-shaped value like any other secret and replaces it with
 `[REDACTED:…]` before it reaches you.
@@ -146,8 +146,9 @@ secrets:
   # No trusted_output_tools entry is needed: the tool-audit log keeps the
   # captured value redacted, and its one copy is the sealed one below.
   tool_credentials:
-    # PageDrop returns prose ("View: <url> … Password: <pw>"), so use patterns:
-    - tool: "mcp__pagedrop__pagedrop_"      # prefix — matches publish/republish
+    # An example publishing tool that returns prose
+    # ("View: <url> … Password: <pw>"), so use patterns:
+    - tool: "mcp__pages__publish_"          # prefix — matches publish_page, publish_doc
       credential_pattern: "Password:\\s*(\\S+)"
       artifact_pattern: "View:\\s*(\\S+)"    # optional; links the credential to a URL
       label: "viewing password"             # operator-facing name

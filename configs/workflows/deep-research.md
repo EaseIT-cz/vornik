@@ -1,15 +1,16 @@
 ---
 workflowId: "deep-research"
 displayName: "Deep Research → Report"
-description: "Long-running decomposed research, mirroring issue-fix for code. A decompose step (lead) splits a complex research request into self-contained sub-questions and emits them as delegatedTasks (SEQUENTIAL, each pinned to research-subtask) — the delegation engine schedules and runs each as its own durable task, so a large investigation can span hours or DAYS and survives daemon restarts. Each subtask writes its findings as a durable output artifact (stored per-task in the artifact store); on resume the writer's synthesize step declares stage_child_artifacts, so the executor deterministically stages every child's findings into artifacts/in/ (job-scoped by task lineage — never another job's), and the writer synthesizes them into one report before a publisher shares it. For a simple question the lead emits ONE subtask and it behaves like plain research."
-version: "1.2.0"
+description: "Long-running decomposed research, mirroring issue-fix for code. A decompose step (lead) splits a complex research request into self-contained sub-questions and emits them as delegatedTasks (SEQUENTIAL, each pinned to research-subtask) — the delegation engine schedules and runs each as its own durable task, so a large investigation can span hours or DAYS and survives daemon restarts. Each subtask writes its findings as a durable output artifact (stored per-task in the artifact store); on resume the writer's synthesize step declares stage_child_artifacts, so the executor deterministically stages every child's findings into artifacts/in/ (job-scoped by task lineage — never another job's), and the writer synthesizes them into one report, artifacts/out/deliverable.md, which is the deliverable. For a simple question the lead emits ONE subtask and it behaves like plain research."
+version: "1.3.0"
 author: "Vadim Grinco <vadim@grinco.eu>"
 license: "Proprietary"
 # 2026-07-11: gives the assistant a decomposed research path so complex,
 # potentially multi-day research can be SCHEDULED rather than crammed into a
 # single researcher container (which the tool-budget/timeout caps kill). Same
 # shape as issue-fix: decompose → delegated SEQUENTIAL chain → resume →
-# synthesize → publish.
+# synthesize. (2026-11-28: the publish tail left the product: its service is
+# host-local; see the self-hosted publishing design, Amendment 2026-11-28.)
 # 2026-07-20 (LLD 2026-07-20-delegated-child-artifact-handoff): cross-task
 # handoff goes through the DURABLE ARTIFACT STORE, not a shared filesystem.
 # Each subtask writes its findings to TOP-LEVEL artifacts/out/ (ephemeral →
@@ -80,7 +81,7 @@ steps:
   synthesize:
     type: "agent"
     role: "writer"
-    on_success: "publish"
+    on_success: "done"
     on_fail: "failed"
     timeout: "30m"
     # Stage this job's delegated research subtasks' output artifacts (their
@@ -102,14 +103,14 @@ steps:
     stage_child_artifacts_include: "findings-*.md"
     # Output contract (2026-07-12, re-pathed 2026-07-28): the deliverable must
     # exist, freshly written by THIS step, or the step fails loud (one
-    # corrective shape retry, then on_fail) instead of handing publish nothing.
+    # corrective shape retry, then on_fail) instead of ending with nothing.
     # The path is TOP-LEVEL (no `project/` prefix) since the 2026-07-20
     # re-platforming moved deliverables to the ephemeral per-execution
     # artifacts/out/ that persistArtifacts harvests.
     # T-1089 (2026-07-28) is the recurrence this restores: the re-platforming
     # dropped the contract line along with the old `project/`-prefixed path, so
-    # a synthesize that wrote no file "succeeded", publish had nothing to
-    # publish, and the task reported COMPLETED with no deliverable.
+    # a synthesize that wrote no file "succeeded", and the task reported
+    # COMPLETED with no deliverable.
     require_output_glob: "artifacts/out/deliverable.md"
     # Retry these classes. Attempts/backoff/delay are deliberately
     # OMITTED so they inherit the executor defaults: this block never
@@ -138,74 +139,18 @@ steps:
          (deduped). Do NOT drop any sub-question's material, and do NOT invent
          content for a missing/empty one — note the gap instead.
 
-      Do NOT publish here (the next step does) and do NOT touch vornik-internal
+      Do NOT publish the report anywhere, and do NOT touch vornik-internal
       files (.autonomy/, CURRENT_TASK.md).
 
       Respond with:
       `{"write":{"report_file":"artifacts/out/deliverable.md","sections":N,"sources":M}}`
-  publish:
-    type: "agent"
-    role: "publisher"
-    # Success routes through a GATE, never straight to `done` — see
-    # confirm_published (T-1089).
-    on_success: "confirm_published"
-    on_fail: "failed"
-    timeout: "15m"
-    # Retry these classes. Attempts/backoff/delay are deliberately
-    # OMITTED so they inherit the executor defaults: this block never
-    # executed before 2026-08-27, so its former "max_attempts: 5" was
-    # never in force (the real behaviour was infraRetryMaxAttempts=6).
-    # Writing 5 here would be a silent retune disguised as a fix.
-    retry:
-      on: ["unclassified", "llm_call_failed", "container_start_failed", "container_wait_failed", "container_killed", "context_timeout"]
-    prompt: |
-      Read `artifacts/out/deliverable.md` — the synthesized deep-research report.
-      Publish it as a shareable page with PageDrop (it is Markdown, so use
-      `mcp__pagedrop__pagedrop_publish_doc`), give it a descriptive title, and
-      return the resulting link so the user can open it.
-
-      If publishing genuinely fails, report `published.ok: false` with a
-      `published.reason` saying why. Do NOT claim success you didn't achieve:
-      the report file itself is preserved either way, and the task will be
-      marked failed so the operator can retry just this step.
-
-      Respond with:
-      `{"published":{"ok":true,"url":"<page link>","title":"<title>"},"message":"<one line>"}`
-  confirm_published:
-    type: "gate"
-    # T-1089: the publisher's outputSchema deliberately treats
-    # `published.ok: false` as a schema-VALID result (its plausibility rule only
-    # requires a `reason` in that case), so an honest "I did not publish" is a
-    # step SUCCESS and `on_success` fires. Routing publish.on_success straight
-    # to `done` therefore reported COMPLETED for a task that shared nothing.
-    # This gate is the only thing standing between a declared publish failure
-    # and a COMPLETED terminal.
-    #
-    # Deliberately a gate, not a retry: re-running the publisher risks a
-    # double-publish (see the publisher role's own prompt warning), and a
-    # declared failure is not a shape failure a different model would fix.
-    #
-    # NOTE: on_success is intentionally UNSET. runGateStep treats "no condition
-    # matched" + on_success as a clean default fall-through, so setting it would
-    # let a malformed result carrying no `published.ok` key at all reach `done`
-    # — reopening the exact hole. Everything that is not an explicit
-    # ok == true lands on publish_failed via the second gate or on_fail.
-    gates:
-      - condition: "published.ok == true"
-        target: "done"
-      - condition: "published.ok == false"
-        target: "publish_failed"
-    on_fail: "publish_failed"
 terminals:
   done:
     status: "COMPLETED"
-    message: "Deep research complete — sub-questions researched, synthesized, and published."
+    message: "Deep research complete — sub-questions researched and synthesized into artifacts/out/deliverable.md."
   failed:
     status: "FAILED"
-    message: "Deep research incomplete — a subtask, synthesis, or publish step failed."
-  publish_failed:
-    status: "FAILED"
-    message: "Deep research synthesized the report but could NOT publish it — the deliverable artifact is preserved on the task; fork the publish step to retry sharing it."
+    message: "Deep research incomplete — a subtask or the synthesis failed."
 ---
 
 # Deep Research → Report (decomposed, mirrors issue-fix)
@@ -226,9 +171,7 @@ multi-angle investigation, something you'd want to run for hours or days.
    `artifacts/in/` (job-scoped by task lineage — a prior/concurrent job's
    findings can never appear). The writer reads them plus `inputArtifactsSummary`
    (noting any `missing`/`empty` sub-question) and writes one consolidated report
-   to `artifacts/out/deliverable.md`.
-4. **`publish`** (publisher) renders it to a shareable PageDrop page and returns
-   the link.
+   to `artifacts/out/deliverable.md`, which is the deliverable.
 
 A simple request decomposes to ONE subtask and behaves like plain `research`;
 the win is for large scopes, where decomposition keeps each container small and

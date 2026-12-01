@@ -306,6 +306,16 @@ Run a focused verification:
    case is `passed` or `manual`. Any `failed` or `missing` ⇒
    `testing.passed=false` (and `pinned_cases_validated=false`).
 4. Check for obvious regressions in unrelated tests.
+5. Check the task kept the public API it started with. When
+   `$VORNIK_TASK_BASE_COMMIT` is set, compare the public declarations at
+   that commit with the current code (`git diff "$VORNIK_TASK_BASE_COMMIT"`):
+   exported functions, types, methods and constants; in Python, module-level
+   names not starting with `_` and their parameters. A declaration that was
+   removed, renamed or given another signature fails the step
+   (`testing.passed=false`, naming it in `testing.failures`) unless
+   `CURRENT_TASK.md` asks for that change; judge "asks for" only from that
+   file. Added declarations are fine. When the variable is not set, skip
+   this check and say so in `testing.summary`.
 
 Do NOT invent your own substitute cases — if the pinned spec is wrong,
 say so under `testing.summary` and fail the step.

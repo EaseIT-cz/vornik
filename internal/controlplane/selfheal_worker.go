@@ -8,6 +8,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/stopsignal"
 )
 
 // Self-healing incident detection (LLD 2026-07-08-control-plane-self-healing-
@@ -55,7 +56,7 @@ type SelfHealWorker struct {
 
 	breaches map[string]int // per-project consecutive-breach streak
 	opened   []time.Time    // rolling open timestamps for the global rate cap
-	stopped  chan struct{}
+	stopped  stopsignal.Signal
 }
 
 func (w *SelfHealWorker) threshold() float64 {
@@ -89,7 +90,12 @@ func (w *SelfHealWorker) maxIncidentsPerHour() int {
 // Run drives the periodic loop until ctx is cancelled or the worker is
 // structurally disabled (nil deps or non-positive Interval).
 func (w *SelfHealWorker) Run(ctx context.Context) {
-	if w == nil || w.Proposals == nil || w.Metrics == nil || w.Diagnose == nil {
+	if w == nil {
+		return
+	}
+	// Every return below closes Stopped, the early ones included (#927).
+	defer w.stopped.Close()
+	if w.Proposals == nil || w.Metrics == nil || w.Diagnose == nil {
 		return
 	}
 	if w.Interval <= 0 {
@@ -99,10 +105,6 @@ func (w *SelfHealWorker) Run(ctx context.Context) {
 	if w.breaches == nil {
 		w.breaches = map[string]int{}
 	}
-	if w.stopped == nil {
-		w.stopped = make(chan struct{})
-	}
-	defer close(w.stopped)
 	w.Logger.Info().Dur("interval", w.Interval).Msg("control-plane self-heal worker started")
 	defer w.Logger.Info().Msg("control-plane self-heal worker stopped")
 
@@ -126,10 +128,7 @@ func (w *SelfHealWorker) Run(ctx context.Context) {
 
 // Stopped returns a channel closed when Run exits (test sync).
 func (w *SelfHealWorker) Stopped() <-chan struct{} {
-	if w.stopped == nil {
-		w.stopped = make(chan struct{})
-	}
-	return w.stopped
+	return w.stopped.C()
 }
 
 func (w *SelfHealWorker) tick(ctx context.Context) {

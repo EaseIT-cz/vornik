@@ -507,70 +507,27 @@ func (s *Server) OllamaChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Streaming path. Ollama uses NDJSON (one JSON document per
-	// line) over a regular Content-Type: application/x-ndjson
-	// response. Each line is `{... done:false}` for content
-	// deltas; the final line is `{... done:true}` with stats.
-	flusher, _ := w.(http.Flusher)
-	w.Header().Set("Content-Type", "application/x-ndjson")
-	w.Header().Set("Cache-Control", "no-cache")
-
-	prev := ""
-	var sent strings.Builder // the text the client assembles: every delta sent
-	onText := func(accumulated string) {
-		// Provider callback fires with the full accumulated text
-		// each time. Ollama wants per-chunk deltas, so we diff
-		// against the last emit.
-		if !strings.HasPrefix(accumulated, prev) {
-			// Streaming text rewrote past content — emit a full
-			// reset by sending the suffix from the longest common
-			// prefix.
-			prev = ""
-		}
-		delta := accumulated[len(prev):]
-		if delta == "" {
-			return
-		}
-		prev = accumulated
-		sent.WriteString(delta)
-		chunk := ollamaChatResponse{
+	// Streaming path. Ollama uses NDJSON (one JSON document per line): a
+	// {done:false} line per content delta, then a {done:true} line with
+	// stats. Nothing is written before the first line, so an error before
+	// any text is an HTTP error, as Ollama's own server answers it (Ollama
+	// compat design, change 2026-11-29, GitHub #960).
+	st := newNDJSONStream(w, func(delta string) any {
+		return ollamaChatResponse{
 			Model:     model,
 			CreatedAt: time.Now().UTC().Format(time.RFC3339Nano),
-			Message: ollamaChatMessage{
-				Role:    "assistant",
-				Content: delta,
-			},
-			Done: false,
+			Message:   ollamaChatMessage{Role: "assistant", Content: delta},
+			Done:      false,
 		}
-		buf, _ := json.Marshal(chunk)
-		_, _ = w.Write(buf)
-		_, _ = w.Write([]byte("\n"))
-		if flusher != nil {
-			flusher.Flush()
-		}
-	}
-
-	resp, err := provider.CompleteWithToolsStream(r.Context(), internal, req.Tools, onText)
-	if err != nil {
-		// Mid-stream error: emit a final NDJSON line with
-		// done:true + done_reason carrying the error text so
-		// Ollama clients show the failure inline instead of
-		// hanging on a half-open response.
-		final := ollamaChatResponse{
-			Model:      model,
-			CreatedAt:  time.Now().UTC().Format(time.RFC3339Nano),
-			Message:    ollamaChatMessage{Role: "assistant"},
-			Done:       true,
-			DoneReason: s.ollamaStreamErrorReason(req.Model, err),
-		}
-		buf, _ := json.Marshal(final)
-		_, _ = w.Write(buf)
-		_, _ = w.Write([]byte("\n"))
-		if flusher != nil {
-			flusher.Flush()
-		}
+	})
+	callCtx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	resp, err := provider.CompleteWithToolsStream(callCtx, internal, req.Tools, st.onText(cancel))
+	if s.ollamaStreamFailed(w, r, st, req.Model, "chat", resp, err, st.close()) {
 		return
 	}
+	st.start() // a tool-only reply sent no delta
+	st.sendTail(s.streamTail(st.sent.String(), chatResponseText(resp), "ollama chat"))
 
 	// Final chunk with stats + tool calls (if any) + done:true.
 	final := translateChatResponseToOllama(resp, model, startedAt)
@@ -586,13 +543,8 @@ func (s *Server) OllamaChat(w http.ResponseWriter, r *http.Request) {
 	if final.DoneReason == "" {
 		final.DoneReason = "stop"
 	}
-	final.AIGenerated = s.ollamaMark(w, r, sent.String(), false)
-	buf, _ := json.Marshal(final)
-	_, _ = w.Write(buf)
-	_, _ = w.Write([]byte("\n"))
-	if flusher != nil {
-		flusher.Flush()
-	}
+	final.AIGenerated = s.ollamaMark(w, r, st.sent.String(), false)
+	st.write(final)
 
 	// Telemetry fire-and-forget AFTER the closing frame is flushed, so
 	// the blocking Postgres writes don't delay the stream's done:true
@@ -703,52 +655,23 @@ func (s *Server) OllamaGenerate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	flusher, _ := w.(http.Flusher)
-	w.Header().Set("Content-Type", "application/x-ndjson")
-	w.Header().Set("Cache-Control", "no-cache")
-
-	prev := ""
-	var sent strings.Builder // the text the client assembles: every delta sent
-	onText := func(accumulated string) {
-		if !strings.HasPrefix(accumulated, prev) {
-			prev = ""
-		}
-		delta := accumulated[len(prev):]
-		if delta == "" {
-			return
-		}
-		prev = accumulated
-		sent.WriteString(delta)
-		chunk := ollamaGenerateResponse{
+	// Streaming: the same rules as /api/chat (change 2026-11-29, #960).
+	st := newNDJSONStream(w, func(delta string) any {
+		return ollamaGenerateResponse{
 			Model:     model,
 			CreatedAt: time.Now().UTC().Format(time.RFC3339Nano),
 			Response:  delta,
 			Done:      false,
 		}
-		buf, _ := json.Marshal(chunk)
-		_, _ = w.Write(buf)
-		_, _ = w.Write([]byte("\n"))
-		if flusher != nil {
-			flusher.Flush()
-		}
-	}
-
-	resp, err := provider.CompleteWithToolsStream(r.Context(), internal, nil, onText)
-	if err != nil {
-		final := ollamaGenerateResponse{
-			Model:      model,
-			CreatedAt:  time.Now().UTC().Format(time.RFC3339Nano),
-			Done:       true,
-			DoneReason: s.ollamaStreamErrorReason(req.Model, err),
-		}
-		buf, _ := json.Marshal(final)
-		_, _ = w.Write(buf)
-		_, _ = w.Write([]byte("\n"))
-		if flusher != nil {
-			flusher.Flush()
-		}
+	})
+	callCtx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	resp, err := provider.CompleteWithToolsStream(callCtx, internal, nil, st.onText(cancel))
+	if s.ollamaStreamFailed(w, r, st, req.Model, "generate", resp, err, st.close()) {
 		return
 	}
+	st.start()
+	st.sendTail(s.streamTail(st.sent.String(), chatResponseText(resp), "ollama generate"))
 
 	// Cost metric for the streaming generate path. Same de-dup
 	// guard as the non-streaming branch.
@@ -767,13 +690,8 @@ func (s *Server) OllamaGenerate(w http.ResponseWriter, r *http.Request) {
 		final.PromptEvalCount = resp.Usage.PromptTokens
 		final.EvalCount = resp.Usage.CompletionTokens
 	}
-	final.AIGenerated = s.ollamaMark(w, r, sent.String(), false)
-	buf, _ := json.Marshal(final)
-	_, _ = w.Write(buf)
-	_, _ = w.Write([]byte("\n"))
-	if flusher != nil {
-		flusher.Flush()
-	}
+	final.AIGenerated = s.ollamaMark(w, r, st.sent.String(), false)
+	st.write(final)
 }
 
 // translateChatResponseToOllama maps an OpenAI-shaped
@@ -822,19 +740,6 @@ func (s *Server) ollamaProviderError(w http.ResponseWriter, model, endpoint stri
 	s.logger.Warn().Err(err).Str("model", model).Str("code", code).
 		Msg("ollama " + endpoint + ": provider returned error")
 	respondError(w, status, code, msg)
-}
-
-// ollamaStreamErrorReason is the done_reason of a stream's final frame when
-// the provider call failed: "error: CODE: message", the code once, cut at 240
-// bytes. The code leads, so the cut only shortens the text after it.
-func (s *Server) ollamaStreamErrorReason(model string, err error) string {
-	_, code, msg := providerErrorReply(err)
-	s.logger.Warn().Err(err).Str("model", model).Str("code", code).
-		Msg("ollama: provider returned error mid-stream")
-	if !strings.HasPrefix(msg, code) {
-		msg = code + ": " + msg
-	}
-	return "error: " + truncateOllamaErr(msg)
 }
 
 func truncateOllamaErr(s string) string {

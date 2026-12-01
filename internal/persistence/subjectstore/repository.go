@@ -367,7 +367,8 @@ func (r *Repository) DeleteOperatorLink(ctx context.Context, subjectID, table, r
 // ListLinks returns a subject's links.
 func (r *Repository) ListLinks(ctx context.Context, subjectID string) ([]datasubject.Link, error) {
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT table_name, row_id, COALESCE(project_id, ''), source, confidence, exclusivity
+		`SELECT table_name, row_id, COALESCE(project_id, ''), source, confidence, exclusivity,
+		        created_at
 		   FROM data_subject_links WHERE subject_id = $1 ORDER BY table_name, row_id`, subjectID)
 	if err != nil {
 		return nil, r.d.mapErr(err)
@@ -377,9 +378,11 @@ func (r *Repository) ListLinks(ctx context.Context, subjectID string) ([]datasub
 	for rows.Next() {
 		var l datasubject.Link
 		var table, src, conf, excl string
-		if err := rows.Scan(&table, &l.RowID, &l.ProjectID, &src, &conf, &excl); err != nil {
+		var created any
+		if err := rows.Scan(&table, &l.RowID, &l.ProjectID, &src, &conf, &excl, &created); err != nil {
 			return nil, err
 		}
+		l.CreatedAt = linkTime(created)
 		l.Table = datasubject.LinkableTable(table)
 		l.Source, l.Confidence, l.Exclusivity =
 			datasubject.Source(src), datasubject.Confidence(conf), datasubject.Exclusivity(excl)
@@ -560,8 +563,11 @@ type collectorSpec struct {
 	// history is deliberately not one: its shipped export is unchanged.
 	jsonCols   []string
 	projectCol string // empty when the table is global
-	// originNote describes where such a row comes from, answering Art 14(2)(f).
-	originNote string
+	// originCols are read beside the content and never exported as content;
+	// origin builds the item's Art 14(2)(f) sentence from them (GDPR design
+	// §4.23, GitHub #472). withIDs is false on a shared row.
+	originCols []string
+	origin     func(v originValues, withIDs bool) string
 }
 
 var collectorSpecs = map[datasubject.LinkableTable]collectorSpec{
@@ -574,43 +580,43 @@ var collectorSpecs = map[datasubject.LinkableTable]collectorSpec{
 			"tool_calls_json", "hallucination_signals_json"},
 		jsonCols:   []string{"tool_calls_json", "hallucination_signals_json"},
 		projectCol: "project_id",
-		originNote: "a chat turn you sent to this deployment",
+		originCols: []string{"ts", "chat_id"}, origin: chatTurnOrigin,
 	},
 	datasubject.TableTaskMessages: {
 		idCol: "id", contentCols: []string{"content", "author_id", "metadata"},
 		jsonCols:   []string{"metadata"},
-		originNote: "a message in a task conversation",
+		originCols: []string{"created_at", "task_id"}, origin: taskMessageOrigin,
 	},
 	datasubject.TableProjectMemoryChunks: {
 		idCol: "id", contentCols: []string{"content_title", "content"}, projectCol: "project_id",
-		originNote: "long-term memory derived from correspondence, documents, or chat",
+		originCols: []string{"created_at", "artifact_id", "task_id"}, origin: memoryChunkOrigin,
 	},
 	datasubject.TableArtifacts: {
 		idCol: "id", contentCols: []string{"name"},
-		originNote: "a file uploaded to this deployment",
+		originCols: []string{"created_at", "origin", "task_id"}, origin: artifactOrigin,
 	},
 	datasubject.TableExtractedDocuments: {
 		idCol: "id", contentCols: []string{"mime_type"}, projectCol: "project_id",
-		originNote: "text extracted from an uploaded file",
+		originCols: []string{"extracted_at", "source_artifact_id"}, origin: extractedDocumentOrigin,
 	},
 	// Keyed on (kind, session_id) by channelSessionKey, not on idCol alone: the
 	// primary key is composite and a session id repeats across kinds. history is
 	// the conversation itself (design 2026-07-29-art17-redact-and-reembed §15.10).
 	datasubject.TableChannelSessions: {
 		idCol: "session_id", contentCols: []string{"active_project", "history"},
-		originNote: "the running history of a conversation with this deployment in a chat channel",
+		originCols: []string{"created_at", "kind"}, origin: channelSessionOrigin,
 	},
 	datasubject.TableKnowledgeEntities: {
 		idCol: "id", contentCols: []string{"canonical_name", "description"}, projectCol: "project_id",
-		originNote: "an entity extracted from ingested content",
+		originCols: []string{"created_at"}, origin: knowledgeEntityOrigin,
 	},
 	datasubject.TableOperatorProfile: {
 		idCol: "operator_id", contentCols: []string{"notes"},
-		originNote: "the profile this assistant keeps about you",
+		originCols: []string{"created_at"}, origin: operatorProfileOrigin,
 	},
 	datasubject.TableUserIdentities: {
 		idCol: "id", contentCols: []string{"channel", "external_id", "display"},
-		originNote: "your identity mapping for a channel",
+		originCols: []string{"created_at", "channel"}, origin: userIdentityOrigin,
 	},
 }
 
@@ -624,6 +630,25 @@ var collectorSpecs = map[datasubject.LinkableTable]collectorSpec{
 // A row that has since disappeared is skipped rather than reported — telling a
 // subject about data that no longer exists would be its own inaccuracy.
 func (r *Repository) CollectItems(ctx context.Context, subjectID string, links []datasubject.Link) ([]datasubject.Item, error) {
+	return r.collect(ctx, subjectID, links, false)
+}
+
+// Provenance is the operator's view of a subject's links (vornikctl subject
+// provenance --subject, GDPR design §4.23): every linked row with its origin
+// and linked-on date, identifiers kept on shared rows too, since the
+// operator already holds them.
+func (r *Repository) Provenance(ctx context.Context, subjectID string) ([]datasubject.Item, error) {
+	links, err := r.ListLinks(ctx, subjectID)
+	if err != nil {
+		return nil, err
+	}
+	return r.collect(ctx, subjectID, links, true)
+}
+
+// collect reads the content and origin behind links. operatorView keeps
+// task and artifact ids in a shared row's origin; the subject's export
+// (operatorView false) drops them there (§4.23 item 2).
+func (r *Repository) collect(ctx context.Context, subjectID string, links []datasubject.Link, operatorView bool) ([]datasubject.Item, error) {
 	out := make([]datasubject.Item, 0, len(links))
 	for _, l := range links {
 		spec, ok := collectorSpecs[l.Table]
@@ -632,7 +657,9 @@ func (r *Repository) CollectItems(ctx context.Context, subjectID string, links [
 			// silently omit, so a new table cannot slip out of exports.
 			return nil, fmt.Errorf("subjectstore: no collector for linkable table %q", l.Table)
 		}
-		cols := append([]string{}, spec.contentCols...)
+		// The origin columns ride the same read, after the content, and never
+		// join the content (§4.23 item 1).
+		cols := append(append([]string{}, spec.contentCols...), spec.originCols...)
 		q, args, sessionKind, found, err := r.collectQuery(ctx, l, spec, cols)
 		if err != nil {
 			return nil, err
@@ -651,44 +678,23 @@ func (r *Repository) CollectItems(ctx context.Context, subjectID string, links [
 			}
 			return nil, fmt.Errorf("subjectstore: collect %s/%s: %w", l.Table, l.RowID, err)
 		}
-		parts := make([]string, 0, len(vals))
-		for i, v := range vals {
-			s, _ := v.(string)
-			if strings.TrimSpace(s) == "" {
-				continue
-			}
-			if slices.Contains(spec.jsonCols, cols[i]) {
-				if emptyJSONValue(s) {
-					continue
-				}
-				// These columns are not (all) scanned at write; the export is
-				// the last point to keep a credential out (export_redact.go).
-				s = redactExportJSON(cols[i], s)
-			}
-			parts = append(parts, s)
+		ov := originValues{}
+		for i, c := range spec.originCols {
+			ov[c] = vals[len(spec.contentCols)+i]
 		}
-
-		others, err := r.CountOtherSubjectsOnRow(ctx, subjectID, string(l.Table), l.RowID)
+		parts := contentParts(spec, vals[:len(spec.contentCols)])
+		excl, err := r.rowExclusivity(ctx, subjectID, l, sessionKind)
 		if err != nil {
 			return nil, err
-		}
-		excl := l.Exclusivity
-		if others > 0 {
-			excl = datasubject.SharedRow
-		}
-		// A session's history has no per-entry speaker, and every kind but web
-		// chat is multi-party by construction, so it is shared under Art 15(4)
-		// whatever the link says — the store cannot show it is one person's.
-		if l.Table == datasubject.TableChannelSessions && !datasubject.ChannelSessionSingleSpeaker(sessionKind) {
-			excl = datasubject.SharedRow
 		}
 
 		out = append(out, datasubject.Item{
 			Table: l.Table, RowID: l.RowID, ProjectID: l.ProjectID,
 			Source: l.Source, Confidence: l.Confidence, Exclusivity: excl,
-			Content: strings.Join(parts, "\n"),
-			Context: fmt.Sprintf("%s record %s", l.Table, l.RowID),
-			Origin:  spec.originNote,
+			Content:  strings.Join(parts, "\n"),
+			Context:  fmt.Sprintf("%s record %s", l.Table, l.RowID),
+			Origin:   spec.origin(ov, operatorView || !excl.TreatAsShared()),
+			LinkedOn: l.CreatedAt,
 			// Only data the subject themselves supplied is portable under
 			// Art 20; a derived summary is not, however much it is about them.
 			ProvidedBySubject: l.Table == datasubject.TableChatAuditLog ||
@@ -697,6 +703,48 @@ func (r *Repository) CollectItems(ctx context.Context, subjectID string, links [
 		})
 	}
 	return out, nil
+}
+
+// contentParts is the row's non-empty content columns, with the JSON
+// columns' empty defaults dropped and their credentials redacted.
+func contentParts(spec collectorSpec, vals []any) []string {
+	parts := make([]string, 0, len(vals))
+	for i, v := range vals {
+		s, _ := v.(string)
+		if strings.TrimSpace(s) == "" {
+			continue
+		}
+		col := spec.contentCols[i]
+		if slices.Contains(spec.jsonCols, col) {
+			if emptyJSONValue(s) {
+				continue
+			}
+			// These columns are not (all) scanned at write; the export is
+			// the last point to keep a credential out (export_redact.go).
+			s = redactExportJSON(col, s)
+		}
+		parts = append(parts, s)
+	}
+	return parts
+}
+
+// rowExclusivity re-derives whether the row is the subject's alone: another
+// subject's link makes it shared, and so does a multi-party channel session.
+func (r *Repository) rowExclusivity(ctx context.Context, subjectID string, l datasubject.Link, sessionKind string) (datasubject.Exclusivity, error) {
+	others, err := r.CountOtherSubjectsOnRow(ctx, subjectID, string(l.Table), l.RowID)
+	if err != nil {
+		return "", err
+	}
+	if others > 0 {
+		return datasubject.SharedRow, nil
+	}
+	// A session's history has no per-entry speaker, and every kind but web
+	// chat is multi-party by construction, so it is shared under Art 15(4)
+	// whatever the link says — the store cannot show it is one person's.
+	if l.Table == datasubject.TableChannelSessions && !datasubject.ChannelSessionSingleSpeaker(sessionKind) {
+		return datasubject.SharedRow, nil
+	}
+	return l.Exclusivity, nil
 }
 
 // collectQuery builds the read for one link. found=false means the row the link
@@ -967,4 +1015,82 @@ func (r *Repository) SaveRequestReport(ctx context.Context, requestID, reportJSO
 		    SET report_json = $2, report_hash = $3, updated_at = $4
 		  WHERE id = $1`, requestID, reportJSON, hash, r.clock())
 	return r.d.mapErr(err)
+}
+
+// linkTime reads data_subject_links.created_at as the driver scanned it: a
+// time.Time from PostgreSQL's timestamptz, text from SQLite. Scanning the
+// column itself, not a text cast, keeps PostgreSQL's DateStyle out of it
+// (release audit 2026-11-29, review 5364 F6).
+func linkTime(v any) time.Time {
+	switch t := v.(type) {
+	case time.Time:
+		return t
+	case string:
+		return parseLinkTime(t)
+	case []byte:
+		return parseLinkTime(string(t))
+	}
+	return time.Time{}
+}
+
+// parseLinkTime reads the text SQLite stores; an unreadable value is the
+// zero time, shown as no linked-on date.
+func parseLinkTime(s string) time.Time {
+	for _, layout := range []string{time.RFC3339Nano, "2006-01-02 15:04:05.999999999-07", "2006-01-02 15:04:05.999999999-07:00", "2006-01-02 15:04:05.999999999", "2006-01-02 15:04:05"} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t
+		}
+	}
+	return time.Time{}
+}
+
+// ArtifactSubject is one person reached from an artifact by
+// SubjectsForArtifact: the link that connects them and the row it names.
+type ArtifactSubject struct {
+	SubjectID   string
+	DisplayName string
+	Table       datasubject.LinkableTable
+	RowID       string
+	LinkedOn    time.Time
+}
+
+// SubjectsForArtifact lists the subjects linked to rows derived from an
+// artifact (vornikctl subject provenance --artifact, GDPR design §4.23 item
+// 4): the artifact's own row, its extracted documents, and the memory chunks
+// that carry its artifact_id or derive from one of those documents. It does
+// not follow the rest of the artifact's task: those rows did not come in
+// through the file. Read-only, the same SQL on both drivers.
+func (r *Repository) SubjectsForArtifact(ctx context.Context, artifactID string) ([]ArtifactSubject, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT l.subject_id, COALESCE(s.display_name, ''), l.table_name, l.row_id,
+		       l.created_at
+		  FROM data_subject_links l
+		  -- A left join: SQLite has no foreign key from the links to the
+		  -- subjects, so a link must not vanish with a missing subject row.
+		  LEFT JOIN data_subjects s ON s.id = l.subject_id
+		 WHERE (l.table_name = 'artifacts' AND l.row_id = $1)
+		    OR (l.table_name = 'extracted_documents' AND l.row_id IN
+		          (SELECT id FROM extracted_documents WHERE source_artifact_id = $1))
+		    OR (l.table_name = 'project_memory_chunks' AND l.row_id IN
+		          (SELECT id FROM project_memory_chunks
+		            WHERE artifact_id = $1
+		               OR derived_from_extracted_document_id IN
+		                  (SELECT id FROM extracted_documents WHERE source_artifact_id = $1)))
+		 ORDER BY l.subject_id, l.table_name, l.row_id`, artifactID)
+	if err != nil {
+		return nil, r.d.mapErr(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []ArtifactSubject
+	for rows.Next() {
+		var a ArtifactSubject
+		var table string
+		var created any
+		if err := rows.Scan(&a.SubjectID, &a.DisplayName, &table, &a.RowID, &created); err != nil {
+			return nil, err
+		}
+		a.Table, a.LinkedOn = datasubject.LinkableTable(table), linkTime(created)
+		out = append(out, a)
+	}
+	return out, rows.Err()
 }

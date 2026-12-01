@@ -2,6 +2,8 @@ package sandboxtool
 
 import (
 	"fmt"
+	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,6 +23,7 @@ func FromConfig(sc config.SandboxToolsConfig, image, scratchRoot string) (Config
 		MaxConcurrent: sc.MaxConcurrent,
 		MaxInputBytes: sc.MaxInputBytes,
 		ScratchRoot:   scratchRoot,
+		User:          oneShotUser(currentProcessIsRootless()),
 	}
 	if sc.MaxConcurrent < 0 {
 		return cfg, fmt.Errorf("sandbox_tools.max_concurrent %d: must be positive", sc.MaxConcurrent)
@@ -64,4 +67,27 @@ func FromConfig(sc config.SandboxToolsConfig, image, scratchRoot string) (Config
 		return cfg, err
 	}
 	return cfg, nil
+}
+
+// oneShotUser is the --user a sandbox one-shot runs as: the daemon's uid:gid
+// when podman is rootless, none when rootful (GitHub #934). Not
+// agentuser.Resolve: a one-shot's mounts all belong to the daemon, so a
+// configured run_as_user would make /out unwritable, and keep-id alone leaves
+// the image's USER in charge. Rootless is read as a non-root process, as
+// agentuser's rootful row does. The reasoning: process-spawn law design,
+// Amendment 2026-11-27 (#934).
+func oneShotUser(rootless bool, uid, gid int) string {
+	if !rootless {
+		return ""
+	}
+	return strconv.Itoa(uid) + ":" + strconv.Itoa(gid)
+}
+
+// processIDs returns the process's uid and gid; a variable so a test can
+// stand in for root.
+var processIDs = func() (int, int) { return os.Getuid(), os.Getgid() }
+
+func currentProcessIsRootless() (bool, int, int) {
+	uid, gid := processIDs()
+	return uid != 0, uid, gid
 }

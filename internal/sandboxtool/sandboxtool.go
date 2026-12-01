@@ -161,6 +161,9 @@ type Config struct {
 	// MaxInputBytes, when set, bounds every feature's total input; 0 keeps
 	// each feature's own default.
 	MaxInputBytes int64
+	// User is the --user every one-shot runs as ("" passes none). FromConfig
+	// sets it with oneShotUser (GitHub #934).
+	User string
 }
 
 // CommandRunner runs a program, with stdin when it is non-nil, and returns its
@@ -797,6 +800,12 @@ func (r *Runner) argv(spec Spec, name, inDir, outDir string) []string {
 		"--network=none", "--pull=never", "--userns=keep-id",
 		"--cap-drop=ALL", "--security-opt=no-new-privileges",
 		"--read-only", "--tmpfs", "/tmp:rw,size=256m",
+	}
+	// keep-id maps the host user into the namespace, but the image's own
+	// USER still picks the process uid; --user makes the one-shot the owner
+	// of its mounts (GitHub #934).
+	if r.cfg.User != "" {
+		args = append(args, "--user", r.cfg.User)
 	}
 	// --memory=N --memory-swap=N (no swap), from the one builder the runtime
 	// manager shares (runtime-manager design 08, "Change 2026-10-17", #379).

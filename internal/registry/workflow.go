@@ -319,6 +319,11 @@ type WorkflowStep struct {
 	Role string `yaml:"role"`
 	// Prompt is the instruction given to the agent
 	Prompt string `yaml:"prompt"`
+	// MaxToolIterations lowers, never raises, the tool-call budget the step's
+	// role would get (VORNIK_MAX_TOOL_ITERATIONS); zero means unset. A warm
+	// role's running container cannot take it (GitHub #953,
+	// dynamic-tool-budget-design.md §15).
+	MaxToolIterations int `yaml:"maxToolIterations,omitempty"`
 	// OnSuccess is the next step to transition to on success
 	OnSuccess string `yaml:"on_success"`
 	// OnFail is the step to transition to when the agent fails.
@@ -810,6 +815,14 @@ func (w *Workflow) Validate(filename string) error {
 				File:    filename,
 				Field:   fmt.Sprintf("steps.%s.type", stepID),
 				Message: "step type is required",
+			}
+		}
+
+		if step.MaxToolIterations < 0 {
+			return WorkflowValidationError{
+				File:    filename,
+				Field:   fmt.Sprintf("steps.%s.maxToolIterations", stepID),
+				Message: fmt.Sprintf("maxToolIterations must be zero (unset) or positive (got %d)", step.MaxToolIterations),
 			}
 		}
 

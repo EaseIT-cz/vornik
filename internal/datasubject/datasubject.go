@@ -31,6 +31,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 )
 
 // Source records HOW a link or identifier came to be believed. Ordered from
@@ -284,6 +285,9 @@ type Link struct {
 	Source      Source
 	Confidence  Confidence
 	Exclusivity Exclusivity
+	// CreatedAt is when the link was made: when the row was tied to this
+	// person, not when the data was obtained (GDPR design §4.23).
+	CreatedAt time.Time
 }
 
 // Subject is a person the deployment holds data about.

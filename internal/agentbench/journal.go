@@ -68,6 +68,10 @@ type PreRegistration struct {
 	// ComputedPairs is the n the formula demands. Recorded here so a run cannot
 	// later claim a different requirement.
 	ComputedPairs int `json:"computedPairs"`
+	// Alpha is the two-sided α the hypotheses are tested at. Omitted means
+	// DefaultAlpha (0.05), so every file committed before the field keeps its
+	// bytes and hash (#931). The power check sizes and gates at it.
+	Alpha float64 `json:"alpha,omitempty"`
 	// Rationale is why this comparison is worth spending on. Free text, but
 	// required: a pre-registration nobody had to think about registers nothing.
 	Rationale string `json:"rationale"`
@@ -177,6 +181,9 @@ func (p PreRegistration) Validate() error {
 	}
 	if p.ComputedPairs <= 0 {
 		return fmt.Errorf("pre-registration needs a positive computed pair count")
+	}
+	if _, err := zSquaredAt(p.Alpha); err != nil {
+		return fmt.Errorf("pre-registration alpha: %w", err)
 	}
 	axisSeen := map[string]bool{}
 	knownAxes := set(ComparabilityAxes())

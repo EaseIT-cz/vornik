@@ -11,7 +11,7 @@ import (
 // nil adapter so the admin page renders its "not wired" state
 // instead of crashing.
 func TestNewDispatcherToolInventory_NilAgent(t *testing.T) {
-	if got := newDispatcherToolInventory(nil); got != nil {
+	if got := newDispatcherToolInventory(nil, nil); got != nil {
 		t.Errorf("nil agent: got %v, want nil", got)
 	}
 }
@@ -25,7 +25,7 @@ func TestDispatcherToolInventory_TranslatesInfo(t *testing.T) {
 	agent := dispatcher.NewAgent(nil, nil, nil, nil, nil,
 		dispatcher.WithEmailSender(stubEmailSenderInv{}),
 	)
-	inv := newDispatcherToolInventory(agent)
+	inv := newDispatcherToolInventory(agent, nil)
 	rows := inv.DispatcherTools()
 	if len(rows) == 0 {
 		t.Fatal("rows empty — InventoryTools should return registered set")
@@ -59,7 +59,7 @@ func TestDispatcherToolInventory_TranslatesInfo(t *testing.T) {
 // to "email isn't configured."
 func TestDispatcherToolInventory_DisabledWhenUnwired(t *testing.T) {
 	agent := dispatcher.NewAgent(nil, nil, nil, nil, nil)
-	inv := newDispatcherToolInventory(agent)
+	inv := newDispatcherToolInventory(agent, nil)
 	rows := inv.DispatcherTools()
 	for _, r := range rows {
 		switch r.Name {

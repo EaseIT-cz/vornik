@@ -46,7 +46,7 @@ var markdownLinkRE = regexp.MustCompile(`!?\[(.*?)\]\([^)]*\)`)
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: docs-gen <cli|config|editions|llms|tools|all|stamp>")
+		fmt.Fprintln(os.Stderr, "usage: docs-gen <cli|config|editions|llms|tools|agent-start|all|stamp>")
 		os.Exit(2)
 	}
 	root, err := repoRoot()
@@ -68,10 +68,14 @@ func main() {
 		writePage(filepath.Join(root, llmsPage), genHeader+renderLLMs(root), deny)
 	case "tools":
 		writeToolRegistry(root)
+	case "agent-start":
+		writeAgentStart(root, deny)
 	case "all":
 		writePage(filepath.Join(root, cliPage), genHeader+renderCLI(cli.RootCmd(), loadCLIAllow(root)), deny)
 		writePage(filepath.Join(root, configPage), genHeader+renderConfig(reflect.TypeOf(config.Config{})), deny)
 		writeEditions(root, deny)
+		// Before llms.txt, which reads every page the nav lists (#938).
+		writeAgentStart(root, deny)
 		switch page, skipped, err := llmsForAll(root); {
 		case err != nil:
 			fatal(err)

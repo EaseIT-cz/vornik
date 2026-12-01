@@ -19,11 +19,13 @@ type stubHealingAssistant struct {
 	err      error
 	calls    int
 	reason   string // the intent the producer handed the assistant
+	req      configassist.HealingRequest
 }
 
-func (s *stubHealingAssistant) ProposeForHealing(_ context.Context, _, _, reason string, _ []string) (*persistence.ControlPlaneProposal, error) {
+func (s *stubHealingAssistant) ProposeForHealing(_ context.Context, req configassist.HealingRequest) (*persistence.ControlPlaneProposal, error) {
 	s.calls++
-	s.reason = reason
+	s.reason = req.Reason
+	s.req = req
 	return s.proposal, s.err
 }
 

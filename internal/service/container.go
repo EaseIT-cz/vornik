@@ -2909,8 +2909,11 @@ func Run(version, buildDate, edition string, providers ProviderSet) error {
 		close(hup)
 	}()
 
-	// Run until shutdown
-	return runResult(restartRequested.Load(), container.Run(ctx))
+	// Run until shutdown. The flag is read after the container returns: Go
+	// evaluates call arguments left to right, so reading it in the same call
+	// read it before the run and always got false (#946).
+	runErr := container.Run(ctx)
+	return runResult(restartRequested.Load(), runErr)
 }
 
 // crossProjectCallRepo returns the CPC ledger repository only when this edition

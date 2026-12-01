@@ -34,8 +34,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/rs/zerolog"
 
@@ -637,13 +639,14 @@ func (r *TrialRunner) preTrialRefusals(cand *persistence.HealingCandidate) (*reg
 		}
 	}
 	const inert = RefusalCodeInertTimeout
-	candidateInert := registry.WallClockFindings(wf)
-	if len(candidateInert) == 0 {
-		return wf, out
-	}
 	var live *registry.Workflow
 	if r.lookup != nil {
 		live = r.lookup.GetWorkflow(cand.WorkflowID)
+	}
+	out = append(out, promptBudgetRefusals(wf, live)...)
+	candidateInert := registry.WallClockFindings(wf)
+	if len(candidateInert) == 0 {
+		return wf, out
 	}
 	if live == nil {
 		for _, f := range candidateInert {
@@ -667,6 +670,39 @@ func (r *TrialRunner) preTrialRefusals(cand *persistence.HealingCandidate) (*reg
 		out = append(out, trialRefusal{code: inert, reason: refusalReason(inert, f.Finding.Message)})
 	}
 	return wf, out
+}
+
+// MaxStepPromptChars is the length a healing candidate may give a step's
+// prompt (GitHub #952), just above the shipped workflows' 90th percentile
+// (3,853 characters on 2026-11-28). A live prompt already longer may be
+// rewritten but not lengthened.
+const MaxStepPromptChars = 4000
+
+// promptBudgetRefusals is rule 4 of preTrialRefusals: each candidate step's
+// prompt may be at most max(MaxStepPromptChars, the live step's prompt), in
+// characters. The budget is absolute, not per promotion, so repeated repairs
+// cannot each add their share (self-healing genome design, #952).
+func promptBudgetRefusals(wf, live *registry.Workflow) []trialRefusal {
+	ids := make([]string, 0, len(wf.Steps))
+	for id := range wf.Steps {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	var out []trialRefusal
+	for _, id := range ids {
+		n := utf8.RuneCountInString(wf.Steps[id].Prompt)
+		allowed := MaxStepPromptChars
+		if live != nil {
+			if ls, ok := live.Steps[id]; ok {
+				allowed = max(allowed, utf8.RuneCountInString(ls.Prompt))
+			}
+		}
+		if n > allowed {
+			out = append(out, trialRefusal{code: RefusalCodePromptBudget, reason: refusalReason(RefusalCodePromptBudget,
+				fmt.Sprintf("step %s: %d characters, over %d", id, n, allowed))})
+		}
+	}
+	return out
 }
 
 // countRefusals feeds the optional refusal counter.

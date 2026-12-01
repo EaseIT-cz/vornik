@@ -260,7 +260,9 @@ func TestExecutionStepOutcomeRepositoryRecordFinalizeListAndCounts(t *testing.T)
 			// migration 175: the three prompt hashes ('' when not recorded);
 			// migration 178: the two boundary-file hashes, same convention.
 			outcome.PromptHashes.System, outcome.PromptHashes.User, outcome.PromptHashes.Tools,
-			outcome.PromptHashes.Input, outcome.PromptHashes.Result).
+			outcome.PromptHashes.Input, outcome.PromptHashes.Result,
+			// migration 266 (#954): test verdict and workflow, NULL when unset.
+			nil, nil).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	if err := repo.Record(context.Background(), outcome); err != nil {
 		t.Fatalf("Record() error = %v", err)
@@ -302,14 +304,16 @@ func TestExecutionStepOutcomeRepositoryRecordFinalizeListAndCounts(t *testing.T)
 			"container_exit_code", "container_memory_peak_bytes",
 			"prompt_system_hash", "prompt_user_hash", "prompt_tools_hash",
 			"input_hash", "result_hash",
-		}).AddRow("out-1", projectID, "task-1", "exec-1", stepID, "coder", "gpt-test", nil, "ok", attr, "", "", duration, finalized, finalized, []byte(`[{"kind":"url"}]`), nil, nil, nil, false, nil, false, nil, nil, "", "", "", "", ""))
+			"test_verdict", "workflow_id",
+		}).AddRow("out-1", projectID, "task-1", "exec-1", stepID, "coder", "gpt-test", nil, "ok", attr, "", "", duration, finalized, finalized, []byte(`[{"kind":"url"}]`), nil, nil, nil, false, nil, false, nil, nil, "", "", "", "", "", "passed", "dev-pipeline"))
 	list, err := repo.List(context.Background(), persistence.ExecutionStepOutcomeFilter{
 		ProjectID: &projectID, StepID: &stepID, PageSize: 10,
 	})
 	if err != nil {
 		t.Fatalf("List() error = %v", err)
 	}
-	if len(list) != 1 || list[0].DurationMS == nil || *list[0].DurationMS != duration || string(list[0].HallucinationSignals) == "" {
+	if len(list) != 1 || list[0].DurationMS == nil || *list[0].DurationMS != duration || string(list[0].HallucinationSignals) == "" ||
+		list[0].TestVerdict != "passed" || list[0].WorkflowID != "dev-pipeline" {
 		t.Fatalf("List() = %#v", list)
 	}
 

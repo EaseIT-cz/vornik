@@ -13,7 +13,7 @@ sources:
     - path: internal/spawn/spawn.go
       sha256: 7fb7a4f20b06d411480c3496ab62f7b9205c2e71bc2ad83da3e5d930eff79c89
     - path: internal/sandboxtool/sandboxtool.go
-      sha256: 98e975950b0e5be019b7801c4f9b9138d231ab586a3e170f46b89f45dc4e0272
+      sha256: 5123c2cb3938ebc4a1548615df57b04569184ce350b2298e1b56eab92b3bd78c
     - path: internal/runtime/manager.go
       sha256: 123dc3a415cf16cb60b254832612cb1709b7672993cfd42cfbbfd29affba2aeb
     - path: internal/secrets/secrets.go
@@ -547,7 +547,9 @@ flowchart TB
   (speech-to-text, text-to-speech) run as one-shot containers of the pinned
   agent image: no network, read-only root, a small tmpfs, a pids limit, all
   capabilities dropped, inputs mounted read-only, and per-feature memory,
-  CPU, time and input-size limits. Inputs over the limit are refused before
+  CPU, time and input-size limits. On a rootless host each one runs as the
+  daemon's own user id, whatever user the image names, so it can read only
+  what the daemon itself can. Inputs over the limit are refused before
   a container starts. Output is bounded by a per-file size limit plus a
   once-a-second sample, not a disk quota.
 - Renderers cannot read local files, fetch, or run script. `ffmpeg` reads
@@ -899,4 +901,4 @@ flowchart TB
 See [Security policy](security.md) for how to report a vulnerability and
 which versions are supported.
 
-<!-- summary-reviewed-through: 2026.11.8 -->
+<!-- summary-reviewed-through: 2026.12.0 -->

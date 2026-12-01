@@ -10,6 +10,7 @@ import (
 
 	"vornik.io/vornik/internal/chat"
 	"vornik.io/vornik/internal/leaderelection"
+	"vornik.io/vornik/internal/stopsignal"
 )
 
 // LLMConsolidateWorker drives the periodic LLM-tier narrative
@@ -52,14 +53,19 @@ type LLMConsolidateWorker struct {
 	// every project. Nil-safe.
 	LeaderGate LeaderGate
 
-	stopped chan struct{}
+	stopped stopsignal.Signal
 }
 
 // Run drives the periodic loop. Blocks until ctx is cancelled or
 // the worker is structurally disabled (zero Interval, nil Writer,
 // nil Repo, nil Projects).
 func (w *LLMConsolidateWorker) Run(ctx context.Context) {
-	if w == nil || w.Writer == nil || w.Repo == nil || w.Projects == nil {
+	if w == nil {
+		return
+	}
+	// Every return below closes Stopped, the early ones included (#927).
+	defer w.stopped.Close()
+	if w.Writer == nil || w.Repo == nil || w.Projects == nil {
 		return
 	}
 	if w.Interval <= 0 {
@@ -67,10 +73,6 @@ func (w *LLMConsolidateWorker) Run(ctx context.Context) {
 			Msg("memory llm-consolidate worker disabled by config")
 		return
 	}
-	if w.stopped == nil {
-		w.stopped = make(chan struct{})
-	}
-	defer close(w.stopped)
 
 	w.Logger.Info().Dur("interval", w.Interval).Int("sample_size", w.effectiveSampleSize()).
 		Msg("memory llm-consolidate worker started")
@@ -98,10 +100,7 @@ func (w *LLMConsolidateWorker) Run(ctx context.Context) {
 // Stopped returns a channel closed when Run exits. Tests use it
 // to synchronise without polling.
 func (w *LLMConsolidateWorker) Stopped() <-chan struct{} {
-	if w.stopped == nil {
-		w.stopped = make(chan struct{})
-	}
-	return w.stopped
+	return w.stopped.C()
 }
 
 // tick runs one pass over every project. Per-project failure is

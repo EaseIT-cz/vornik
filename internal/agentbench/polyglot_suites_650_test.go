@@ -21,23 +21,30 @@ func TestPolyglotSuites_PassTheReferenceAndFailTheStub_650(t *testing.T) {
 	if testing.Short() {
 		t.Skip("runs every polyglot suite twice")
 	}
-	raw, err := os.ReadFile("tasksets/polyglot-go-python-v1.json")
-	if err != nil {
-		t.Fatal(err)
+	// v1 as imported and v2, whose six corrected seeds must still fail their
+	// suite (GitHub #956). 39 Go and 34 Python selected; markdown, ledger,
+	// counter and robot-simulator are left out (SOURCE.json says why), so 35
+	// Go and 34 Python.
+	for _, set := range []string{"polyglot-go-python-v1", "polyglot-go-python-v2"} {
+		raw, err := os.ReadFile("tasksets/" + set + ".json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var tasks []TaskSpec
+		if err := json.Unmarshal(raw, &tasks); err != nil {
+			t.Fatal(err)
+		}
+		if len(tasks) != 69 {
+			t.Fatalf("%s holds %d tasks, want 69", set, len(tasks))
+		}
+		if err := ValidateTaskTargets(tasks, true); err != nil {
+			t.Fatal(err)
+		}
+		t.Run(set, func(t *testing.T) { checkPolyglotSuites650(t, tasks) })
 	}
-	var tasks []TaskSpec
-	if err := json.Unmarshal(raw, &tasks); err != nil {
-		t.Fatal(err)
-	}
-	// 39 Go and 34 Python selected; markdown, ledger, counter and
-	// robot-simulator are left out (SOURCE.json says why), so 35 Go and 34
-	// Python.
-	if len(tasks) != 69 {
-		t.Fatalf("the set holds %d tasks, want 69", len(tasks))
-	}
-	if err := ValidateTaskTargets(tasks, true); err != nil {
-		t.Fatal(err)
-	}
+}
+
+func checkPolyglotSuites650(t *testing.T, tasks []TaskSpec) {
 	for _, task := range tasks {
 		task := task.WithAttachmentBase("tasksets")
 		t.Run(task.ID, func(t *testing.T) {

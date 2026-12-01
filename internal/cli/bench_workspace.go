@@ -33,6 +33,9 @@ type gitWorkspace struct {
 	// afterWait is a test seam: it runs once the wait found no live worktree,
 	// before the reset, so a test can create one there.
 	afterWait func()
+	// worktreeList is a test seam for `git worktree list --porcelain`; nil
+	// runs git.
+	worktreeList func(ctx context.Context) (string, error)
 }
 
 // replayWaitBound is one healing replay trial's bound
@@ -297,18 +300,20 @@ func (w gitWorkspace) refuseAlternates(gitDir string) error {
 // liveWorktrees prunes the records of worktrees whose directory is gone and
 // lists the rest, the main worktree excluded.
 func (w gitWorkspace) liveWorktrees(ctx context.Context) ([]string, error) {
-	// A replay's own cleanup can remove the last worktree while prune runs;
-	// git then deletes .git/worktrees under it and prune fails ("Invalid
-	// path"). Retried briefly: the race ends when the other remove does
-	// (benchmark LLD §12.30, as shipped; gate flake 2026-11-25).
+	// A replay's own cleanup can remove the last worktree while prune or
+	// list runs; git then deletes .git/worktrees under it and the command
+	// fails ("Invalid path"). Both are retried together, briefly: the race
+	// ends when the other remove does (benchmark LLD §12.30, as shipped; gate
+	// flakes 2026-11-25 on the prune and 2026-11-28 on the list).
+	var list string
 	if err := retryGitRace(ctx, 3, 100*time.Millisecond, func() error {
-		_, err := w.git(ctx, "worktree", "prune")
+		if _, err := w.git(ctx, "worktree", "prune"); err != nil {
+			return err
+		}
+		var err error
+		list, err = w.listWorktreesPorcelain(ctx)
 		return err
 	}); err != nil {
-		return nil, err
-	}
-	list, err := w.gitStdout(ctx, "worktree", "list", "--porcelain")
-	if err != nil {
 		return nil, err
 	}
 	var others []string
@@ -318,6 +323,14 @@ func (w gitWorkspace) liveWorktrees(ctx context.Context) ([]string, error) {
 		}
 	}
 	return others, nil
+}
+
+// listWorktreesPorcelain is `git worktree list --porcelain`, or the test seam.
+func (w gitWorkspace) listWorktreesPorcelain(ctx context.Context) (string, error) {
+	if w.worktreeList != nil {
+		return w.worktreeList(ctx)
+	}
+	return w.gitStdout(ctx, "worktree", "list", "--porcelain")
 }
 
 // resolvedPath is p made absolute with its symlinks resolved, or p as given

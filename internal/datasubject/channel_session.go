@@ -45,3 +45,19 @@ func ChannelSessionSingleSpeaker(kind string) bool { return kind == "webchat" }
 func ChannelSessionAttributed(kind string) bool {
 	return kind == "email" || ChannelSessionSingleSpeaker(kind)
 }
+
+// KnownChannelKinds is the closed set of channel kinds an export may name
+// in an item's origin (GDPR design §4.23, GitHub #472). A kind outside it is
+// left out of the origin, never printed: a column a client can write must
+// not carry free text into a sentence shown even on a shared row.
+var KnownChannelKinds = []string{"telegram", "slack", "email", "github", "webchat"}
+
+// KnownChannelKind reports whether k is in KnownChannelKinds.
+func KnownChannelKind(k string) bool {
+	for _, c := range KnownChannelKinds {
+		if c == k {
+			return true
+		}
+	}
+	return false
+}

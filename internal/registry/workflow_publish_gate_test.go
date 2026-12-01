@@ -44,7 +44,11 @@ func TestShippedWorkflows_PublisherSuccessIsGated(t *testing.T) {
 		t.Fatalf("read configs/workflows: %v", err)
 	}
 
-	checkedAny := false
+	// The guard is on the corpus, not on finding a publisher: since
+	// 2026-11-28 the product ships no publisher step (PageDrop is host-local,
+	// https://docs.vornik.io, Amendment 2026-11-28), and this rule stays
+	// for the next one (review 56a4 F1).
+	parsed := 0
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
 			continue
@@ -58,16 +62,16 @@ func TestShippedWorkflows_PublisherSuccessIsGated(t *testing.T) {
 			// Parse failures are the other tests' business, not this one's.
 			continue
 		}
+		parsed++
 		for stepID, step := range wf.Steps {
 			if step.Type != "agent" || step.Role != "publisher" {
 				continue
 			}
-			checkedAny = true
 			assertPublisherGated(t, entry.Name(), wf, stepID, step)
 		}
 	}
-	if !checkedAny {
-		t.Fatal("no publisher steps found in configs/workflows — this invariant test would silently pass forever; check the corpus or the role name")
+	if parsed < 20 {
+		t.Fatalf("parsed %d workflows in configs/workflows; this invariant test is not reading the shipped corpus", parsed)
 	}
 }
 
@@ -142,8 +146,8 @@ func assertPublisherGated(t *testing.T, file string, wf *Workflow, stepID string
 }
 
 // assertReachesFailed checks that dest is a FAILED terminal, or a step whose
-// own success path ends at one (publish.md / research-and-publish.md interpose
-// a `recover` plan step before the FAILED terminal, which is legitimate).
+// own success path ends at one (a `recover` plan step before the FAILED
+// terminal is legitimate).
 func assertReachesFailed(t *testing.T, file string, wf *Workflow, gateID, dest string) {
 	t.Helper()
 	seen := map[string]bool{}

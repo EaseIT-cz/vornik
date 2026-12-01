@@ -60,7 +60,7 @@ REPO_URL="${VORNIK_REPO_URL:-https://github.com/EaseIT-cz/vornik}"
 # (`make quickstart-stamp-ref REF=<tag>`), so the PUBLISHED installer pins a
 # concrete release rather than a moving branch. Keep it a real, recent tag in
 # the repo. Override at runtime with VORNIK_REF (e.g. VORNIK_REF=main).
-DEFAULT_VORNIK_REF="2026.11.8"
+DEFAULT_VORNIK_REF="2026.12.0"
 REF="${VORNIK_REF:-$DEFAULT_VORNIK_REF}"
 DIR="${VORNIK_DIR:-$HOME/vornik}"
 HTTP_PORT="${VORNIK_HTTP_PORT:-8080}"
@@ -669,6 +669,20 @@ https_probe() {
   fi
 }
 
+# check_user_namespaces stops the install when rootless podman cannot set up
+# a user namespace on this host (GitHub #943). Without one, the build
+# container and every container the daemon starts fail ("newuidmap: write to
+# uid_map failed"), and the build step's "Build failed ... build on a host
+# with Go" sent people the wrong way. Usual inside an unprivileged LXC or
+# OpenVZ container, or for a user with no subuid/subgid ranges.
+check_user_namespaces() {
+  local out
+  if out="$(podman unshare true 2>&1)"; then
+    return 0
+  fi
+  die "rootless podman cannot set up a user namespace on this host (\`podman unshare true\` failed), so Vornik cannot run here. This is usual inside an unprivileged LXC or OpenVZ container; on a VM or a normal host, check that your user has subuid and subgid ranges (grep \"\$USER\" /etc/subuid /etc/subgid). podman said: $(printf '%s' "$out" | sed -n 1p)"
+}
+
 # When sourced by quickstart_test.sh, stop here — expose the helpers above
 # without running the install body (which calls sudo/podman/git/build).
 if [ "${VORNIK_QUICKSTART_SOURCED:-}" = 1 ]; then return 0 2>/dev/null || exit 0; fi
@@ -737,6 +751,7 @@ if [ "${#missing[@]}" -gt 0 ]; then
   fi
 fi
 command -v podman >/dev/null 2>&1 || die "podman is required but still not available."
+check_user_namespaces
 
 ensure_compose || die "No podman compose provider available. Install one without root via:
       python3 -m pip install --user podman-compose      (or: brew install podman-compose)

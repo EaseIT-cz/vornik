@@ -5,6 +5,7 @@ package postgres
 import (
 	"context"
 	"testing"
+	"time"
 
 	"vornik.io/vornik/internal/datasubject"
 )
@@ -366,6 +367,11 @@ func TestIntegrationKGBind_SameInputSameLinks(t *testing.T) {
 
 	again, againIDs := bind("ds_det_a")
 	assertSameLinks(t, "re-bind of the same subject", again, first)
+	for i := range again {
+		if !again[i].CreatedAt.Equal(first[i].CreatedAt) {
+			t.Fatalf("re-bind re-created link %d: CreatedAt %v, was %v", i, again[i].CreatedAt, first[i].CreatedAt)
+		}
+	}
 	if len(againIDs) != 1 || againIDs[0] != wantID {
 		t.Fatalf("re-bind changed the identifiers: %+v", againIDs)
 	}
@@ -388,7 +394,11 @@ func assertSameLinks(t *testing.T, what string, got, want []datasubject.Link) {
 		t.Fatalf("%s: %d links, want %d\n got  %+v\n want %+v", what, len(got), len(want), got, want)
 	}
 	for i := range want {
-		if got[i] != want[i] {
+		// Link.CreatedAt (GitHub #472) is when the link was made, so two
+		// binds' links differ in it; the re-bind test checks it on its own.
+		g, w := got[i], want[i]
+		g.CreatedAt, w.CreatedAt = time.Time{}, time.Time{}
+		if g != w {
 			t.Fatalf("%s: link %d = %+v, want %+v", what, i, got[i], want[i])
 		}
 	}

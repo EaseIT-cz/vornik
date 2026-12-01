@@ -65,3 +65,25 @@ func TestWithSandbox_SetsTheEnvironment(t *testing.T) {
 		t.Fatalf("scratch root = %s", doctorScratchRoot())
 	}
 }
+
+// GitHub #934: a Permission-denied probe failure says which uid the sandbox
+// runs as and what fixes it, instead of the bare podman error.
+// Found at: production (the reference host's doctor after a pull, 2026-11-27).
+// Regression test at: unit (the check's message).
+func TestSandboxToolsCheck_PermissionDeniedNamesTheRemedy_934(t *testing.T) {
+	denied := []probe.Result{{Name: "ffprobe", Status: probe.StatusFailed, Detail: "Failed to open output '/out/probe.json' with error: Permission denied"}}
+	h := &Checker{sandboxEnv: &SandboxEnv{}, sandboxProbeFunc: func(context.Context, SandboxEnv) sandboxOutcome {
+		return sandboxOutcome{tools: map[string]bool{"ffprobe": true}, results: denied}
+	}}
+	c := h.checkSandboxTools(context.Background())
+	if c.Status != "ERROR" || !strings.Contains(c.Message, "make build-agent") || !strings.Contains(c.Message, "uid") {
+		t.Fatalf("a Permission-denied failure must name the uid and the remedy: %+v", c)
+	}
+	other := []probe.Result{{Name: "tesseract", Status: probe.StatusFailed, Detail: "did not read"}}
+	h.sandboxProbeFunc = func(context.Context, SandboxEnv) sandboxOutcome {
+		return sandboxOutcome{tools: map[string]bool{"tesseract": true}, results: other}
+	}
+	if c := h.checkSandboxTools(context.Background()); strings.Contains(c.Message, "make build-agent") {
+		t.Fatalf("only a Permission-denied failure gets the remedy: %+v", c)
+	}
+}

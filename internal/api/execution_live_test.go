@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -32,7 +33,15 @@ import (
 type stubLiveSub struct {
 	subscribed   atomic.Bool
 	subscribedCh chan struct{}
+	mu           sync.Mutex // Publish may run on a telemetry goroutine (#959)
 	published    []stubPublishCall
+}
+
+// snapshot copies the published calls under the lock.
+func (s *stubLiveSub) snapshot() []stubPublishCall {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]stubPublishCall(nil), s.published...)
 }
 
 type stubPublishCall struct {
@@ -77,6 +86,8 @@ func (s *stubLiveSub) waitSubscribed(timeout time.Duration) bool {
 }
 
 func (s *stubLiveSub) Publish(_ context.Context, executionID, kind string, payload any) int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.published = append(s.published, stubPublishCall{
 		executionID: executionID,
 		kind:        kind,

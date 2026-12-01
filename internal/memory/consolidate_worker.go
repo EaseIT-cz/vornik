@@ -3,12 +3,12 @@ package memory
 import (
 	"context"
 	"errors"
-	"sync"
 	"time"
 
 	"github.com/rs/zerolog"
 
 	"vornik.io/vornik/internal/leaderelection"
+	"vornik.io/vornik/internal/stopsignal"
 )
 
 // ProjectLister is the narrow surface the worker needs from the
@@ -52,18 +52,21 @@ type ConsolidateWorker struct {
 	// chunk on their basis. See instinct_hygiene.go.
 	Hygiene *RetrievalHygiene
 
-	// stopped is created once, by whichever of Run and Stopped comes first
-	// (stoppedOnce): unsynchronised lazy creation let a Stopped() caller
-	// hold a channel Run never closed (CI VM gate, 2026-11-26).
-	stopped     chan struct{}
-	stoppedOnce sync.Once
+	// stopped is closed exactly once, when Run returns by any path
+	// (stopsignal.Signal, GitHub #927).
+	stopped stopsignal.Signal
 }
 
 // Run drives the periodic loop. Blocks until ctx is cancelled.
 // Interval <= 0 returns immediately so the caller can disable the
 // loop via config without conditionally spawning the goroutine.
 func (w *ConsolidateWorker) Run(ctx context.Context) {
-	if w == nil || w.Consolid == nil || w.Repo == nil || w.Projects == nil {
+	if w == nil {
+		return
+	}
+	// Every return below closes Stopped, the early ones included (#927).
+	defer w.stopped.Close()
+	if w.Consolid == nil || w.Repo == nil || w.Projects == nil {
 		return
 	}
 	if w.Interval <= 0 {
@@ -71,7 +74,6 @@ func (w *ConsolidateWorker) Run(ctx context.Context) {
 			Msg("memory consolidate worker disabled by config")
 		return
 	}
-	defer close(w.stoppedChan())
 
 	w.Logger.Info().Dur("interval", w.Interval).Int("scan_limit", w.ScanLimit).
 		Msg("memory consolidate worker started")
@@ -99,13 +101,7 @@ func (w *ConsolidateWorker) Run(ctx context.Context) {
 // Stopped returns a channel closed when Run exits. Tests use it to
 // synchronise without polling.
 func (w *ConsolidateWorker) Stopped() <-chan struct{} {
-	return w.stoppedChan()
-}
-
-// stoppedChan returns the one stopped channel, creating it on first use.
-func (w *ConsolidateWorker) stoppedChan() chan struct{} {
-	w.stoppedOnce.Do(func() { w.stopped = make(chan struct{}) })
-	return w.stopped
+	return w.stopped.C()
 }
 
 // tick runs one full pass: ConsolidateProject + UpsertGist for

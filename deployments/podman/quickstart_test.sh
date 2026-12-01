@@ -754,6 +754,20 @@ for mode in absent imports other badsite; do
   esac
 done
 
+# #943: a host where rootless podman cannot map user namespaces (an
+# unprivileged LXC container) is refused before the build, with its cause,
+# not at the build with "Build failed ... build on a host with Go".
+make_stub podman 'if [ "$1" = unshare ]; then echo "newuidmap: write to uid_map failed: Operation not permitted" >&2; exit 1; fi; exit 0'
+rc=0; out="$( (PATH="$STUB:/usr/bin:/bin"; check_user_namespaces) 2>&1 )" || rc=$?
+if [ "$rc" != 0 ] && printf '%s' "$out" | grep -q "cannot set up a user namespace" && printf '%s' "$out" | grep -q "LXC" && printf '%s' "$out" | grep -q "newuidmap: write to uid_map failed"; then
+  ok "a host without user namespaces is refused, naming the cause and podman's line"
+else
+  bad "user namespaces: rc=$rc out=$out"
+fi
+make_stub podman 'exit 0'
+rc=0; out="$( (PATH="$STUB:/usr/bin:/bin"; check_user_namespaces) 2>&1 )" || rc=$?
+if [ "$rc" = 0 ] && [ -z "$out" ]; then ok "a host with user namespaces passes the check silently"; else bad "user namespaces ok: rc=$rc out=$out"; fi
+
 echo "---"
 echo "PASS: $pass passed, $fail failed"
 [ "$fail" -eq 0 ] || exit 1

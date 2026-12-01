@@ -63,6 +63,22 @@ projects.
 
 ## Runbook A — zero → hello world
 
+### A0. Check what is already here
+
+Before anything else, ask the local daemon whether Vornik is set up:
+
+```bash
+[ -r ~/.config/vornik/shell-env.sh ] && . ~/.config/vornik/shell-env.sh
+curl -sS http://localhost:8080/api/v1/setup/status -H "X-API-Key: ${VORNIK_API_KEY:-}"
+```
+
+| answer | you |
+|---|---|
+| connection refused (no daemon) | continue with A1: nothing is installed |
+| 200 with `"fresh_install":true` | skip to A2: installed, not yet set up |
+| 200 with `"fresh_install":false` | stop: Vornik is already set up. Tell your user; to update it, follow Runbook D in `AGENTS.md` at github.com/EaseIT-cz/vornik |
+| anything else (401, 5xx) | stop and show your user the response |
+
 ### A1. Install the stack
 
 One command builds the daemon + CLI (in an ephemeral container — no Go
@@ -104,6 +120,13 @@ with their own key. It writes `/etc/caddy/vornik.caddy` with `sudo`, so ask
 your user first (ground rule 1). Steps and checks:
 `deployments/podman/README.md`, "HTTPS with the quickstart".
 
+**From here on, start every command block with
+`. ~/.config/vornik/shell-env.sh`.** The installer wrote it. It points
+`vornikctl` at the same config as the daemon and exports `VORNIK_API_KEY`,
+this install's operator key, which every API call below sends. Never print
+that variable (ground rule 2). Your shell may not keep variables between
+commands, so source it again in each block.
+
 ### A2. Connect an LLM (the setup API)
 
 The first-run web guide at `http://localhost:8080/ui/setup` and this API
@@ -111,11 +134,12 @@ are the same flow; as an agent, drive the API. Ask your user for their
 OpenAI-compatible endpoint, model ID, and API key (rule 2), then:
 
 ```bash
-SID=$(curl -fsS -X POST http://localhost:8080/api/v1/setup/session \
+. ~/.config/vornik/shell-env.sh   # the install's config and operator key
+SID=$(curl -fsS -H "X-API-Key: $VORNIK_API_KEY" -X POST http://localhost:8080/api/v1/setup/session \
   -H 'Content-Type: application/json' -d '{}' | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
 
 # Validate first — this makes a live call to the provider:
-curl -fsS -X POST "http://localhost:8080/api/v1/setup/session/$SID/validate" \
+curl -fsS -H "X-API-Key: $VORNIK_API_KEY" -X POST "http://localhost:8080/api/v1/setup/session/$SID/validate" \
   -H 'Content-Type: application/json' \
   -d '{"endpoint":"<ENDPOINT>","api_key":"<KEY>","model":"<MODEL>"}'
 ```
@@ -125,13 +149,17 @@ endpoint/key/model until it does — committing a broken config wastes a
 restart.
 
 ```bash
-# Commit chat, then resolve the memory step (disabled is a supported,
-# sensible default — enable later from /ui/setup with an embedding endpoint):
-curl -fsS -X POST "http://localhost:8080/api/v1/setup/session/$SID/commit" \
+. ~/.config/vornik/shell-env.sh   # the install's config and operator key
+# Commit chat, then turn memory on with keyword search: it needs no
+# embedding endpoint, and your agent's remember/recall (Runbook B) work at
+# once. Add an embedding endpoint later from /ui/setup for semantic recall.
+# SID is the session id from the block above; set it again if your shell
+# did not keep it.
+curl -fsS -H "X-API-Key: $VORNIK_API_KEY" -X POST "http://localhost:8080/api/v1/setup/session/$SID/commit" \
   -H 'Content-Type: application/json' \
   -d '{"endpoint":"<ENDPOINT>","api_key":"<KEY>","model":"<MODEL>"}'
-curl -fsS -X POST "http://localhost:8080/api/v1/setup/session/$SID/memory/commit" \
-  -H 'Content-Type: application/json' -d '{"enabled":false}'
+curl -fsS -H "X-API-Key: $VORNIK_API_KEY" -X POST "http://localhost:8080/api/v1/setup/session/$SID/memory/commit" \
+  -H 'Content-Type: application/json' -d '{"enabled":true,"keyword_only":true}'
 ```
 
 This writes the key to `~/.config/vornik/secrets/chat.env` (the daemon
@@ -141,41 +169,80 @@ sources that directory itself on start) and patches
 
 ### A3. First project + dispatcher
 
+The installer ships a personal assistant, `assistant-project`. Create it
+only if `vornikctl project list` does not show it:
+
 ```bash
-vornikctl init project --template personal-assistant assistant \
-  --config-dir "$HOME/.config/vornik/configs"
-vornikctl config reload    # loads the new project into the running registry
-curl -fsS -X POST http://localhost:8080/api/v1/setup/dispatcher \
-  -H 'Content-Type: application/json' -d '{"project_id":"assistant"}'
+. ~/.config/vornik/shell-env.sh   # the install's config and operator key
+vornikctl project list | grep -qw assistant-project || {
+  vornikctl init project --template personal-assistant assistant-project \
+    --config-dir "$HOME/.config/vornik/configs" &&
+  vornikctl config reload    # loads the new project into the running registry
+}
+curl -fsS -H "X-API-Key: $VORNIK_API_KEY" -X POST http://localhost:8080/api/v1/setup/dispatcher \
+  -H 'Content-Type: application/json' -d '{"project_id":"assistant-project"}'
 ```
 
-**Check:** `vornikctl project list` shows `assistant`, and the dispatcher
-commit returns `"committed":true`.
+If `init project` refuses with "file already exists", a project made
+earlier from the same template holds its files: stop and show your user;
+do not pass `--force`.
+
+**Check:** `vornikctl project list` shows `assistant-project`, and the
+dispatcher commit returns `"committed":true`.
 
 ### A4. One restart, then verify
 
-Config from A2/A3 activates at process start:
+Config from A2/A3 activates at process start. Ask the daemon to restart
+itself (call it on `localhost` only):
 
 ```bash
-systemctl --user restart vornik
-curl -fsS http://localhost:8080/readyz        # ready again (poll ~30s)
+. ~/.config/vornik/shell-env.sh   # the install's config and operator key
+curl -sS -H "X-API-Key: $VORNIK_API_KEY" -X POST http://localhost:8080/api/v1/setup/apply
+# → 202 {"applying":true}: the daemon restarts in about 30 s
+```
+
+On 202, poll `curl -fsS http://localhost:8080/readyz` every 5 s until it
+answers ready. A refused connection is expected while the daemon restarts.
+Allow 120 s; if it is not ready by then, stop and show your user
+`journalctl --user -u vornik -e`.
+
+If the call is refused, its JSON `code` says what to do:
+
+| code (HTTP status) | you |
+|---|---|
+| `NO_SUPERVISOR` (409), `RESTART_NOT_WIRED` (503) | run `systemctl --user restart vornik`, then poll `/readyz` the same way |
+| `JOB_RUNNING` (409) | a job is running: wait 30 s and call again, at most 10 times, then tell your user |
+| `ALREADY_APPLYING` (409) | another apply will restart it: poll `/readyz` the same way and accept ready |
+| `NOT_CONFIG_WRITER` (409), `CONFIG_LOCK` (503), `TASKS_UNREADABLE` (500) | stop and show your user the response; none should occur on a first install, so report it as a bug |
+
+Then verify:
+
+```bash
+. ~/.config/vornik/shell-env.sh   # the install's config and operator key
 vornikctl doctor                              # feature readiness incl. chat
-curl -fsS http://localhost:8080/api/v1/setup/status
+curl -fsS -H "X-API-Key: $VORNIK_API_KEY" http://localhost:8080/api/v1/setup/status
 # → "fresh_install":false — onboarding is complete
 ```
 
-### A5. Hello world
+### A5. First task
+
+The assistant's workflows research and write, so give it a small question.
+A bare greeting is refused with `ROUTE_NO_FIT` ("no workflow fits this
+task"); greetings belong in the chat below.
 
 ```bash
-vornikctl task submit -p assistant --prompt "Say hello and introduce yourself."
+. ~/.config/vornik/shell-env.sh   # the install's config and operator key
+vornikctl task submit -p assistant-project \
+  --prompt "In three sentences, explain what a local-first AI agent orchestrator is."
 # Poll the returned task ID (first run pulls/warms the agent container — allow a few minutes):
-vornikctl task get <taskId> -p assistant
-vornikctl task tail <taskId> -p assistant
+vornikctl task get <taskId> -p assistant-project     # Status: COMPLETED
+vornikctl task tail <taskId> -p assistant-project    # the answer, after "--- persisted ---"
 ```
 
-**Check:** the task reaches `COMPLETED` and `task get` shows the agent's
-answer. Show your user the result and the chat UI:
-`http://localhost:8080/ui/projects/assistant/chat`.
+**Check:** `task get` shows `Status: COMPLETED`, and `task tail` prints the
+answer after `--- persisted ---` (`task get` does not show it). Show your
+user the answer and the chat UI:
+`http://localhost:8080/ui/projects/assistant-project/chat`.
 
 ---
 
@@ -572,6 +639,14 @@ The same holds for the operator-facing tooling: prefer the shipped skills and
   in-flight list.
 - **Write every operator idea down at once** (a GitHub issue, the
   backlog_deposit tool, or the design), so a compaction cannot lose it.
+- **Assign the issue you work on; leave the ones assigned to someone else**
+  (operator, 2026-11-27). Before starting, assign the issue to the account
+  you work under (an agent working for the operator assigns the operator).
+  An issue assigned to another person is theirs: do not pick it up or fold
+  it into your change; comment or ask instead. Unassigned issues, and those
+  assigned to your own account, are open to you, except an `operator-only`
+  issue, which only the operator works. Canonical text:
+  `https://docs.vornik.io` §9.7.
 - **Recall the design every time you touch one**, at minimum, not once per
   session.
 
@@ -655,3 +730,5 @@ re-reviewed and re-ingested.** The whole document when it is a public page
 or under about 300 lines; otherwise the sections you touched, plus an issue
 (label `docs-style`) for the rest. The review checks that the rewrite kept
 every fact. Canonical text: `https://docs.vornik.io` §11.
+
+<!-- summary-reviewed-through: 2026.12.0 -->

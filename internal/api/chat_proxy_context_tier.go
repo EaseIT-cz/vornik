@@ -56,23 +56,36 @@ const HeaderContextHeadroomPct = "X-Vornik-Context-Headroom-Pct"
 // attribution: caller passes the post-header value so it can supply
 // the right label.
 func (s *Server) attachContextTier(w http.ResponseWriter, metricsProject string, resp *chat.ChatResponse) {
-	if s == nil || w == nil || resp == nil {
+	if s == nil || w == nil {
 		return
 	}
-	if s.chatContextBudget <= 0 {
+	tier, headroom, ok := s.observeContextTier(metricsProject, resp)
+	if !ok {
 		return
+	}
+	w.Header().Set(HeaderContextTier, tier.String())
+	w.Header().Set(HeaderContextHeadroomPct, strconv.Itoa(int(headroom)))
+}
+
+// observeContextTier computes the context-budget tier of a response and
+// bumps the per-project counter. A stream calls it alone: its headers are on
+// the wire before the final response exists (OpenAI chat proxy design §8.3,
+// GitHub #959). ok is false when no budget is set or the provider reported
+// no prompt tokens.
+func (s *Server) observeContextTier(metricsProject string, resp *chat.ChatResponse) (chat.ContextTier, float64, bool) {
+	if s == nil || resp == nil || s.chatContextBudget <= 0 {
+		return 0, 0, false
 	}
 	used := resp.Usage.PromptTokens
 	if used <= 0 {
 		// Some providers (claude-cli historically) don't report usage.
 		// Skip rather than stamp a bogus "peak" against zero used.
-		return
+		return 0, 0, false
 	}
 	tier := chat.TierFromUsage(used, s.chatContextBudget)
 	headroom := chat.HeadroomPct(used, s.chatContextBudget)
-	w.Header().Set(HeaderContextTier, tier.String())
-	w.Header().Set(HeaderContextHeadroomPct, strconv.Itoa(int(headroom)))
 	if s.chatDispatcherMetrics != nil {
 		s.chatDispatcherMetrics.ObserveContextTier(metricsProject, tier, headroom)
 	}
+	return tier, headroom, true
 }

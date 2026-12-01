@@ -89,7 +89,10 @@ such a deployment.
   refused by name.
 - **Requests.** `vornikctl subject` records each request, its verification
   and its one-month deadline (Art 12(3)), on PostgreSQL and SQLite. The
-  doctor warns nine days before a deadline.
+  doctor warns nine days before a deadline. Each exported item names its
+  origin (date, task, file or channel) and the date it was linked to the
+  person; `vornikctl subject provenance` lists where a person's data came
+  from, or which people came in through one file, for your Art 14 notices.
 - **Retention.** A sweeper with per-table and per-project windows and
   evidence floors. **Off by default**, so an upgrade never deletes data: you
   turn it on and choose the windows, starting from a recommended profile.
@@ -145,4 +148,4 @@ was sent.
 Security issues: [security](security.md). Compliance and data protection:
 **enterprise@vornik.io**.
 
-<!-- summary-reviewed-through: 2026.11.8 -->
+<!-- summary-reviewed-through: 2026.12.0 -->

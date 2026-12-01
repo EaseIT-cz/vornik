@@ -21,6 +21,9 @@ time, expensively.
 | `dev-swarm-tasks-v1.json` | `dev-swarm` | `simple-workflow`, `dev-pipeline` |
 | `companion-swarm-tasks-v1.json` | a companion swarm | `companion-research-gather`, `companion-data-validation`, `companion-test-coverage-audit` |
 
+| `polyglot-go-python-v1.json` (`-measure`, `-warmup`) | `dev-swarm` | `dev-pipeline`: 69 Aider Polyglot exercises (35 Go, 34 Python) as imported; the v9 learning study is bound to it |
+| `polyglot-go-python-v2.json` (`-measure`, `-warmup`) | `dev-swarm` | the same 69, with six seeds corrected (`testdata/polyglot-fixes/FIXES.json`, GitHub #956): as imported they could not be solved without seeing the hidden tests. Use v2 for new runs; v1 and v2 results are not comparable |
+
 Only the dev-swarm set has been run end to end. The companion set is authored
 but unvalidated: it needs a benchmark project bound to a companion swarm, and
 until that exists its numbers would measure the mismatch above rather than

@@ -27,6 +27,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
 	"vornik.io/vornik/internal/chat"
 
 	"github.com/rs/zerolog"
@@ -50,159 +51,97 @@ func eeDecodeErrorEnvelope(t *testing.T, body []byte) (code, message string) {
 	return env.Error.Code, env.Error.Message
 }
 
-// eeLastNDJSONFrame splits an x-ndjson body into frames and returns
-// the trimmed frames plus the decoded final ollamaChatResponse. Used
-// to assert the streaming terminal-frame contract.
-func eeLastNDJSONFrame(t *testing.T, body string) ([]string, ollamaChatResponse) {
-	t.Helper()
-	trimmed := strings.TrimSpace(body)
-	if trimmed == "" {
-		t.Fatal("streaming body is empty — client would hang on a half-open response")
-	}
-	frames := strings.Split(trimmed, "\n")
-	var final ollamaChatResponse
-	if err := json.Unmarshal([]byte(frames[len(frames)-1]), &final); err != nil {
-		t.Fatalf("final NDJSON frame is not valid JSON: %v — line=%s", err, frames[len(frames)-1])
-	}
-	return frames, final
-}
-
-// TestOllamaChat_StreamErrorFrame_IsSoleTerminalFrame — when the
-// provider fails before emitting any content (the common
-// auth/rate-limit-on-first-call case), the streaming path must emit
-// exactly ONE NDJSON frame: the done:true error frame. No empty
-// content delta should precede it, and the frame must parse cleanly.
-// Guards against a client rendering a stray empty assistant bubble
-// or hanging waiting for a close.
-func TestOllamaChat_StreamErrorFrame_IsSoleTerminalFrame(t *testing.T) {
+// TestOllamaChat_StreamErrorBeforeText_IsAnHTTPError — when the provider
+// fails before any content (the common auth/rate-limit-on-first-call
+// case), nothing has been streamed, so the reply is an HTTP error with a
+// JSON body, as Ollama's own server answers it (GitHub #960; until then it
+// was a 200 stream holding one done:true frame). The provider's text stays
+// in the daemon log (#667).
+func TestOllamaChat_StreamErrorBeforeText_IsAnHTTPError(t *testing.T) {
 	stub := &streamingStub{model: "stub", err: errors.New("boom on first token")}
 	s := NewServer(WithChatProvider(stub), WithLogger(zerolog.Nop()))
 	body := bytes.NewBufferString(`{"messages":[{"role":"user","content":"hi"}]}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/chat", body)
 	rr := httptest.NewRecorder()
 	s.OllamaChat(rr, req)
-
-	// Headers were flushed at stream start, so the HTTP status is 200
-	// even though the provider failed — the failure rides the frame,
-	// never a bare 500.
-	if rr.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200 (error surfaces in the NDJSON frame, not the status line)", rr.Code)
+	if rr.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502", rr.Code)
 	}
-	if ct := rr.Header().Get("Content-Type"); ct != "application/x-ndjson" {
-		t.Errorf("Content-Type = %q, want application/x-ndjson", ct)
+	if ct := rr.Header().Get("Content-Type"); strings.Contains(ct, "ndjson") {
+		t.Errorf("Content-Type = %q: nothing was streamed", ct)
 	}
-	frames, final := eeLastNDJSONFrame(t, rr.Body.String())
-	if len(frames) != 1 {
-		t.Fatalf("got %d frames, want exactly 1 (the terminal error frame) — frames=%v", len(frames), frames)
-	}
-	if !final.Done {
-		t.Error("the sole frame must carry done:true so the client closes the stream")
-	}
-	if !strings.HasPrefix(final.DoneReason, "error: ") {
-		t.Errorf("DoneReason = %q, want an 'error: ' prefix so clients can detect the failure", final.DoneReason)
-	}
-	// GitHub #667: the frame names the class; the provider's text stays in
-	// the daemon log (this test used to require it in the frame).
-	if strings.Contains(final.DoneReason, "boom on first token") {
-		t.Errorf("DoneReason = %q forwards the provider's text", final.DoneReason)
+	if !strings.Contains(rr.Body.String(), "PROVIDER_ERROR") || strings.Contains(rr.Body.String(), "boom on first token") {
+		t.Errorf("body %s: want the class code, not the provider's text", rr.Body.String())
 	}
 }
 
-// TestOllamaChat_StreamErrorFrame_TruncatesLongError — the streaming
-// error frame routes err.Error() through truncateOllamaErr (240-char
-// cap) so a multi-KB upstream stack trace doesn't blow up Open
-// WebUI's inline error rendering. The existing stream-error test only
-// asserts Contains on a short string; this pins the cap on the
-// streaming path. A regression dropping the truncate call would ship
-// the full error to the client.
-func TestOllamaChat_StreamErrorFrame_TruncatesLongError(t *testing.T) {
-	// Since GitHub #667 only daemon-built text reaches the frame, so the
-	// long text is an open-circuit error for a 1000-byte model name.
+// ollamaErrorLineOf returns the last NDJSON line's "error" and whether it
+// carries done.
+func ollamaErrorLineOf(t *testing.T, body string) (string, bool) {
+	t.Helper()
+	lines := strings.Split(strings.TrimSpace(body), "\n")
+	var last map[string]any
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &last); err != nil {
+		t.Fatalf("last line %q: %v", lines[len(lines)-1], err)
+	}
+	msg, _ := last["error"].(string)
+	_, done := last["done"]
+	return msg, done
+}
+
+// checkOllamaErrorCut pins the 240-byte cut (truncateOllamaErr) of a
+// mid-stream error line: the leading code kept, the long text cut.
+func checkOllamaErrorCut(t *testing.T, msg, longErr string) {
+	t.Helper()
+	if !strings.HasPrefix(msg, "MODEL_UNHEALTHY: ") {
+		t.Errorf("the cut must keep the leading code, got %q", msg[:min(40, len(msg))])
+	}
+	if strings.Contains(msg, longErr) || !strings.HasSuffix(msg, "…") {
+		t.Errorf("the %d-byte text was not cut: tail %q", len(longErr), eeTail(msg))
+	}
+	if n := len(strings.TrimSuffix(msg, "…")); n != 240 {
+		t.Errorf("cut payload = %d bytes, want 240 (truncateOllamaErr cap)", n)
+	}
+}
+
+// TestOllamaChat_StreamErrorLine_TruncatesLongError — a mid-stream error
+// line routes its message through truncateOllamaErr (240 bytes) so a long
+// error does not blow up Open WebUI's inline rendering, and carries no done
+// (GitHub #960). Since #667 only daemon-built text reaches it, so the long
+// text is an open-circuit error for a 1000-byte model name.
+func TestOllamaChat_StreamErrorLine_TruncatesLongError(t *testing.T) {
 	longErr := strings.Repeat("z", 1000)
-	stub := &streamingStub{model: "stub", err: &chat.ModelUnhealthyError{Route: "r", Model: longErr, State: "open"}}
+	stub := &sseStub{model: "stub", texts: []string{"some text"}, err: &chat.ModelUnhealthyError{Route: "r", Model: longErr, State: "open"}}
 	s := NewServer(WithChatProvider(stub), WithLogger(zerolog.Nop()))
 	body := bytes.NewBufferString(`{"messages":[{"role":"user","content":"hi"}]}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/chat", body)
 	rr := httptest.NewRecorder()
 	s.OllamaChat(rr, req)
-
-	_, final := eeLastNDJSONFrame(t, rr.Body.String())
-	if !final.Done {
-		t.Fatal("error frame must have done:true")
+	msg, done := ollamaErrorLineOf(t, rr.Body.String())
+	if done {
+		t.Error("the error line carries done: a client reading done would take a cut stream as finished")
 	}
-	// DoneReason = "error: " + truncateOllamaErr(longErr). The
-	// truncated payload is 240 chars + the ellipsis rune; it must be
-	// far shorter than the 1000-char raw error.
-	if !strings.HasPrefix(final.DoneReason, "error: ") {
-		t.Fatalf("DoneReason = %q, want 'error: ' prefix", final.DoneReason)
-	}
-	payload := strings.TrimPrefix(final.DoneReason, "error: ")
-	if !strings.HasSuffix(payload, "…") {
-		t.Errorf("truncated payload should end with the ellipsis sentinel, got tail %q", eeTail(payload))
-	}
-	// 240 runs of 'z' + the multibyte ellipsis. Assert the raw error
-	// did NOT pass through whole.
-	if strings.Contains(payload, longErr) {
-		t.Errorf("the full %d-char error leaked into the frame untruncated", len(longErr))
-	}
-	if !strings.HasPrefix(payload, "MODEL_UNHEALTHY: ") {
-		t.Errorf("the cut must keep the leading code, got %q", payload[:min(40, len(payload))])
-	}
-	if n := len(strings.TrimSuffix(payload, "…")); n != 240 {
-		t.Errorf("truncated payload = %d bytes, want 240 (truncateOllamaErr cap)", n)
-	}
+	checkOllamaErrorCut(t, msg, longErr)
 }
 
-// TestOllamaGenerate_StreamErrorFrame_TruncatesLongError — the
-// /api/generate streaming path has its own copy of the error-frame
-// block. Pin the same 240-cap + "error: " prefix there. Existing
-// TestOllamaGenerate_StreamingProviderError only asserts Contains on
-// a short string.
-func TestOllamaGenerate_StreamErrorFrame_TruncatesLongError(t *testing.T) {
-	// Since GitHub #667 only daemon-built text reaches the frame, so the
-	// long text is an open-circuit error for a 1000-byte model name.
+// TestOllamaGenerate_StreamErrorLine_TruncatesLongError — the same on
+// /api/generate, which shares the stream writer since #960.
+func TestOllamaGenerate_StreamErrorLine_TruncatesLongError(t *testing.T) {
 	longErr := strings.Repeat("q", 1000)
-	stub := &streamingStub{model: "stub", err: &chat.ModelUnhealthyError{Route: "r", Model: longErr, State: "open"}}
+	stub := &sseStub{model: "stub", texts: []string{"some text"}, err: &chat.ModelUnhealthyError{Route: "r", Model: longErr, State: "open"}}
 	s := NewServer(WithChatProvider(stub), WithLogger(zerolog.Nop()))
 	body := bytes.NewBufferString(`{"prompt":"hi"}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/generate", body)
 	rr := httptest.NewRecorder()
 	s.OllamaGenerate(rr, req)
-
 	if rr.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200 (error rides the NDJSON frame)", rr.Code)
+		t.Fatalf("status = %d, want 200 (text was streamed before the error)", rr.Code)
 	}
-	trimmed := strings.TrimSpace(rr.Body.String())
-	if trimmed == "" {
-		t.Fatal("generate stream body empty — client would hang")
+	msg, done := ollamaErrorLineOf(t, rr.Body.String())
+	if done {
+		t.Error("the generate error line carries done")
 	}
-	frames := strings.Split(trimmed, "\n")
-	if len(frames) != 1 {
-		t.Fatalf("got %d frames, want exactly 1 terminal error frame — frames=%v", len(frames), frames)
-	}
-	var final ollamaGenerateResponse
-	if err := json.Unmarshal([]byte(frames[0]), &final); err != nil {
-		t.Fatalf("error frame is not valid JSON: %v — line=%s", err, frames[0])
-	}
-	if !final.Done {
-		t.Error("generate error frame must have done:true")
-	}
-	if !strings.HasPrefix(final.DoneReason, "error: ") {
-		t.Fatalf("DoneReason = %q, want 'error: ' prefix", final.DoneReason)
-	}
-	payload := strings.TrimPrefix(final.DoneReason, "error: ")
-	if strings.Contains(payload, longErr) {
-		t.Errorf("full %d-char error leaked untruncated into generate frame", len(longErr))
-	}
-	if !strings.HasSuffix(payload, "…") {
-		t.Errorf("truncated payload should end with ellipsis, got tail %q", eeTail(payload))
-	}
-	if !strings.HasPrefix(payload, "MODEL_UNHEALTHY: ") {
-		t.Errorf("the cut must keep the leading code, got %q", payload[:min(40, len(payload))])
-	}
-	if n := len(strings.TrimSuffix(payload, "…")); n != 240 {
-		t.Errorf("truncated payload = %d bytes, want 240", n)
-	}
+	checkOllamaErrorCut(t, msg, longErr)
 }
 
 // TestOllamaChat_FailureModes_ReturnWellFormedEnvelope walks the
@@ -333,11 +272,15 @@ func TestChatProxy_FailureModes_ReturnWellFormedEnvelope(t *testing.T) {
 			wantCode:   "EMPTY_MESSAGES",
 		},
 		{
-			name:       "streaming_unsupported_400",
-			provider:   true,
-			body:       `{"stream":true,"messages":[{"role":"user","content":"hi"}]}`,
-			wantStatus: http.StatusBadRequest,
-			wantCode:   "STREAMING_NOT_SUPPORTED",
+			// Since #959 stream:true is served as SSE; an error before any
+			// text still gets this envelope, sanitized (chat proxy design §8.2).
+			name:        "stream_provider_error_before_text_502_sanitized",
+			provider:    true,
+			providerErr: errors.New(secretErr),
+			body:        `{"stream":true,"messages":[{"role":"user","content":"hi"}]}`,
+			wantStatus:  http.StatusBadGateway,
+			wantCode:    "PROVIDER_ERROR",
+			forbidLeak:  "sk-leak-me",
 		},
 		{
 			name:        "provider_error_502_sanitized",

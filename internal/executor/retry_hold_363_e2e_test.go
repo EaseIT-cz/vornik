@@ -104,12 +104,19 @@ func TestRetryAfterOpenCircuit_HeldUntilHalfOpen(t *testing.T) {
 	// the fix, already retried and failed for good).
 	var task *persistence.Task
 	require.Eventually(t, func() bool {
+		// Count the executions BEFORE reading the task (GitHub #962). The
+		// execution is created after the lease, so a QUEUED row read after
+		// it was counted is the requeue. Read the other way round, the
+		// initial QUEUED row (no LastError) could pair with an execution
+		// created between the two reads, and the test failed on a row
+		// the scheduler never wrote.
+		executions := countExecutions(t, execs, taskID)
 		var err error
 		task, err = tasks.Get(ctx, taskID)
 		require.NoError(t, err)
 		// GitHub #492: the reject reached no model, so the attempt is not
 		// spent; the retry is still attempt 1.
-		return (task.Status == persistence.TaskStatusQueued && countExecutions(t, execs, taskID) == 1) ||
+		return (task.Status == persistence.TaskStatusQueued && executions == 1) ||
 			task.Status == persistence.TaskStatusFailed || task.Status == persistence.TaskStatusCompleted
 	}, 10*time.Second, 2*time.Millisecond, "attempt 1 never finished")
 	require.Equal(t, persistence.TaskStatusQueued, task.Status,

@@ -56,8 +56,9 @@ func (r *ExecutionStepOutcomeRepository) Record(ctx context.Context, o *persiste
 			untrusted_content_used, untrusted_sources, requires_review,
 			container_exit_code, container_memory_peak_bytes,
 			prompt_system_hash, prompt_user_hash, prompt_tools_hash,
-			input_hash, result_hash
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			input_hash, result_hash,
+			test_verdict, workflow_id
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		o.ID, o.ProjectID, o.TaskID, o.ExecutionID, o.StepID,
 		o.Role, o.Model, nullableString(o.AgentImageID), o.Outcome, o.AttributedToStepID,
 		o.ErrorClass, o.ErrorDetail, duration,
@@ -68,6 +69,7 @@ func (r *ExecutionStepOutcomeRepository) Record(ctx context.Context, o *persiste
 		o.ContainerExitCode, o.ContainerMemoryPeakBytes,
 		o.PromptHashes.System, o.PromptHashes.User, o.PromptHashes.Tools,
 		o.PromptHashes.Input, o.PromptHashes.Result,
+		nullableString(o.TestVerdict), nullableString(o.WorkflowID),
 	)
 	return err
 }
@@ -250,7 +252,8 @@ func (r *ExecutionStepOutcomeRepository) List(ctx context.Context, f persistence
 		       untrusted_content_used, untrusted_sources, requires_review,
 		       container_exit_code, container_memory_peak_bytes,
 		       prompt_system_hash, prompt_user_hash, prompt_tools_hash,
-		       input_hash, result_hash
+		       input_hash, result_hash,
+		       test_verdict, workflow_id
 		FROM execution_step_outcomes WHERE 1=1`)
 	args := make([]any, 0, 10)
 	if f.ProjectID != nil {
@@ -300,6 +303,9 @@ func (r *ExecutionStepOutcomeRepository) List(ctx context.Context, f persistence
 		b.WriteString(" AND recorded_at < ?")
 		args = append(args, sqliteTime(*f.Until))
 	}
+	if f.HasTestVerdict {
+		b.WriteString(" AND test_verdict IS NOT NULL")
+	}
 	b.WriteString(" ORDER BY recorded_at DESC, id DESC")
 	if f.PageSize > 0 {
 		b.WriteString(" LIMIT ?")
@@ -334,6 +340,8 @@ func (r *ExecutionStepOutcomeRepository) List(ctx context.Context, f persistence
 			containerExitCode   sql.NullInt64
 			memoryPeak          sql.NullInt64
 			agentImageID        sql.NullString
+			testVerdict         sql.NullString
+			workflowID          sql.NullString
 		)
 		if err := rows.Scan(
 			&o.ID, &o.ProjectID, &o.TaskID, &o.ExecutionID, &o.StepID,
@@ -345,9 +353,11 @@ func (r *ExecutionStepOutcomeRepository) List(ctx context.Context, f persistence
 			&containerExitCode, &memoryPeak,
 			&o.PromptHashes.System, &o.PromptHashes.User, &o.PromptHashes.Tools,
 			&o.PromptHashes.Input, &o.PromptHashes.Result,
+			&testVerdict, &workflowID,
 		); err != nil {
 			return nil, err
 		}
+		o.TestVerdict, o.WorkflowID = testVerdict.String, workflowID.String
 		o.UntrustedContentUsed = untrustedUsed.Valid && untrustedUsed.Bool
 		if agentImageID.Valid {
 			o.AgentImageID = agentImageID.String

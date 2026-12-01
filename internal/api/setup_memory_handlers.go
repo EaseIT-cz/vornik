@@ -83,7 +83,13 @@ func (s *Server) SetupMemoryCommit(w http.ResponseWriter, r *http.Request) {
 	}
 
 	result := s.setupMemoryValidator.Validate(r.Context(), proposal)
-	if proposal.Enabled && !result.EmbeddingOK && !force {
+	// keyword_only with an embedding field is a contradiction in the
+	// request, not a probe that failed: force does not pass it (#940).
+	if hasMemoryFailure(result, "keyword_only_with_embedding") {
+		respondJSON(w, http.StatusBadRequest, result)
+		return
+	}
+	if proposal.Enabled && !result.KeywordOnly && !result.EmbeddingOK && !force {
 		respondJSON(w, http.StatusBadRequest, result)
 		return
 	}
@@ -157,7 +163,8 @@ func writeMemoryConfig(ctx context.Context, configPath, secretPath string, p onb
 		key string
 		val any
 	}{{"memory.enabled", p.Enabled}}
-	if p.Enabled {
+	// Keyword-only memory writes no embedding keys (GitHub #940).
+	if p.Enabled && !p.KeywordOnly {
 		patches = append(patches,
 			struct {
 				key string
@@ -227,6 +234,17 @@ func (s *Server) loadOwnedSetupSession(w http.ResponseWriter, r *http.Request) (
 	return sess, true
 }
 
+// hasMemoryFailure reports whether a validation result carries the named
+// failure.
+func hasMemoryFailure(res onboarding.MemoryValidationResult, name string) bool {
+	for _, f := range res.Failures {
+		if f.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
 func decodeSetupMemoryProposal(r *http.Request) (onboarding.MemoryConfigProposal, bool, error) {
 	ct := r.Header.Get("Content-Type")
 	if i := strings.IndexByte(ct, ';'); i >= 0 {
@@ -248,6 +266,7 @@ func decodeSetupMemoryProposal(r *http.Request) (onboarding.MemoryConfigProposal
 	enabled, _ := strconv.ParseBool(r.FormValue("enabled"))
 	force, _ := strconv.ParseBool(r.FormValue("force"))
 	dim, _ := strconv.Atoi(r.FormValue("embedding_dimension"))
+	keywordOnly, _ := strconv.ParseBool(r.FormValue("keyword_only"))
 	return onboarding.MemoryConfigProposal{
 		Enabled:            enabled,
 		EmbeddingProvider:  r.FormValue("embedding_provider"),
@@ -256,6 +275,7 @@ func decodeSetupMemoryProposal(r *http.Request) (onboarding.MemoryConfigProposal
 		EmbeddingModel:     r.FormValue("embedding_model"),
 		BedrockRegion:      r.FormValue("bedrock_region"),
 		EmbeddingDimension: dim,
+		KeywordOnly:        keywordOnly,
 	}, force, nil
 }
 

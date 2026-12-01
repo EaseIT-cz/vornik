@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 )
 
 // Item is one piece of data held about a subject, as collected from a linked
@@ -24,6 +25,8 @@ type Item struct {
 	Context string
 	// Origin answers Art 14(2)(f) — where the data came from.
 	Origin string
+	// LinkedOn is when the row was tied to this subject (Link.CreatedAt).
+	LinkedOn time.Time
 	// ProvidedBySubject marks data the subject themselves provided under
 	// consent or contract, which is the only data Art 20 portability covers.
 	ProvidedBySubject bool
@@ -37,6 +40,9 @@ type ExportItem struct {
 	Source     string `json:"source"`
 	Confidence string `json:"confidence"`
 	Origin     string `json:"origin,omitempty"`
+	// LinkedOn is the date the row was tied to this subject, beside the
+	// origin's own date of when the data was obtained (§4.23).
+	LinkedOn string `json:"linked_on,omitempty"`
 	// Content is present only where it could be disclosed without affecting
 	// another person's rights.
 	Content string `json:"content,omitempty"`
@@ -154,6 +160,9 @@ func BuildExport(req Request, items []Item, methodsRun []string) (*Export, error
 			Table: string(it.Table), RowID: it.RowID, ProjectID: it.ProjectID,
 			Source: string(it.Source), Confidence: string(it.Confidence),
 			Origin: it.Origin, Context: it.Context, InArt20: it.ProvidedBySubject,
+		}
+		if !it.LinkedOn.IsZero() {
+			ei.LinkedOn = it.LinkedOn.UTC().Format("2006-01-02")
 		}
 		if it.Exclusivity.TreatAsShared() {
 			ei.Withheld = "content withheld under Art 15(4): this record also concerns other people, " +

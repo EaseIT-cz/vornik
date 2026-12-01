@@ -175,7 +175,14 @@ func (a *Agent) SetChatMemoryNED(g *ned.Gate) {
 // 2 minor). Two different messages would form a capability-existence oracle: a caller could
 // learn which deployments have the feature configured but withheld. It also matches the
 // shape `get_channel_thread` already uses, so the surface reads consistently.
-const rememberUnavailable = "Saving to memory is not available on this deployment."
+//
+// "for this conversation", not "on this deployment" (2026-11-28): on a Telegram
+// chat whose channel was not granted, "not available on this deployment" read as
+// "memory does not work here", and the model told the operator a scheduled task
+// would store the facts. This text is true in every refused case, still says
+// nothing about whether another channel has the capability, and tells the model
+// not to claim a save.
+const rememberUnavailable = "Saving to memory is not enabled for this conversation, so nothing was saved; tell the user it was not saved."
 
 type rememberArgs struct {
 	Content string `json:"content"`

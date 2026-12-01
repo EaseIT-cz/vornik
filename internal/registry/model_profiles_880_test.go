@@ -149,7 +149,6 @@ var bedrockExpected = map[string][2]string{
 	"assistant-swarm/ingestor":    {"zai.glm-5", "moonshotai.kimi-k2.5"},
 	"assistant-swarm/lead":        {"zai.glm-5", "moonshotai.kimi-k2.5"},
 	"assistant-swarm/planner":     {"zai.glm-5", "moonshotai.kimi-k2.5"},
-	"assistant-swarm/publisher":   {"minimax.minimax-m2.5", ""},
 	"assistant-swarm/researcher":  {"zai.glm-5", "moonshotai.kimi-k2.5"},
 	"assistant-swarm/vision":      {"", ""}, // vision unmapped: inherits the setup model
 	"assistant-swarm/writer":      {"zai.glm-5", "moonshotai.kimi-k2.5"},
@@ -189,8 +188,10 @@ func TestProfileReproducesPins_880(t *testing.T) {
 	}
 	swarms := loadShippedSwarms(t)
 	ResolveRoleModels(swarms, bedrock.Tiers, bedrock.Roles)
-	if len(bedrockExpected) != 25 {
-		t.Fatalf("table has %d rows, the design measures 25", len(bedrockExpected))
+	// 25 measured, less the assistant's publisher, which left the product
+	// on 2026-11-28 (the design's note under "How close bedrock comes").
+	if len(bedrockExpected) != 24 {
+		t.Fatalf("table has %d rows, the design measures 24", len(bedrockExpected))
 	}
 	for key, want := range bedrockExpected {
 		sw, role, _ := strings.Cut(key, "/")

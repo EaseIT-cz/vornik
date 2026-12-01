@@ -68,6 +68,9 @@ func (w *Worker) Start(ctx context.Context) {
 		w.metrics.WorkerUp.Set(1)
 	}
 	w.logger.Info().Int("workers", concurrency).Msg("memory embed worker started")
+	if w.embedder != nil && !w.embedder.configured() {
+		w.logger.Info().Msg("memory: keyword search only (no embedding endpoint); notes are kept unembedded")
+	}
 }
 
 // Stop signals all workers to stop and waits for them to finish.
@@ -116,6 +119,15 @@ func (w *Worker) processBatch(ctx context.Context) {
 		w.logger.Info().Int("replayed", replayed).Msg("memory worker: DLQ auto-replay")
 	}
 
+	// Keyword-only memory (GitHub #940): with no embedder there is nothing
+	// to embed with. Chunks stay queued and unembedded, so recall finds them
+	// by keyword and an embedder configured later drains them; dequeuing
+	// them would fail each into the DLQ, to be retried indefinitely. The
+	// replay above still runs, so a chunk dead-lettered before this goes
+	// back to the queue to wait too. Start logs this once.
+	if w.embedder != nil && !w.embedder.configured() {
+		return
+	}
 	chunks, err := w.repo.DequeueEmbedBatch(ctx, workerBatchSize)
 	if err != nil {
 		w.logger.Warn().Err(err).Msg("memory worker: dequeue failed")

@@ -32,11 +32,22 @@
 set -euo pipefail
 
 RELEASE_TAG=""
-if [ "${1:-}" = "--release" ]; then
-	[ -n "${2:-}" ] || { echo "::error::--release needs a tag"; exit 2; }
-	RELEASE_TAG="$2"
-	shift 2
-fi
+# --installers ROOT (GitHub #928, packaging design, Amendment 2026-11-27):
+# check that ROOT's installers are stamped for the newest dated release (or,
+# with --release, for that tag). make lint and release.yaml pass it; the
+# fixture tests of the other rules do not, so they read no real installer.
+INSTALLERS_ROOT=""
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--release)
+		[ -n "${2:-}" ] || { echo "::error::--release needs a tag"; exit 2; }
+		RELEASE_TAG="$2"; shift 2 ;;
+	--installers)
+		[ -n "${2:-}" ] || { echo "::error::--installers needs a directory"; exit 2; }
+		INSTALLERS_ROOT="$2"; shift 2 ;;
+	*) break ;;
+	esac
+done
 
 NOTES_DIR="${1:-docs/release-notes}"
 INDEX="${2:-docs/public/release-notes/index.md}"
@@ -86,6 +97,22 @@ older_than() {
 	[ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | sed -n 1p)" = "$1" ]
 }
 
+# installers_stamped_for REF: 0 when both installers under INSTALLERS_ROOT
+# carry REF; else one ::error:: per installer that differs, with the three
+# remedies, and 1. The refs are read by scripts/installer-refs.sh, the one
+# reader of the stamper's format (GitHub #928).
+installers_stamped_for() {
+	local want="$1" refs name got bad=0
+	refs="$(bash "$(dirname "${BASH_SOURCE[0]}")/installer-refs.sh" "$INSTALLERS_ROOT")" || return 1
+	for name in podman macos; do
+		got="$(sed -n "s/^$name=//p" <<<"$refs")"
+		[ "$got" = "$want" ] && continue
+		echo "::error::the $name installer is stamped '$got', but the release it must carry is '$want'. Fix one of: (1) stamp both installers: make quickstart-stamp-ref REF=$want; (2) if the installers were stamped ahead for the release in preparation, date that release's notes ('**Release date:** YYYY-MM-DD') in the same commit; (3) if $want will not be released, remove the '**Release date:**' line from its notes"
+		bad=1
+	done
+	return "$bad"
+}
+
 if [ -n "$RELEASE_TAG" ]; then
 	if [ "$(section_lines "$RELEASE_TAG")" -eq 0 ]; then
 		echo "::error::no '## $RELEASE_TAG' section in $INDEX — the CE release would refuse to publish"
@@ -131,6 +158,13 @@ if [ -n "$RELEASE_TAG" ]; then
 		if [ "$words" -lt "$STORY_MIN_WORDS" ]; then
 			echo "::error::the '## $RELEASE_TAG' section in $INDEX tells the codename's story in $words words; a '### The name' subsection of at least $STORY_MIN_WORDS words is required (where the word comes from, what it means, why it matters, historic facts)"
 			bad=1
+		fi
+	fi
+	if [ -n "$INSTALLERS_ROOT" ]; then
+		if [[ "$RELEASE_TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+			installers_stamped_for "$RELEASE_TAG" || bad=1
+		else
+			echo "check-release-notes-sections: installer check skipped: '$RELEASE_TAG' is not a release version"
 		fi
 	fi
 	[ "$bad" -eq 0 ] || exit 1
@@ -240,6 +274,26 @@ if [ "$n_full" -gt "$MAX_FULL_LINES" ]; then
 	oldest="$(printf '%s\n' "$full_lines" | sed -n 1p)"
 	echo "::error::$INDEX writes out $n_full released lines in full ($(printf '%s' "$full_lines" | tr '\n' ' ')); at most $MAX_FULL_LINES are kept. Roll $oldest.x up under '## Earlier releases' (one bullet per release, Upgrade requirements kept verbatim)"
 	missing=$((missing + 1))
+fi
+
+# The installers carry the newest dated release (GitHub #928, packaging
+# design, Amendment 2026-11-27). Its own reference: the newest DATED notes
+# whose name is a release version as quickstart-stamp-ref accepts it
+# (^[0-9]+\.[0-9]+\.[0-9]+$), so a suffixed file never becomes the reference.
+# The loops above keep their glob.
+if [ -n "$INSTALLERS_ROOT" ]; then
+	stamp_ref=""
+	for f in "$NOTES_DIR"/*.md; do
+		tag="$(basename "$f" .md)"
+		[[ "$tag" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+		grep -qE '^\*\*Release date:\*\* [0-9]{4}-[0-9]{2}-[0-9]{2}' "$f" || continue
+		if [ -z "$stamp_ref" ] || older_than "$stamp_ref" "$tag"; then stamp_ref="$tag"; fi
+	done
+	if [ -z "$stamp_ref" ]; then
+		echo "check-release-notes-sections: installer check skipped: no dated release in $NOTES_DIR"
+	elif ! installers_stamped_for "$stamp_ref"; then
+		missing=$((missing + 1))
+	fi
 fi
 
 # Issue numbers in the public notes: scripts/check-public-issue-refs.sh,

@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 
+	"vornik.io/vornik/internal/untrusted"
+
 	"gopkg.in/yaml.v3"
 
 	"vornik.io/vornik/internal/registry"
@@ -292,6 +294,10 @@ func (g *Grounding) SystemPrompt(classTable string) string {
 	for _, w := range g.Warnings {
 		sb.WriteString("\nWARNING: " + w)
 	}
+	// Consult advice and a healing request's evidence reach this model inside
+	// untrusted_content blocks; the prelude is what makes the marker mean
+	// "data" (design §6.3.4e item 4, GitHub #930).
+	sb.WriteString("\n\n" + untrusted.Prelude)
 	return sb.String()
 }
 

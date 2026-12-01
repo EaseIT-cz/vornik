@@ -255,7 +255,8 @@ func TestSetupPage_RendersMemoryStep(t *testing.T) {
 	}
 }
 
-// newAssistantRegistry builds a registry with one loadable "assistant"
+// newAssistantRegistry builds a registry with one loadable "assistant-project"
+// (the id the quickstart seeds, #947)
 // project so the dispatcher step's project <select> (and its form) render.
 func newAssistantRegistry(t *testing.T) *registry.Registry {
 	t.Helper()
@@ -265,7 +266,7 @@ func newAssistantRegistry(t *testing.T) *registry.Registry {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(root, "projects", "assistant.yaml"), []byte(`projectId: assistant
+	if err := os.WriteFile(filepath.Join(root, "projects", "assistant-project.yaml"), []byte(`projectId: assistant-project
 displayName: Assistant
 swarmId: assistant-swarm
 defaultWorkflowId: assistant-workflow
@@ -337,7 +338,7 @@ func TestSetupPage_CompletedChatAndMemoryAdvanceToDispatcher(t *testing.T) {
 		`id="mem-enabled" checked`,
 		"2. Choose what it is for",
 		// #758 W2: the use case makes its project the dispatcher, then applies.
-		`data-project="assistant"`,
+		`data-project="assistant-project"`,
 		`data-loaded="1"`,
 		`'/api/v1/projects/from-template'`,
 		`'/api/v1/setup/dispatcher'`,
@@ -413,7 +414,7 @@ func TestSetupPage_SayHelloStepClosesTheLoop(t *testing.T) {
 	cfg.Chat.Endpoint = "http://chat.example/v1"
 	cfg.Chat.APIKey = "sk-live"
 	cfg.Chat.Model = "gpt-live"
-	cfg.Telegram.DispatcherProjectID = "assistant"
+	cfg.Telegram.DispatcherProjectID = "assistant-project"
 	srv := NewServer(
 		WithOnboardingDetector(onboarding.Detector{Config: cfg}),
 		WithProjectRegistry(newAssistantRegistry(t)),
@@ -456,8 +457,8 @@ func TestSetupPage_SayHelloStepClosesTheLoop(t *testing.T) {
 // a 404 link.
 func TestSayHelloProjectID(t *testing.T) {
 	srv := NewServer(WithProjectRegistry(newAssistantRegistry(t)))
-	if got := srv.sayHelloProjectID("assistant"); got != "assistant" {
-		t.Errorf("sayHelloProjectID(assistant) = %q, want it passed through for a loaded project", got)
+	if got := srv.sayHelloProjectID("assistant-project"); got != "assistant-project" {
+		t.Errorf("sayHelloProjectID(assistant-project) = %q, want it passed through for a loaded project", got)
 	}
 	for _, bad := range []string{
 		"",                    // unset

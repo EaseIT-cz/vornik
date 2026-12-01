@@ -1,7 +1,7 @@
 ---
 sources:
     - path: docs/release-notes
-      sha256: bacfcc077d08762e0cfb46ceddbda561375d845b591c67e4605d04cdf281813a
+      sha256: 7f96f477da7e2dd6c4a7e464cf277cee40ec1aa67e24d3bb89a99e5f51a54383
 ---
 # Release Notes
 
@@ -14,6 +14,111 @@ behavior changes, and notable fixes. Internal-only changes are omitted.
     so upgrades generally require no config changes. Always take a backup
     before upgrading. A few releases ask you to restart the daemon to pick up
     new behavior; those are called out below.
+
+---
+
+## 2026.12.0 — Cifa
+
+The first release of the 2026.12 line leads with new users: your coding
+agent can install Vornik from one page, and a run of it on a clean install
+found five first-install faults, all fixed here.
+
+No upgrade step is needed. One is optional: to let an existing personal
+assistant answer short questions in its reply, add `answer` first under
+`adaptiveCandidateWorkflows` in your `configs/projects/assistant-project.yaml`
+(the upgrade adds the workflow but keeps your project file; `vornikctl
+doctor` names the difference). Three behaviours change on their own: a daemon
+whose database is still starting now waits up to 60 seconds before it gives
+up (so a database that is down for good takes up to 70 seconds longer to
+report), and the setup page's personal-assistant card now names
+`assistant-project`, the project the installer ships. If you created a
+project called `assistant` from that card, it stays; choose it again with
+"Or use an assistant you already have". And the `publish` and
+`research-and-publish` workflows no longer ship: they needed a publishing
+service that a Vornik install does not include. If you use them, your
+installed copies stay as they are.
+
+### The name
+
+**Cifa.** CIFA stands for *Calculatorul Institutului de Fizică Atomică*,
+the computer of the Institute of Atomic Physics at Măgurele, near
+Bucharest. CIFA-1 was Romania's first electronic computer. Victor Toma
+(1922–2008) began its logic design in 1953, and it was commissioned in April
+1957: about 1,500 vacuum tubes, a 512-word magnetic-drum memory, 31-bit
+words, 16 instructions and about 50 operations a second. It ran about two
+hours a day for two years and was then scrapped; no part survives. Toma's
+team went on to CIFA-2 (1959), CIFA-3 (1961) and CIFA-4 (1962), and
+Bulgaria's first computer, Vitosha, was built on the CIFA-3 model.
+
+### New features
+
+- **Install Vornik with your coding agent.** Tell Claude Code, Codex or
+  Cursor: "Install Vornik by following
+  https://docs.vornik.io/getting-started/agent/". The page is the
+  repository's own agent runbook: each step is a command and a check, and
+  the agent stops for the steps that stay yours (`sudo`, your model key).
+  It first checks whether Vornik is already set up, and asks the daemon to
+  restart itself instead of running a shell command.
+- **Memory without an embedding service.** Memory can now be on with
+  keyword search alone, so your coding agent's `remember` and `recall` work
+  on a fresh install; add an embedding endpoint later for semantic recall.
+  The agent install runbook turns it on, and the setup page offers it as
+  "Keyword search only".
+- **A new landing page**: what Vornik does in plain words, six building
+  blocks, and answers to five questions: how much work it is to host, which
+  models it uses, where your data goes, what stops an agent, and whether it
+  is open source.
+- **Streaming from the OpenAI-compatible endpoint.** Ask for `stream: true`
+  and Vornik's `/v1/chat/completions` sends the reply as it is written, so
+  a client that only streams no longer needs an adapter in between.
+- **Where a person's data came from.** A data-subject export names each
+  item's origin (date, task, file or channel) and the date it was linked
+  to the person. `vornikctl subject provenance` shows where one person's
+  data came from, or which people came in through one file, for your
+  Art 14 notices.
+- **Roles use memory.** Every role's instructions now say when to search
+  the project's memory, and the doctor's warnings about roles that never
+  mention it are gone.
+
+### Fixes
+
+- **The App review's check run shows the AI-disclosure notice once,** not
+  twice.
+
+- **An Ollama-compatible stream fails cleanly.** An error mid-reply ends
+  the stream the way Ollama's own server does, instead of looking like a
+  finished reply, and text is never sent twice.
+
+- **A first install no longer reports "installation failed".** The daemon
+  could start while PostgreSQL was still initialising in its container, and
+  the installer stopped on that first failed start, although the daemon came
+  up seconds later. The daemon now waits for a starting database.
+- **Applying the setup no longer leaves the daemon stopped.** Asked to
+  restart by the setup page or the agent runbook, the daemon exited with
+  status 0, which systemd does not restart. It now exits with a restartable
+  status and is back in about 10 seconds.
+- **The setup page's personal-assistant step works on a fresh install.** It
+  tried to create a second copy of the assistant the installer already
+  ships.
+- **The agent runbook works against a fresh install.** It now sends the
+  install's API key, uses the shipped assistant, and reads a task's answer
+  with `vornikctl task tail`.
+- **Deep research finishes with its report.** It used to end with a
+  publishing step that failed on an install without a separate publishing
+  service, so the task was marked failed although the report was written.
+- **The personal assistant answers a short question in its reply.** Asked
+  to explain something in three sentences, it used to produce a document
+  and report that the document existed. It now answers, and still writes a
+  document when you ask for one.
+- **`vornikctl doctor` no longer prints "Error:" and its usage text** when
+  it finds warnings; it still exits 1, so scripts see the same result.
+- **The installer says when a host cannot run Vornik's containers.** Inside
+  an unprivileged container (LXC, OpenVZ) it now stops at once and says
+  why, instead of failing minutes later at the build.
+- **Sandbox tools work with the published agent image** on a host whose
+  user id is not 1000.
+- **Workflow repair proposals use the evidence of the failed runs**, so the
+  configuration assistant can ground a fix in what actually went wrong.
 
 ---
 
@@ -1936,30 +2041,14 @@ container now records that container's memory peak.
 
 ---
 
-## 2026.9.8
+## Earlier releases
 
-**Claude Code no longer loses the vornik companion when the daemon
-restarts.** Since Claude Code 2.1.282, every daemon restart dropped the
-companion from an open session, and its tools stayed gone until you ran
-`/mcp`.
+One line per release. Upgrade requirements are kept in full.
 
-The companion endpoint answered the MCP server-notification stream request
-with the wrong status, so Claude Code kept re-opening the stream and marked
-the server failed when a re-open landed during a restart. The endpoint now
-answers that request the way the MCP spec requires (`405`), Claude Code holds
-no stream, and a restart goes unnoticed between calls. Upgrade the daemon;
-nothing changes on the client side.
+### 2026.9.x
 
-**Fixes.** Tests added in 2026.9.7 that failed only in the Community Edition
-tree now pass there.
-
-**Known issue.** If one of your MCP servers is unreachable, a daemon restart
-can keep the API unavailable for about a minute while startup waits on it.
-The companion no longer disconnects over it; a fix is planned.
-
----
-
-## 2026.9.7
+- **2026.9.8** — Claude Code no longer loses the Vornik companion when the daemon restarts; since Claude Code 2.1.282 its tools stayed gone until `/mcp`.
+- **2026.9.7** — No request can make Vornik run a program on your host: only `vornikctl`, run by you, starts host processes, and document, media and voice extraction moved into the agent image.
 
 !!! warning "Upgrade requirements"
     - **Rebuild or pull the agent image with this release.** Document, image,
@@ -2002,621 +2091,32 @@ The companion no longer disconnects over it; a fix is planned.
     - After upgrading, re-run the config asset install from the same release
       so the new `config_template_drift` doctor check has a current baseline.
 
-**No request can make Vornik run a program on your host.** Only `vornikctl`,
-run by you, starts host processes. Nothing that arrives through chat, the REST
-API, MCP, A2A or a webhook can make the daemon run one — not even a fixed
-command. Before this release, several paths could:
-
-- An admin form, the "add MCP server" form, proposals and the project editors
-  could register a command-line MCP server the daemon would launch. They now
-  refuse to. Stdio servers are added by editing the config files on the host.
-- The doctor ran container and system commands for its host checks, the
-  support report included `podman info`, and diagnose read the system
-  journal. These host checks now run only in `vornikctl doctor`, which
-  merges them into the same report (pretty and `--json`). The support report
-  no longer includes `podman info`, and diagnose no longer shows a journal
-  tail.
-- Applying or rolling back a workflow change, and deleting an artifact, made
-  git commits. They no longer do: the change history is in the database.
-  Apply now records the file it replaces and refuses if it cannot, so every
-  apply can be rolled back; rollback restores that file to both config trees.
-  The control-plane mirror still writes your source checkout — you commit it.
-- `render_document` ran pandoc on the host. It now renders only in the agent
-  image, with no network and no fallback, and gains a `docx` format.
-- Uploaded PDFs, images, video and recordings, and every voice note, were
-  processed by programs on the host. They now run in the agent image.
-- Only one internal component may start a process at all, and it runs a
-  closed set of five kinds: the agent container, control verbs on the
-  daemon's own containers, git in a workspace, the git-over-HTTPS backend,
-  and programs you named in your config files. Anything outside that shape
-  is refused before it starts.
-- **The daemon's own git no longer reads anything an agent can write.** Git
-  runs programs named by the repository and its config: hooks, file
-  monitors, and filter drivers named in `.gitattributes`. Several paths let
-  an agent's workspace choose them. The daemon now refuses to run a task
-  unisolated, pins the repository it works in, and reads a global git
-  config composed from yours that keeps your identity and credentials and
-  drops every driver. Every git flow (pull-request review, issue fixes,
-  pushes, merge-back, autonomy refresh) was tested against real git before
-  and after the change, and on a live repository before release.
-
-**Every sandboxed tool run is bounded.** Each run has no network, a read-only
-root filesystem, dropped capabilities, and a memory limit, CPU share, process
-limit, timeout and input size per feature (render, PDF, OCR, video, audio,
-speech-to-text, text-to-speech). Oversized input is refused before anything
-starts. Output is capped per feature, and enforced while the tool runs: no
-single file can exceed the cap, and the output directory is checked once a
-second. That is a sampled bound, not a disk quota, so a run can overshoot by
-about one second of writes before it is stopped. At most
-`sandbox_tools.max_concurrent` runs (default 2) happen at once, with one slot
-kept for voice so a batch of extractions cannot stall a voice note. Tune
-per feature with `sandbox_tools.limits.<feature>`,
-`sandbox_tools.timeouts.<feature>` and `sandbox_tools.cpus.<feature>`;
-`sandbox_tools.max_input_bytes` overrides every feature's input bound. These
-settings are read at startup, not on config reload. The startup memory check
-counts the sandbox pool; only limits you set yourself can refuse a boot.
-A new `sandbox_tools` doctor check runs each tool on a generated sample, and
-four metrics cover it: `vornik_sandbox_tool_runs_total`,
-`vornik_sandbox_tool_duration_seconds`, `vornik_sandbox_tool_wait_seconds` and
-`vornik_sandbox_tool_remove_failures_total`.
-
-**Re-ingesting a document now replaces its earlier versions.** Every re-ingest
-used to add its chunks beside all earlier ones, all still live, so recall
-could serve a months-old section of a document you had since rewritten. A
-document is now identified by its path in its repository; the newest upload
-wins and older versions are retired. Each version is stored whole, so an
-unchanged section is never lost with the old version. Your agents' own output
-is never affected.
-
-- `/rag-ingest` in the companion plugin takes its scope from the files' own
-  repository, not the directory you ran it in, and refuses an upload that
-  mixes repositories.
-- `vornikctl memory supersede-legacy-documents` retires the name-only versions
-  ingested before this release, once a document has been re-ingested under
-  its path. It is a dry run unless you pass `--apply`, and leaves alone any
-  name two files share. On our reference deployment it retired 2,980 stale
-  chunks across 69 documents.
-- Documents over about 125 KB could not be ingested in 2026.9.6 — a size
-  guard meant to protect an agent's context also blocked ingest, where no
-  agent reads the file. Fixed.
-
-**Companion plugins 0.26.0 (Claude Code) and 0.23.0 (Codex)** ship with this
-release: repository-scoped `/rag-ingest` and `/upload`, and backlog deposits
-that land in their own priority group.
-
-**The agent-quality benchmark measured the wrong thing, and v9 fixes it.**
-Tasks ask the swarm to write new files, but the workspace kept earlier runs'
-output, so from the second run onward agents re-validated code that was
-already written. Every task now starts from a clean workspace, and four tasks
-are graded by acceptance tests the agents never see (reported alongside the
-score, not used as a gate). Harness v9 results are **not comparable** with
-earlier dev-swarm figures, including earlier baselines.
-The first graded v9 arm ran on a local Ollama host: a 35B mixture-of-experts
-model (about 3B parameters active) at 4-bit passed all four hidden acceptance
-suites. That is one run per task, on small single-file fixes, at 23 to over 90
-minutes per task. It shows a locally served model can land correct fixes on
-this harness; it is not a claim about harder work or a statistical result.
-
-**On a slow backend.** When `scheduler.speed_aware_timeouts` is enabled, the
-speed factor now stretches step timeouts, not only the task lease, which never
-limited anything. `chat.optional_work.disabled` and
-`chat.optional_work.disabled_models` switch off optional LLM work (narration,
-memory titles and summaries, reranking) for a model too slow to serve it
-beside tasks. Optional work hitting its own short deadline no longer marks the
-model unhealthy and fails your next tasks.
-
-**New operator tools.**
-
-- A **regulatory record** page lists every data-subject request and security
-  incident, with those near or past their GDPR deadlines first, and AI Act
-  disclosure counts per channel. It shows identifiers, deadlines and hashes,
-  never personal data. Available in both editions.
-- **`vornikctl leader-lock release`** clears an orphaned leader-lock row the
-  doctor reports, and refuses a lock that is still held. The doctor no longer
-  reports a lock nothing in your build would renew as an error.
-- **`vornikctl deps install` and `deps status`** install a project's declared
-  dependencies inside the agent image, from pre-built packages only.
-- The **`config_template_drift`** doctor check tells you when a deployed
-  config lacks a fix its shipped template has; `vornikctl doctor ack` declines
-  one you do not want, and records who did.
-
-**Chat can no longer cancel or retry a task on its own.** The model could
-cancel or retry a task without asking. Now it proposes, and you confirm in
-your own next message.
-
-**Fixes.** The doctor's model routing check asks the live router, so it no
-longer calls working models "unrouted". A model is no longer blamed for
-failures caused by containers or mounts. `orphan_fk_rows` keeps your LLM cost
-history instead of offering to delete it. `vornikctl doctor --json` no longer
-drops fields. A step timeout above the workflow's `maxWallClock` now warns,
-since it can never take effect. A cancelled task no longer overwrites a task
-that finished at the same moment, and holds no lease. An explicit empty
-`database.driver` now means Postgres, which turns on features that were
-silently off under that setting.
-
----
-
-## 2026.9.6
-
-**One agent can no longer take the host down.** Agent containers ran with no
-memory limit and no CPU quota at all, so a single runaway step was a
-machine-level event rather than a task-level one. They are bounded now. The
-limit is **derived from your host** rather than shipped as a fixed number: a
-constant default beside the shipped `max_concurrent_tasks` would have refused
-to boot on any host under 8GiB, which would have turned a load-dependent risk
-into a certain outage caused by upgrading. Set `runtime.agent_memory_limit`
-to override, or to `"none"` to keep the old unbounded behavior. A limit you set
-that cannot arithmetically fit is refused at startup with the arithmetic in the
-message; one that merely exceeds currently-free memory warns and boots.
-
-**The adoption board stops reporting numbers it did not measure.** Two
-customer-reported defects ([#14](https://github.com/grinco/vornik/issues/14)):
-
-- Credentials were listed only if they had rows in three specific activity
-  ledgers, so a key used for the REST API, the UI, chat or A2A was **absent
-  from the board however heavily it was used** — and the board read as "nobody
-  is using this". Rows now come from your credential list, with authentication
-  itself as evidence of life. The same cause stalled the "last seen" column.
-  The board also silently truncated to 20 rows; it now says how many it is not
-  showing.
-- A row could show a credential's LLM call count beside **"0 of 30 active
-  days"**. The active-days column read one ledger while the counts beside it
-  read another. It is now the union of all three: a credential that queried
-  memory and spent on a model the same afternoon counts as one active day, not
-  two, and the day boundary is UTC regardless of your daemon's timezone.
-
-What is still not counted is now stated on the page rather than left to be
-inferred: a credential whose only traffic is REST or the UI shows a recent
-"last seen" beside zero active days, because a key's last-used timestamp is one
-instant, not a history.
-
-**A config tree your next restart would refuse is caught before it flaps.** A
-deployed workflow naming a step error class the installed binary rejects takes
-the daemon down on restart — and restarts it, forever, under
-`Restart=on-failure`. `vornikctl doctor` now reports it, and the same check runs
-against the **new** binary during `vornik-update.sh`, before the swap. Two other
-doctor checks that could never have passed are fixed: `image_freshness`
-compared a Community label against an Enterprise daemon, and `agent_image_uid`
-outlived the constraint it tested.
-
-**Community edition gains browser login** — a credential exchanged for a
-bounded session, not a password. Revoking a key ends the browser sessions that
-key minted.
-
-**Our release pipeline was publishing inconsistently, and that reached you.**
-Three repositories sat at three different versions on the same day, and the
-Community edition had a `2026.9.5` tag with no release attached to it. The
-causes were all the same shape — a step that worked because someone remembered
-to do it. Creating the Community release is now automatic on a version tag, the
-installers are checked against the version being released (they had been
-pinned two releases behind for five days, so fresh installs quietly took an
-older tree), and a weekly audit verifies each release actually produced the
-versioned agent image it promised. Every release from 2026.7.2 onward now has a
-matching tag and release entry.
-
-**Fixes.** A step prompt of 128 KiB or more is no longer silently dropped.
-`pricing.yaml` now reloads instead of reporting success and continuing to bill
-the old rates — this one was called out in 2026.9.5 as restart-only. A registry
-reload no longer drops a project the daemon is serving. A Slack command the
-daemon does not answer is no longer invisible. The agent image runs under any
-uid. Five dependency alerts on the Community repository are closed.
-
----
-
-## 2026.9.5
-
-**Your memory knows what is current.** Retrieval now ranks by freshness, and a
-recurring series supersedes its own older members — so a daily digest answers
-today's question instead of yesterday's. The decay half-life is read per row,
-which lets one store hold fast-moving news beside reference material that never
-goes stale. Nothing is filtered out; freshness is a ranking signal. Existing
-rows are untouched: absent series membership means "not part of a series",
-which is what everything written before this release is.
-
-**Self-hosted inference stops being billed at a made-up rate.** If you run a
-model through vLLM or a LiteLLM proxy, its cost metrics were almost certainly
-wrong — an unpriced model falls through to a default rate, and the table
-carried no prompt-cache tier at all. On our own benchmark that was a 7.3×
-overstatement: $40.51 recorded against $7.12 actually billed. Both the proxy
-and direct spellings of a model are priced now, because lookup is exact-match.
-
-**A new doctor check, `pricing_drift`,** reports prices that disagree with a
-pinned snapshot of LiteLLM's published table. It reports and never applies —
-your operator-verified rate is often the better one — and it tells you how many
-prices it could actually compare rather than implying it checked them all.
-`vornikctl pricing sync-upstream` refreshes the snapshot and prints the diff.
-Nothing fetches at runtime: prices drive budget enforcement.
-
-**Fixes you may have hit.** Telegram commands did nothing in group chats
-(`/cmd@botname` never dispatched), and everyone in a group was treated as the
-same speaker. An agent path that lost its leading slash resolved nowhere. A
-backtick in an `/upload` prompt aborted the upload silently, with no error and
-no task id.
-
-**Restart required for pricing changes.** `vornikctl config reload` reports
-success on a `pricing.yaml` change it does not apply — the table is read once
-at startup. Restart the daemon after editing rates.
-
----
-
-## 2026.9.4
-
-**Forge can read your CI, and it will not approve a red commit.** Turn on
-`forge.ci.enabled` and Forge records what each Actions run concluded — the
-conclusion, the jobs, the timing — against the commit it tested, and puts it in
-front of the reviewer. A failed run triggers a review (six workflows finishing
-together still produce one); a failure on a commit already reviewed gets a
-short factual comment instead, written by no model. With
-`block_approval_on_failure` (default on) `forge.post_review` will not submit an
-**APPROVE** while a run it recorded for that commit is red — the review posts
-as a comment led by the failing workflow's name. A commit with no recorded runs
-is not treated as a failure. To get content in — a `terraform plan`, a test
-report — have your pipeline upload it as an artifact and name it in
-`ci.artifact_name`; Forge reads artifacts, never job logs. Your GitHub App
-needs **Actions (read)** and the `workflow_run` event, asked for only when the
-feature is on. You may name the review workflow as the success workflow, so a
-*completed* run — not the push — triggers the review: a workflow that needs a
-pull request runs only for runs that have one, and a green push to your
-default branch is recorded without starting anything. See the Forge guide,
-*Reading CI outcomes*.
-
-**A reviewer no longer approves code it never read.** When a pull request's
-head had not moved since its last review, the reviewer still ran — on a
-one-sentence diff — and could post a confident review of a *different* pull
-request as a real approval. `forge.post_review` now refuses to post a review of
-an already-reviewed head, and a workflow can skip the model call entirely
-because a system step can route on its own result. Two related fixes: an agent
-now receives **every** preceding system step's output rather than only the
-last (a second system step had been overwriting the diff), and a CI-triggered
-review checks out the pull request's head rather than the base branch.
-
-**Rate what an automated change produced, and see it where you approve.**
-Thumbs up or down on any execution — `vornikctl execution rate <id> up|down
-[--reason ...]`, or the control on the task page. Ratings roll up per skill
-(`vornikctl knowledge rollup`, `/api/v1/skills/{id}/rating-rollup`, a column in
-the skills admin) and appear on the Telegram card, the Slack blocks and the MCP
-`skill_get`/`skill_list` an approver reads, so re-approving an edited skill is
-informed by ratings on *that* body. Kept for `retention.execution_ratings_days`
-(default 400).
-
-**Boot no longer races the database.** The systemd unit waited only for the
-network, so a reboot could start the daemon before the containerized Postgres
-accepted connections and spin it through hundreds of restarts. The unit now
-waits for `podman-restart` and for the database port (bounded, 120s), and an
-absent database fails once with a message naming the cause. **The updater does
-not rewrite unit files** — copy the new `deployments/podman/systemd/vornik.service`
-into place and `systemctl --user daemon-reload`.
-
-**`vornikctl doctor` reads better.** `fallback_rungs` now says whether a dead
-fallback rung was *refused* by an open circuit (the breaker doing its job —
-look at why the model's circuit opened) or *called and failed upstream* (the
-model or its provider); the two were reported as one and pointed at
-credentials for a model that worked elsewhere. And `doctor --offline` no longer
-migrates the SQLite database it is diagnosing.
-
-**Also fixed:** pausing a task read a stale status and could leave a container
-running behind a `PAUSED` row — pause now asks the executor first and never
-flips a running task it could not stop; deleting a project now evicts the
-cached embeddings computed from its text; on SQLite, the entities view lists a
-mention's chunks newest-first, as on Postgres; verifier refusals ("claimed a
-file that is not on disk", "cited a commit that does not exist") are classified
-instead of landing in `unclassified`; `install-enterprise` can replace a
-running daemon (`Text file busy`); the public release tag is created by the
-pipeline, so every release ships a version-tagged agent image; and the
-Community repository's CI, red since the 2026-09-07 export on two tests that
-only pass against the Enterprise tree, is green again.
-
-**Upgrading:** migrations run on start; new keys are additive and default to
-the previous behaviour, except that with `forge.ci` enabled a red pipeline
-withholds approvals by default. Re-install the systemd unit as above.
-
-## 2026.9.3
-
-**If `vornik-update.sh` has ever reported "Checkout already at target commit.
-Nothing to do." after a failed run, read this first.** The updater checked out
-the new release while bash was still reading the script file, so on any upgrade
-where the script changed size the run died just after the checkout — with a
-confusing error like `line 200: F: command not found` — and everything after it
-silently never ran: the binary build, the image refresh, the sidecar recreate,
-the restart. Because the checkout had already moved, running it again reported
-"Nothing to do" and exited successfully. An install that was never updated,
-reporting success.
-
-Check whether yours is affected:
-
-```bash
-vornik --version                    # the installed binary
-git -C ~/vornik describe --tags     # what the checkout claims
-```
-
-If they disagree, or `vornikctl doctor` reports `image_freshness` drift, run
-`./vornik-update.sh --force`. `--force` is needed precisely because the checkout
-already matches, which is what made the failure invisible.
-
-**Note that the fix cannot repair the update that delivers it** — your host runs
-its own copy of the old script. Expect the first update to 2026.9.3 to fail on an
-affected host, then run it again; the second run works. From then on the script
-runs from a private copy, so the file it reads cannot change underneath it.
-
-**The agent image is now pulled instead of built.** It is published to
-`ghcr.io/grinco/vornik-agent`, and the updater fetches it **by digest** rather
-than building a container on every host, so an ordinary update no longer spends
-several minutes on it. Images that are not published — the cluster pair, and the
-sidecar images — are still built locally, exactly as before.
-
-**Air-gapped and offline installs are unaffected.** With no reachable registry
-the updater builds locally as it always did. And a host that already pulled an
-image and later loses its network **keeps that image** rather than rebuilding
-over it: it cannot know the target, so it changes nothing and says so, and
-`vornikctl doctor` continues to report the real state.
-
-**`vornikctl doctor` now says how you obtained each image** — for example
-`Obtained: 1 pulled, 6 built locally`. Neither an image's digest nor its build
-label can tell you this after the fact, so the update path records it at the
-moment it knows.
-
-**Also fixed:** `vornik-update.sh --no-build` failed with
-`VERSION: unbound variable` whenever an image needed refreshing.
-
-## 2026.9.2
-
-**The agent's file and git tools moved from bash into a small Go helper inside
-the agent image.** Behaviour was recorded before anything moved and the port was
-checked against that recording, so what a tool returns is unchanged for valid
-UTF-8 content. You need the rebuilt agent image for this; the updater builds it.
-
-**Four tool-boundary escapes found by a code audit are closed.** A dangling
-symlink let `file_write` create a file outside the workspace, a planted
-temporary-file symlink let `file_edit` overwrite one, recursive `grep` could
-read one through a leaf symlink, and a git revision beginning with `-` was taken
-as an option. All four are fixed, each with the reproduction as a test.
-Exploiting any of them needed a role granted the tool plus a crafted argument or
-a planted link; none is a container escape. Alongside: reads no longer allocate
-the whole file before truncating, non-ASCII glob patterns match, `grep`'s
-`head_limit` must be at least 1, and `read_many_files` counts characters again
-and never cuts a multibyte character in half.
-
-**If `vornik-update.sh` has been failing since late August, this fixes it.** The
-updater could not build the agent image (`image build failed for
-ghcr.io/grinco/vornik-agent:latest`) because of how it read the image list;
-nothing was half-applied, but nothing updated either. Rerun it. It now also
-recreates the long-running sidecar containers (the scraper, and any other
-compose- or unit-run service built from a manifest image) when their image was
-rebuilt — previously they kept running the old image after every update, and
-nothing reported it. `--no-recreate-sidecars` opts out. The public agent image also gets
-a version tag on GHCR from this release on (`ghcr.io/grinco/vornik-agent:2026.9.2`);
-earlier releases only ever published `:latest`.
-
-**You can read what a step was told and what it handed back.**
-`vornikctl execution prompt <exec> <step>` shows the system prompt, user content
-and tools the step's model saw at its first request; `execution input` and
-`execution result` show the `task.json` the daemon wrote for the container and
-the `result.json` it wrote back. All three are stored after secret redaction and
-pruned with the step outcome that references them. A project can also opt in to
-recording every model exchange of its steps (`recording: {llm_exchanges: true}`,
-off by default because it costs storage) and export them with
-`vornikctl execution exchanges <exec> <step> --export` — the recording a replay
-test consumes.
-
-**`vornikctl config show --provenance`** says where every resolved value came
-from — file, environment, default or reload — and `--trees` indexes the registry
-the daemon is actually running.
-
-**Also in this release:** the Community `vornikctl support-report` collects the
-bundle locally and states the edition it really is; `vornikctl doctor` runs every
-check on SQLite; four SQLite-only persistence defects found by new shared
-backend tests are fixed; a model fallback gets one attempt and a slow model can
-trip its own breaker; pull-request review commands are gated on the author's
-standing in the repository, and a push during a review is no longer lost;
-`grpc` 1.83.1 closes a HIGH advisory.
-
-**Upgrade notes.** Migrations 174–178 apply on start, all additive. Rebuild the
-agent image (the updater does). The updater now recreates sidecar containers
-before restarting the daemon; a tool call in flight against one fails at that
-moment, inside the same window the restart already interrupts.
-
----
-
-## 2026.9.1
-
-**A workflow's system step now hands its output to the next agent.** This is a
-customer-reported bug and it is the reason for this release. When a workflow ran
-a system step (for example `forge.fetch_diff`) and the next step was an agent,
-the agent received *empty* previous-step context — in every workflow, for every
-system step that succeeded. The failure path already reported itself; only
-success was silent. If you have an agent prompt that says "the previous step
-provided X", it now actually has X. Injected output is capped at 256 KiB, and a
-truncation says so inside the text the agent reads.
-
-**Pull requests get reviewed again after you push.** Previously only
-`pull_request.opened` triggered a review, so there was no way to get a fresh one
-after addressing feedback. Reviews now also fire on **new commits, reopen and
-ready-for-review**, and you can ask for one directly:
-
-| Comment | Effect |
-|---|---|
-| `@<bot> review` | review now, covering what changed since the last review |
-| `@<bot> full review` | review the whole pull request |
-| `@<bot> pause` | stop reviewing this pull request automatically |
-| `@<bot> resume` | resume automatic review |
-
-A comment that mentions the bot without matching a command still gets an ordinary
-conversational reply.
-
-Three things keep the cost sane: a push burst **coalesces into one review** of
-the final state, a re-review reads only **what changed since the last one**, and
-drafts are not auto-reviewed. Every uncertainty resolves toward *more* review —
-a missing baseline, a force-push that rewrote it, or an unreadable state row all
-fall back to the complete diff, because a wrongly narrowed review silently omits
-code nobody will look at again.
-
-**Two things to set before you upgrade if you use the forge reviewer:**
-
-- **Set your mention handle.** `mention_handle` defaults to this project's own
-  App slug. You install your **own** GitHub App under your own name, so set it to
-  *your* App's slug or commands will not match. An empty value matches nothing,
-  deliberately — a handle that happens to be somebody's real account notifies a
-  stranger every time anyone addresses the bot, which is a bug this release
-  fixes rather than a naming preference.
-- **Review volume goes up on active repositories.** On a project configured with
-  `github_app:`, `github_app.auto_review_on_push: false` restores the previous
-  first-review-only behaviour. On the generic `webhooks.sources` ingress that
-  key did not exist in this release; use the per-pull-request `pause` command.
-  *(Closed since: `forge.auto_review_on_push` applies on both ingresses, and
-  the `github_app:` spelling now reaches both too. See the Forge feature page.)*
-
-**Only people with standing in the repository can run review commands** — the
-owner, organisation members, and invited collaborators. A review is real model
-spend, so on a public repository an unguarded command is a way for a stranger to
-run up your bill. Outside contributors are deliberately excluded.
-
-**A permanent forge failure no longer burns the retry budget.** A pull request
-that does not exist, a deleted one, a renamed repository or a revoked
-installation used to consume all three attempts on identical 404s and then report
-`UNKNOWN`, whose guidance is "try again". Those now fail immediately with a
-class that says what happened. Rate limits and outages are unchanged — a 429 or a
-5xx keeps its full retry budget.
-
-**A review quotes the request it is answering.** Comments get deleted; reviews
-are durable. A comment-triggered review now opens with an attributed quote of what
-was asked.
-
-**`vornikctl doctor` tells you more than it could before.**
-
-- `pricing_coverage` used to report "all N models have pricing entries" while
-  examining only swarm role models. It now also reads role fallbacks, project
-  judge models, chat and router models, the embedding model, the narrator, wizard
-  and fixit — and it reports **what it examined** instead of "all models". It may
-  now surface gaps it previously could not see; an unpriced model was always
-  silently inheriting the default rate.
-- Model-circuit failures are classified as `MODEL_UNHEALTHY` instead of landing
-  in the unclassified bucket, where they were the large majority of it. The
-  `unclassified_step_failures` threshold is re-calibrated from 15% to 5% as a
-  result — the old value could not fire once those failures were named. A
-  migration reclassifies historical rows so the check is not stuck warning for a
-  month while they age out.
-
-**A sustained latency breach now proposes a change you can apply**, instead of an
-observation telling you to go run Diagnose yourself. The proposal names a
-specific model for a specific role and validates it against your configured model
-universe before offering it. It deliberately does **not** pick the model from
-latency data alone: the fastest model on a fleet is usually the smallest, and
-that trade would swap output quality nobody is measuring for a number everybody
-is. The rationale says so, so you read the trade-off before approving.
-
-**Stored artifacts are no longer rewritten by heuristic secret rules.** The two
-heuristic rules (entropy and generic key/value) could replace ordinary text —
-test identifiers, hashed filenames — with `[REDACTED:…]` markers, and redaction
-is one-way, so the original bytes were gone. Across two production surfaces those
-rules produced roughly 7,000 findings and zero true positives. Detection is
-unchanged; every finding is still found, counted and logged. Only the rewrite
-narrows, and the log now distinguishes "found but not rewritten" from "nothing
-found".
-
-**Output-guard findings name the rule that produced them**, not just the
-category — two different patterns can produce the same category, which was enough
-to decide redaction but not enough to triage a false positive. The metric gains a
-`rule` label.
-
-**The agent container image is published for arm64.** It was being built for the
-release runner's architecture only, while arm64 packages were shipping — so an
-arm64 install named an image it could not pull and discovered it at the first
-agent run.
-
-*Correction, 2026-09-03:* this section originally also said packaged installs
-carry an image provenance record again. The record's schema shipped, but the
-packaging step that writes it aborted every build, so **2026.9.1 produced no
-packages and no record**. Fixed after the release; the next release carries it.
-
-**MCP audience checks accept equivalent spellings of the same URL.** Host case, a
-longhand default port (`:443` on https), a trailing dot, and the Unicode form of
-an internationalised host all used to mismatch, so a correctly configured
-endpoint could be refused with "needs reconnect". Genuinely different endpoints —
-a non-default port, the other scheme's default port, a different host — are still
-different, and credentials embedded in a URL never count as the host.
-
----
-
-## 2026.9.0
-
-**`vornikctl doctor` no longer reports OK for a check it never ran.** Thirty
-checks returned `OK` from paths that meant *not evaluated* — no database, no
-config directory, metrics not wired. They now report `SKIPPED`. If your doctor
-output gets less green after upgrading, nothing broke: those checks were never
-running.
-
-**Step `retry:` blocks now work.** If you have workflows with a `retry:` block
-(`on`, `max_attempts`, `backoff`, `initial_delay`), it was being silently
-dropped and the executor used three fixed values instead. It now takes effect —
-so **review any `retry:` you have configured before upgrading**, because this
-release is the first time it will actually run. Defaults are unchanged for steps
-with no block. The `retryPolicy:` spelling never worked and has been removed;
-`vornikctl workflow validate` will now tell you if you have it, along with any
-other unknown key in a step — those used to be dropped in silence.
-
-**Check your role permission keys.** A role written `permissions.allowed_tools`
-instead of `allowedTools` used to parse cleanly and produce an *empty* tool
-allowlist, which the MCP gate treats as "unrestricted". That misspelling is now
-a load error. If a swarm fails to load after upgrading, this is likely why — and
-that role has been running without its tool restriction.
-
-**MCP tool results are now scanned for injection attempts and credential
-leakage.** Detect-only in this release. Content from Jira, Sentry, scrapers and
-other MCP servers was previously not scanned at all; only the daemon's own fetch
-tool and the chat path were.
-
-**MCP connectors that lose OAuth authentication now fail visibly.** A connector
-whose token expired could 401 for hours while its tasks reported COMPLETED, with
-the error visible only inside the task's result payload. Tokens are also now
-refreshed per call rather than frozen at connection time. Additional hardening:
-secrets are no longer replayed on redirects, insecure OAuth endpoints are
-refused, and a grant issued for one resource path is no longer presented to a
-sibling path on the same host — if you use a server whose audience is
-path-scoped, reconnect it after changing its URL path.
-
-**The documented update path now rebuilds container images by default.** If you
-have been following `UPDATING.md`, you may not have received an updated agent
-image for some time — the rebuild was opt-in. Parts of each release ship inside
-that image, so an update that swapped only the daemon delivered half of it.
-
-**The `image_freshness` check now works at all.** It previously compared two
-different SHA formats and could never pass, on any host. It now reports honestly
-whether your images and daemon were built from the same commit — and compares in
-both directions, so a package upgrade you have not restarted into yet is
-reported rather than passing silently.
-
-*Correction, 2026-09-01:* this entry originally also said packaged (rpm/deb)
-installs can verify their images against a record shipped in the package. They
-cannot — the EE package does not ship that record, and did not in this release.
-The record is built from images that exist on the machine doing the build, which
-a cross-architecture package build does not have. On a packaged host the check
-reports that it cannot verify, rather than reporting a pass. Hosts that build
-their images locally (the quickstart and `make install-enterprise` paths) are
-unaffected and get the full check.
-
-**The agent image is published to GHCR**, so hosts pull it rather than building
-it. Air-gapped hosts continue to build locally under the same name.
-
-**New doctor check: `unclassified_step_failures`**, reporting the share of step
-failures with no named cause over a trailing 30 days and warning above 15%.
-Counts of fail-open events in the secret-redaction path are now published too,
-so "no findings" can be distinguished from "never scanned".
-
-**Agents recover better from two common failure modes.** A step killed for
-looping now keeps its output if it had already satisfied its contract, instead
-of discarding the work and failing the pipeline. And a call to a tool that does
-not exist now returns the available tools and the nearest match instead of a
-bare error.
-
-**Benchmarks:** this release publishes the first scored agent-quality figures
-(30 tasks, 100% task success, $0.74/task — with the 9.7% of steps that produced
-no output stated alongside it), and restores the memory-benchmark track record
-with an explanation of the axis change that broke it. See
-[Benchmarks](../benchmarks/results.md).
-
-## Earlier releases
-
-One line per release. Upgrade requirements are kept in full.
+- **2026.9.6** — Agent containers are bounded: a memory limit and CPU quota derived from your host, so one runaway step is a task-level event, not a machine-level one.
+- **2026.9.5** — Memory knows what is current: retrieval ranks by freshness, and a recurring series supersedes its own older members.
+- **2026.9.4** — Forge reads your CI and will not approve a red commit (`forge.ci.enabled`).
+- **2026.9.3** — The updater no longer dies mid-run while reading a script it has just replaced.
+
+!!! warning "Upgrade requirements"
+    - **If `vornik-update.sh` once reported "Checkout already at target
+      commit. Nothing to do." after a failed run**, your install was never
+      updated. Compare `vornik --version` with
+      `git -C ~/vornik describe --tags`; if they disagree, or
+      `vornikctl doctor` reports `image_freshness` drift, run
+      `./vornik-update.sh --force`.
+    - The fix cannot repair the update that delivers it: expect the first
+      update to 2026.9.3 to fail on an affected host, then run it again.
+
+- **2026.9.2** — The agent's file and git tools moved from bash into a small Go helper in the agent image; their results are unchanged for valid UTF-8 content.
+- **2026.9.1** — A workflow's system step (for example `forge.fetch_diff`) hands its output to the next agent step; before, the agent received none.
+
+!!! warning "Upgrade requirements"
+    - **If you use the forge reviewer, set your mention handle.**
+      `mention_handle` defaults to Vornik's own App slug; set it to your own
+      App's slug, or commands will not match. An empty value matches nothing.
+    - **Review volume goes up on active repositories.**
+      `forge.auto_review_on_push: false` restores first-review-only.
+
+- **2026.9.0** — `vornikctl doctor` no longer reports OK for a check it never ran: thirty checks that meant "not evaluated" now report `SKIPPED`.
 
 ### 2026.8.x
 

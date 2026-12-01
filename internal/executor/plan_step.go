@@ -1165,7 +1165,8 @@ func (e *Executor) attachLearnedRemediations(ctx context.Context, task *persiste
 		return
 	}
 
-	rems, err := playbook.LearnedRemediations(ctx, e.instinctRepo, class, task.ProjectID, role, 3)
+	// Scoped to this execution's workflow (GitHub #954).
+	rems, err := playbook.LearnedRemediationsForWorkflow(ctx, e.instinctRepo, class, task.ProjectID, role, execution.WorkflowID, 3)
 	if err != nil {
 		e.logger.Debug().Err(err).
 			Str("task_id", task.ID).

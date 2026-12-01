@@ -3269,6 +3269,50 @@ func RunExecutionStepOutcomeSuite(t *testing.T, repo persistence.ExecutionStepOu
 		}
 	})
 
+	// GitHub #954 (instincts design 2026-11-28): the verdict a step reports
+	// about the project's own tests, and the workflow it ran in, round-trip;
+	// NULL stays empty; HasTestVerdict lists only rows with a verdict, newest
+	// first like every List.
+	t.Run("TestVerdict_and_WorkflowID_round_trip_954", func(t *testing.T) {
+		vExec, vProject := uniqueID("exec"), uniqueID("proj")
+		base := time.Now().UTC()
+		for i, c := range []struct{ step, verdict, wf string }{
+			{"implement", "", "dev-pipeline"}, {"test", "failed", "dev-pipeline"},
+			{"test", "passed", "dev-pipeline"}, {"legacy", "", ""},
+		} {
+			if err := repo.Record(ctx, &persistence.ExecutionStepOutcome{
+				ID: uniqueID("oc"), ProjectID: vProject, TaskID: uniqueID("t"), ExecutionID: vExec,
+				StepID: c.step, Role: "worker", Model: "m", Outcome: "ok",
+				TestVerdict: c.verdict, WorkflowID: c.wf, RecordedAt: base.Add(time.Duration(i) * time.Millisecond),
+			}); err != nil {
+				t.Fatalf("Record %s: %v", c.step, err)
+			}
+		}
+		all, err := repo.List(ctx, persistence.ExecutionStepOutcomeFilter{ExecutionIDs: []string{vExec}})
+		if err != nil || len(all) != 4 {
+			t.Fatalf("List = %d rows, %v; want 4", len(all), err)
+		}
+		for _, o := range all {
+			if o.StepID == "legacy" && (o.TestVerdict != "" || o.WorkflowID != "") {
+				t.Errorf("a row without verdict or workflow came back as %q, %q", o.TestVerdict, o.WorkflowID)
+			}
+			if o.StepID == "implement" && (o.TestVerdict != "" || o.WorkflowID != "dev-pipeline") {
+				t.Errorf("implement came back as verdict %q, workflow %q", o.TestVerdict, o.WorkflowID)
+			}
+		}
+		verdicts, err := repo.List(ctx, persistence.ExecutionStepOutcomeFilter{ExecutionID: &vExec, HasTestVerdict: true})
+		if err != nil {
+			t.Fatalf("List HasTestVerdict: %v", err)
+		}
+		if len(verdicts) != 2 || verdicts[0].TestVerdict != "passed" || verdicts[1].TestVerdict != "failed" {
+			got := []string{}
+			for _, o := range verdicts {
+				got = append(got, o.TestVerdict)
+			}
+			t.Fatalf("HasTestVerdict rows = %v, want [passed failed] (newest first)", got)
+		}
+	})
+
 	t.Run("Record_Finalize_Sweep_lifecycle", func(t *testing.T) {
 		// Two pending rows under one execution.
 		for i, step := range []string{"s1", "s2"} {

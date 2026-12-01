@@ -5,10 +5,12 @@ One command connects Cursor to Vornik's companion: project memory (`recall`,
 working rules in every chat. The key stays in a file only you can read; no
 Cursor config holds it.
 
-**What is measured, and what is not.** The plugin's MCP entry and its session
-hook were run against Vornik's companion endpoint exactly as installed, in
-Vornik's own tests. Cursor itself has not run them yet: what Cursor does with
-the plugin is taken from Cursor's documentation, and this page says where.
+**What is measured, and what is not.** On 2026-11-29 Cursor's command-line
+agent (`cursor-agent` 2026.11.22) ran the plugin exactly as `connect`
+installs it. It listed and called Vornik's tools, had the rule and the ten
+skills in context, received the session digest, and stored a note under the
+key's repo scope. The Cursor desktop app and cloud agents have not been
+checked; what they do is taken from Cursor's documentation.
 
 ## What you need
 
@@ -47,11 +49,14 @@ PATH Cursor starts commands with.
 **Check:** `vornikctl companion doctor --client cursor` passes every line. In
 Cursor, ask: "recall what Vornik knows about this repository".
 
+`cursor-agent mcp list` does not show the plugin's server: it lists only
+`mcp.json` files. A chat still has Vornik's tools.
+
 ## What the plugin adds
 
 | Part | What it does |
 |---|---|
-| MCP server `vornik` | Runs `vornikctl companion mcp-bridge`, which reads the key file. |
+| MCP server `vornik` | Runs `vornikctl companion mcp-bridge`, which reads the key file. Its tools have bare names (`recall`, `delegate`); the command-line agent shows them so, and the desktop app has not been checked. |
 | Rule `vornik.mdc` (always applied) | Vornik's working rules: when to delegate, recall and remember. |
 | Skills | delegate, knowledge, develop-with-memory, configure-vornik, troubleshoot-vornik, validate-install, report-problem, backlog-deposit, vornik-admin, vornik-docs. |
 | `sessionStart` hook | Adds your delegations and recent project memory to a new chat. When it does not run, the rule tells the model to call `recent_memory`. |
@@ -90,5 +95,3 @@ minted the key revokes it (`vornikctl companion keys`).
 
 - The plugin is not in Cursor's marketplace yet; `connect` installs it
   locally.
-- Tool names: Cursor shows Vornik's tools under the `vornik` server, and
-  the plugin names them bare (`recall`, `delegate`).

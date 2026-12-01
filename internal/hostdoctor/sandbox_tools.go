@@ -86,12 +86,16 @@ func (h *Checker) checkSandboxTools(ctx context.Context) Check {
 
 	status := "OK"
 	var failed, absent int
+	denied := false
 	items := make([]string, 0, len(out.results))
 	for _, r := range out.results {
 		items = append(items, fmt.Sprintf("%s %s: %s", r.Status, r.Name, r.Detail))
 		switch r.Status {
 		case probe.StatusFailed:
 			failed++
+			if strings.Contains(r.Detail, "Permission denied") {
+				denied = true
+			}
 		case probe.StatusNotAvailable:
 			absent++
 		}
@@ -109,5 +113,10 @@ func (h *Checker) checkSandboxTools(ctx context.Context) Check {
 	sort.Strings(declared)
 	msg := fmt.Sprintf("%d probes run in the sandbox (image declares %s): %d failed, %d not available",
 		len(out.results), strings.Join(declared, ","), failed, absent)
+	// GitHub #934: a Permission-denied failure is the image's uid against the
+	// mounts' owner. Say which uid the sandbox runs as and what fixes it.
+	if denied {
+		msg += fmt.Sprintf("; Permission denied: the sandbox runs as uid %d, and the image's files or the mounts are not readable by it: rebuild the image with `make build-agent`", os.Getuid())
+	}
 	return Check{Name: name, Status: status, Message: msg, Items: items}
 }

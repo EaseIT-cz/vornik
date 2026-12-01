@@ -43,33 +43,78 @@ func (s *Server) cachingEnabled() bool {
 	return s.promptCacheMode != "" && s.promptCacheMode != chat.CacheModeOff
 }
 
-// ChatCompletions serves POST /api/v1/chat/completions — an internal
-// OpenAI-compatible proxy. Agent containers already know how to POST
-// to this shape (they were built against bedrock-access-gateway), so
-// forwarding through the dispatcher's chat.Provider is a drop-in way
-// to route their traffic through whatever backend the daemon is
-// configured with — HTTP, Claude CLI, or future additions — without
-// touching the agent image.
-//
-// Intentional non-goals for the MVP:
-//
-//   - Streaming (stream:true). Agents currently POST and read the full
-//     body; SSE is extra plumbing for no current win.
-//   - Per-request model override. The request's "model" field is
-//     logged but ignored — the provider is single-model. Operators
-//     pick the model via chat.model in config.yaml.
-//   - Non-tool Complete() variant detection. We always call
-//     CompleteWithTools, which handles the no-tools case by passing
-//     a nil slice.
-func (s *Server) ChatCompletions(w http.ResponseWriter, r *http.Request) {
+// chatProxyCall is one prepared chat-proxy request: the decoded request, the
+// context carrying every per-request option, the provider (model override
+// applied) and what the response path needs to know about the caller.
+type chatProxyCall struct {
+	req            chat.ChatRequest
+	ctx            context.Context
+	provider       chat.Provider
+	projectID      string
+	executionID    string
+	recordExchange bool
+}
+
+// prepareChatProxyCall runs the request path both the buffered and the
+// streamed reply share (OpenAI chat proxy design §3 steps 1 and 3 to 8, and
+// §8.1, GitHub #959): the checks, the authorization, the model override and
+// every option on the context. It returns false when it has already replied.
+// One function for both, so the two paths cannot drift.
+func (s *Server) prepareChatProxyCall(w http.ResponseWriter, r *http.Request) (*chatProxyCall, bool) {
+	req, ok := s.decodeChatProxyRequest(w, r)
+	if !ok {
+		return nil, false
+	}
+	ctx, projectID, ok := s.authorizeChatProxyProject(w, r)
+	if !ok {
+		return nil, false
+	}
+	executionID, recordExchange, ok := s.authorizeChatProxyTask(w, r)
+	if !ok {
+		return nil, false
+	}
+	// Per-request model override: when the client specifies a model
+	// AND the Provider supports swapping one (chat.ModelOverridable),
+	// route this request through a cloned Provider pinned to the
+	// requested model. This is what lets a swarm role that un-comments
+	// `model: claude-opus-4-6` in its YAML actually run on Opus while
+	// everything else keeps running on whatever chat.model is.
+	//
+	// Always call WithModel when the client supplied one, even if it
+	// equals the Provider's currently-reported Model(). For a Router,
+	// Model() returns the *fallback's* pinned model — skipping the
+	// override here when req.Model happened to match would short-
+	// circuit prefix routing and dump the request straight onto the
+	// fallback. Concretely: a request for "google/gemini-2.5-pro"
+	// landed on the Bedrock fallback (with chat.model pinned there)
+	// instead of being routed by the "google/" prefix to Vertex.
+	//
+	// Providers that don't implement ModelOverridable silently ignore
+	// the request's model field and use their configured default.
+	provider := s.chatProvider
+	if req.Model != "" {
+		if o, ok := provider.(chat.ModelOverridable); ok {
+			provider = o.WithModel(req.Model)
+		}
+	}
+
+	ctx = s.chatProxyOptions(ctx, r, &req, projectID)
+	return &chatProxyCall{req: req, ctx: ctx, provider: provider, projectID: projectID,
+		executionID: executionID, recordExchange: recordExchange}, true
+}
+
+// decodeChatProxyRequest is §3 step 1: the method, the provider, the body
+// cap, the JSON and a non-empty messages list. False when it has replied.
+func (s *Server) decodeChatProxyRequest(w http.ResponseWriter, r *http.Request) (chat.ChatRequest, bool) {
+	var req chat.ChatRequest
 	if r.Method != http.MethodPost {
 		respondError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "use POST")
-		return
+		return req, false
 	}
 	if s.chatProvider == nil {
 		respondError(w, http.StatusServiceUnavailable, "CHAT_NOT_CONFIGURED",
 			"chat provider not wired; set chat.enabled + provider in config.yaml")
-		return
+		return req, false
 	}
 
 	// LimitReader caps the body before we allocate; a broken agent
@@ -77,35 +122,30 @@ func (s *Server) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxChatProxyBodyBytes+1))
 	if err != nil {
 		respondError(w, http.StatusBadRequest, "READ_FAILED", err.Error())
-		return
+		return req, false
 	}
 	if int64(len(body)) > maxChatProxyBodyBytes {
 		respondError(w, http.StatusRequestEntityTooLarge, "BODY_TOO_LARGE",
 			fmt.Sprintf("request body exceeds %d bytes", maxChatProxyBodyBytes))
-		return
+		return req, false
 	}
 
-	var req chat.ChatRequest
 	if err := json.Unmarshal(body, &req); err != nil {
 		respondError(w, http.StatusBadRequest, "INVALID_JSON",
 			"request body is not valid JSON: "+err.Error())
-		return
+		return req, false
 	}
 	if len(req.Messages) == 0 {
 		respondError(w, http.StatusBadRequest, "EMPTY_MESSAGES",
 			"messages must be a non-empty array")
-		return
+		return req, false
 	}
-	// 2026-05-16 OpenAI-SDK compat: clients send stream:true by
-	// default for many integrations. We don't speak SSE yet, so
-	// rejecting up front with a typed error is honest. Silently
-	// returning a buffered JSON body causes openai-python to
-	// surface a confusing 500-like decode error.
-	if req.Stream {
-		respondError(w, http.StatusBadRequest, "STREAMING_NOT_SUPPORTED",
-			"streaming responses (stream:true) are not yet implemented on this endpoint; retry with stream:false")
-		return
-	}
+	return req, true
+}
+
+// authorizeChatProxyProject is §3 step 3: an X-Vornik-Project-ID the key may
+// use, and its priority on the context. False when it has replied.
+func (s *Server) authorizeChatProxyProject(w http.ResponseWriter, r *http.Request) (context.Context, string, bool) {
 	ctx := r.Context()
 	// Stamp Deprecation: true + rate-limited warn when the
 	// client presents X-Vornik-Project-ID alongside a DB-backed
@@ -122,7 +162,7 @@ func (s *Server) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 		// priority lane, jumping the queue.
 		if !requestAllowsProject(r, projectID) {
 			respondError(w, http.StatusForbidden, "FORBIDDEN", "API key not authorised for the requested project")
-			return
+			return nil, "", false
 		}
 		if s.projectRegistry != nil {
 			if project := s.projectRegistry.GetProject(projectID); project != nil {
@@ -130,6 +170,14 @@ func (s *Server) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	return ctx, projectID, true
+}
+
+// authorizeChatProxyTask is §3 step 4: a task or execution named in the
+// headers must belong to a project the key may use (the cross-project IDOR
+// guard); the execution's own project decides whether the exchange is
+// recorded. False when it has replied.
+func (s *Server) authorizeChatProxyTask(w http.ResponseWriter, r *http.Request) (string, bool, bool) {
 	taskID, executionID := r.Header.Get("X-Vornik-Task-ID"), r.Header.Get("X-Vornik-Execution-ID")
 	recordExchange := false
 	if taskID != "" || executionID != "" {
@@ -143,22 +191,22 @@ func (s *Server) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 			task, err := s.taskRepo.Get(r.Context(), taskID)
 			if err != nil || task == nil {
 				respondError(w, http.StatusForbidden, "FORBIDDEN", "task not found or not accessible")
-				return
+				return "", false, false
 			}
 			if !requestAllowsProject(r, task.ProjectID) {
 				respondError(w, http.StatusForbidden, "FORBIDDEN", "API key not authorised for the task's project")
-				return
+				return "", false, false
 			}
 		}
 		if executionID != "" && s.executionRepo != nil {
 			exec, err := s.executionRepo.Get(r.Context(), executionID)
 			if err != nil || exec == nil {
 				respondError(w, http.StatusForbidden, "FORBIDDEN", "execution not found or not accessible")
-				return
+				return "", false, false
 			}
 			if !requestAllowsProject(r, exec.ProjectID) {
 				respondError(w, http.StatusForbidden, "FORBIDDEN", "API key not authorised for the execution's project")
-				return
+				return "", false, false
 			}
 			// Recording is decided here, on the execution's OWN project — the
 			// authz-checked value, not the header — and read per request from
@@ -185,31 +233,13 @@ func (s *Server) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 		_ = executionID
 	}
 
-	// Per-request model override: when the client specifies a model
-	// AND the Provider supports swapping one (chat.ModelOverridable),
-	// route this request through a cloned Provider pinned to the
-	// requested model. This is what lets a swarm role that un-comments
-	// `model: claude-opus-4-6` in its YAML actually run on Opus while
-	// everything else keeps running on whatever chat.model is.
-	//
-	// Always call WithModel when the client supplied one, even if it
-	// equals the Provider's currently-reported Model(). For a Router,
-	// Model() returns the *fallback's* pinned model — skipping the
-	// override here when req.Model happened to match would short-
-	// circuit prefix routing and dump the request straight onto the
-	// fallback. Concretely: a request for "google/gemini-2.5-pro"
-	// landed on the Bedrock fallback (with chat.model pinned there)
-	// instead of being routed by the "google/" prefix to Vertex.
-	//
-	// Providers that don't implement ModelOverridable silently ignore
-	// the request's model field and use their configured default.
-	provider := s.chatProvider
-	if req.Model != "" {
-		if o, ok := provider.(chat.ModelOverridable); ok {
-			provider = o.WithModel(req.Model)
-		}
-	}
+	return executionID, recordExchange, true
+}
 
+// chatProxyOptions is §3 steps 6 to 8: the per-request options, the cache
+// strategy and key, the fallback suppression and the call site, all on the
+// context the provider call gets.
+func (s *Server) chatProxyOptions(ctx context.Context, r *http.Request, req *chat.ChatRequest, projectID string) context.Context {
 	// Per-request options (response_format, max_tokens) ride on the
 	// context so providers that support them honour the request,
 	// while providers that don't still see a no-op. Both fields are
@@ -247,6 +277,26 @@ func (s *Server) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 		// Anthropic honour it; other providers no-op.
 		ctx = chat.WithRequestCacheStrategy(ctx, &chat.CacheStrategy{Mode: s.promptCacheMode})
 	}
+	ctx = s.promptCacheKeyContext(ctx, r, projectID)
+	// This is the agent-container entry: MODEL_UNHEALTHY on these calls is
+	// owned by the executor's role modelFallback + both-down→PARK recovery, so
+	// the router-level non-swarm FallbackProvider must NOT also fire here.
+	// Marking the ctx keeps the two fallback mechanisms from overlapping (LLD
+	// 2026-07-18-nonswarm-llm-fallback-design.md §4).
+	ctx = chat.WithoutModelFallback(ctx)
+
+	// Label the call by who accounts for it, decided by the same test as the
+	// billing skip in recordChatAPIUsage (ledger-completeness design §13).
+	if isInternalAgentRequest(r) {
+		ctx = chat.WithDefaultCallSite(ctx, "agent.step")
+	} else {
+		ctx = chat.WithDefaultCallSite(ctx, "chat.external")
+	}
+	return ctx
+}
+
+// promptCacheKeyContext stamps the OpenAI prompt_cache_key of §3 step 6.
+func (s *Server) promptCacheKeyContext(ctx context.Context, r *http.Request, projectID string) context.Context {
 	// OpenAI auto-cache steering (BACKLOG "OpenAI-compat prompt_cache_key
 	// passthrough"): derive a per-(project, role) cache key so requests
 	// sharing an identical static prefix land on the same server-side
@@ -298,20 +348,32 @@ func (s *Server) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// This is the agent-container entry: MODEL_UNHEALTHY on these calls is
-	// owned by the executor's role modelFallback + both-down→PARK recovery, so
-	// the router-level non-swarm FallbackProvider must NOT also fire here.
-	// Marking the ctx keeps the two fallback mechanisms from overlapping (LLD
-	// 2026-07-18-nonswarm-llm-fallback-design.md §4).
-	ctx = chat.WithoutModelFallback(ctx)
+	return ctx
+}
 
-	// Label the call by who accounts for it, decided by the same test as the
-	// billing skip in recordChatAPIUsage (ledger-completeness design §13).
-	if isInternalAgentRequest(r) {
-		ctx = chat.WithDefaultCallSite(ctx, "agent.step")
-	} else {
-		ctx = chat.WithDefaultCallSite(ctx, "chat.external")
+// ChatCompletions serves POST /v1/chat/completions and its /api/v1 alias,
+// the OpenAI-compatible proxy agent containers and external clients use for
+// a model (OpenAI chat proxy design). It forwards to the daemon's
+// chat.Provider: one buffered JSON body, or, for stream:true, OpenAI
+// server-sent events (§8, GitHub #959). A request's model routes through
+// chat.ModelOverridable when the provider has one.
+func (s *Server) ChatCompletions(w http.ResponseWriter, r *http.Request) {
+	call, ok := s.prepareChatProxyCall(w, r)
+	if !ok {
+		return
 	}
+	if call.req.Stream {
+		s.streamChatCompletion(w, r, call)
+		return
+	}
+	s.serveBufferedChat(w, r, call)
+}
+
+// serveBufferedChat is the non-streaming reply: one provider call and one
+// JSON body (OpenAI chat proxy design §3 step 9, §4, §5).
+func (s *Server) serveBufferedChat(w http.ResponseWriter, r *http.Request, call *chatProxyCall) {
+	req, ctx, provider := call.req, call.ctx, call.provider
+	projectID, executionID, recordExchange := call.projectID, call.executionID, call.recordExchange
 
 	// Pass through to whichever Provider is wired. CompleteWithTools
 	// is the universal method — an empty tools slice makes it
@@ -327,37 +389,7 @@ func (s *Server) ChatCompletions(w http.ResponseWriter, r *http.Request) {
 	s.emitLLMCallStarted(ctx, executionID, req.Model)
 	resp, err := provider.CompleteWithTools(ctx, req.Messages, req.Tools)
 	if err != nil {
-		if recordExchange {
-			// A replay of a step that met a provider error must reproduce it,
-			// so the error envelope is the recorded response (design §2.2).
-			s.recordLLMExchange(context.WithoutCancel(ctx), r, executionID, req, nil, err, time.Since(auditStart))
-		}
-		// One mapping from a provider error to the caller's reply, shared
-		// with the Ollama-compatible layer (providerErrorReply; Ollama
-		// compat design, change 2026-11-07, GitHub #667). Per class:
-		// ROUTE_OVERFLOW 503 (the daemon refused to queue further, so HA
-		// clients back off without misreading upstream availability);
-		// MODEL_UNHEALTHY 503 (circuit open: the executor skips its retry
-		// ladder and fails over); CONTEXT_OVERFLOW 400 (deterministic: the
-		// agent compacts and retries, the infra ladder stays out, incident
-		// 2026-07-12); UPSTREAM_RATE_LIMITED 429 (the provider refusing the
-		// account, GitHub #665); PROVIDER_ERROR 502 for the rest. The
-		// provider's own text is logged here and never forwarded: it echoes
-		// routing info, account names, and occasionally credentials from
-		// misconfigured auth middleware.
-		status, code, msg := providerErrorReply(err)
-		s.logger.Warn().Err(err).
-			Str("client_model", req.Model).
-			Str("code", code).
-			Int("message_count", len(req.Messages)).
-			Int("tool_count", len(req.Tools)).
-			Msg("chat proxy: provider error")
-		// A queue overflow and an open circuit never reached the model, so
-		// they emit no call-finished event, as before the shared mapping.
-		if code != "ROUTE_OVERFLOW" && code != "MODEL_UNHEALTHY" {
-			s.emitLLMCallFinishedErr(ctx, executionID, req.Model, err, time.Since(auditStart))
-		}
-		respondError(w, status, code, msg)
+		s.replyChatProviderError(w, r, call, err, auditStart)
 		return
 	}
 	if resp == nil {
@@ -631,4 +663,42 @@ func (s *Server) observeChatCacheUsage(model, role, source string, cacheCreation
 	}
 	s.chatCacheMetrics.ObserveCacheUsage(
 		model, role, source, cacheCreation, cacheRead, dollarsSaved)
+}
+
+// replyChatProviderError is §4's provider-error reply on the buffered path:
+// the recorded exchange, the shared mapping (providerErrorReply) and the
+// call-finished event.
+func (s *Server) replyChatProviderError(w http.ResponseWriter, r *http.Request, call *chatProxyCall, err error, auditStart time.Time) {
+	req, ctx, executionID, recordExchange := call.req, call.ctx, call.executionID, call.recordExchange
+	if recordExchange {
+		// A replay of a step that met a provider error must reproduce it,
+		// so the error envelope is the recorded response (design §2.2).
+		s.recordLLMExchange(context.WithoutCancel(ctx), r, executionID, req, nil, err, time.Since(auditStart))
+	}
+	// One mapping from a provider error to the caller's reply, shared
+	// with the Ollama-compatible layer (providerErrorReply; Ollama
+	// compat design, change 2026-11-07, GitHub #667). Per class:
+	// ROUTE_OVERFLOW 503 (the daemon refused to queue further, so HA
+	// clients back off without misreading upstream availability);
+	// MODEL_UNHEALTHY 503 (circuit open: the executor skips its retry
+	// ladder and fails over); CONTEXT_OVERFLOW 400 (deterministic: the
+	// agent compacts and retries, the infra ladder stays out, incident
+	// 2026-07-12); UPSTREAM_RATE_LIMITED 429 (the provider refusing the
+	// account, GitHub #665); PROVIDER_ERROR 502 for the rest. The
+	// provider's own text is logged here and never forwarded: it echoes
+	// routing info, account names, and occasionally credentials from
+	// misconfigured auth middleware.
+	status, code, msg := providerErrorReply(err)
+	s.logger.Warn().Err(err).
+		Str("client_model", req.Model).
+		Str("code", code).
+		Int("message_count", len(req.Messages)).
+		Int("tool_count", len(req.Tools)).
+		Msg("chat proxy: provider error")
+	// A queue overflow and an open circuit never reached the model, so
+	// they emit no call-finished event, as before the shared mapping.
+	if code != "ROUTE_OVERFLOW" && code != "MODEL_UNHEALTHY" {
+		s.emitLLMCallFinishedErr(ctx, executionID, req.Model, err, time.Since(auditStart))
+	}
+	respondError(w, status, code, msg)
 }

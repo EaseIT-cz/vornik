@@ -6,8 +6,10 @@ and takes typed inputs only, so a commit.review hint could not be followed."""
 import base64
 import json
 import os
+import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from .helpers import FakeOpener, load_plugin
 
@@ -23,8 +25,21 @@ def client(op, token):
     return VornikClient("https://vornik.test", token, opener=op)
 
 
+# The modules through which the plugin detects Hermes. A None entry in
+# sys.modules makes `import name` raise ImportError (GitHub #929).
+HERMES_MODULES = ("hermes_constants", "tools", "tools.file_tools_paths")
+
+
 class Fixture(unittest.TestCase):
     def setUp(self):
+        # These tests describe the plugin OUTSIDE Hermes (workspace_root's cwd
+        # fallback). With a real Hermes importable, its modules made
+        # _in_hermes() true and every delegate refused its files: eight
+        # failures in a venv with Hermes installed, none without (GitHub
+        # #929). Hide them; a test that fakes one installs it over this.
+        hide = mock.patch.dict(sys.modules, {name: None for name in HERMES_MODULES})
+        hide.start()
+        self.addCleanup(hide.stop)
         self.dir = tempfile.mkdtemp()
         self.addCleanup(lambda: __import__("shutil").rmtree(self.dir, ignore_errors=True))
         self.cwd = os.getcwd()

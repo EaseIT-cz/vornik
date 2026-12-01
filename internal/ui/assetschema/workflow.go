@@ -111,6 +111,7 @@ func workflowStepItemSchema() AssetSchema {
 					{Path: "on_success", Label: "On success", Kind: KindString, Help: "Next step/terminal id on success."},
 					{Path: "on_fail", Label: "On fail", Kind: KindString, Help: "Step/terminal id on failure. Empty = fail the execution."},
 					{Path: "timeout", Label: "Timeout", Kind: KindDuration, Help: `Per-step wall-clock (e.g. "30m"). Empty = no per-step cap.`},
+					{Path: "maxToolIterations", Label: "Max tool calls", Kind: KindInt, Help: "Lowers, never raises, the tool-call budget the step's role gets. Empty = the role's budget. Ignored for warm roles."},
 				},
 			},
 			{

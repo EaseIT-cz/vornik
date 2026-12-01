@@ -33,6 +33,8 @@ defaultWorkflowId: "adaptive"
 # if persistent bad picks become an issue — usually means the
 # lead's prompt needs widening here.
 adaptiveCandidateWorkflows:
+  # A short question or a greeting gets a reply, not a document (#949).
+  - answer
   - research
   - deep-research
   - plan-and-write

@@ -53,8 +53,12 @@ func TestCollectorSpecsAreWellFormed(t *testing.T) {
 		if len(spec.contentCols) == 0 {
 			t.Errorf("%s: no content columns — the export would list the item with nothing in it", table)
 		}
-		if len(spec.originNote) < 15 {
-			t.Errorf("%s: origin note too thin to answer Art 14(2)(f): %q", table, spec.originNote)
+		// The origin with every column empty is the table's fallback note
+		// (GDPR design §4.23): still enough to answer Art 14(2)(f).
+		if spec.origin == nil {
+			t.Errorf("%s: no origin builder", table)
+		} else if o := spec.origin(originValues{}, true); len(o) < 15 {
+			t.Errorf("%s: origin too thin to answer Art 14(2)(f): %q", table, o)
 		}
 	}
 }

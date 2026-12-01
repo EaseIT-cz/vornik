@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 
+	"vornik.io/vornik/internal/workflowhealing"
+
 	"vornik.io/vornik/internal/persistence"
 )
 
@@ -32,10 +34,23 @@ type HealingRequest struct {
 	ProjectID  string
 	WorkflowID string
 	// EvidenceExecutionIDs are the runs that evidence the regression. They
-	// reach the engine as grounding, the same evidence the operator surfaces
-	// carry (§4.1), so the proposal cites measurements rather than asserting a
-	// repair.
+	// reach the model as the ID line of the intent (healingIntent), and the
+	// proposal records them. They are NOT grounding: the §4.1 evidence is
+	// project aggregates. Why each run failed arrives in EvidenceRuns
+	// (design §6.3.4e, GitHub #930; until then this comment claimed a
+	// grounding nothing implemented).
 	EvidenceExecutionIDs []string
+	// EvidenceRuns are the allowlisted, scrubbed failure summaries of the
+	// evidence executions, built by the API layer from the post-mortem
+	// renderer (design §6.3.4e). Already capped per run; healingIntent caps
+	// the whole block.
+	EvidenceRuns []EvidenceRun
+	// EvidenceUnread counts evidence executions that were missing, belonged
+	// to another project or workflow, or failed to render. A run dropped by
+	// the count cap is not in it: that is EvidenceRunsCut.
+	EvidenceUnread int
+	// EvidenceRunsCut counts runs dropped by the API layer's count cap.
+	EvidenceRunsCut int
 	// Reason is the trigger's own description of what regressed — the metric,
 	// the baseline and the comparison. It becomes the intent.
 	Reason string
@@ -114,9 +129,18 @@ func healingIntent(req HealingRequest) string {
 		b.WriteString(strings.Join(req.EvidenceExecutionIDs, ", "))
 		b.WriteString("\n\n")
 	}
+	writeEvidenceRuns(&b, req)
 	fmt.Fprintf(&b, "Propose a structural repair by editing EXACTLY ONE file: workflows/%s.md. "+
 		"Do not touch any other file — a proposal that edits a second file is refused and the "+
 		"repair is lost. Ground the change in the evidence above; if the evidence does not "+
 		"support a specific repair, say so rather than guessing.", req.WorkflowID)
+	// GitHub #952 part 1: the reasoning goes on the candidate, not into the
+	// file as comments no step reads, and the producer hears the prompt budget
+	// the trial refuses past (rule 4) before it writes, not after.
+	fmt.Fprintf(&b, "\n\nSay why in the proposal's rationale, which is stored with the candidate; "+
+		"do not add comments to the file, which no step reads. Each step's prompt may be at most "+
+		"%d characters (counted as characters, not bytes), or its current length when that is longer; "+
+		"a prompt longer than that number is refused, so to add guidance, replace text instead of appending.",
+		workflowhealing.MaxStepPromptChars)
 	return b.String()
 }

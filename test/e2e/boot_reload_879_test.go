@@ -80,6 +80,8 @@ func (d *daemon879) start(t *testing.T) {
 	for _, kv := range cmd.Env {
 		switch k, _, _ := strings.Cut(kv, "="); {
 		case !strings.HasPrefix(k, "VORNIK_"), k == "VORNIK_DATA_DIR", k == "VORNIK_CONFIG", k == "VORNIK_CONFIGS_DIR":
+		case k == "VORNIK_RESTART_ON_EXIT" && strings.Contains(strings.Join(d.env, "\n"), kv):
+			// set on purpose by a test (#946), not inherited
 		default:
 			t.Fatalf("the test daemon inherited %s; its environment must name only its own tree", k)
 		}

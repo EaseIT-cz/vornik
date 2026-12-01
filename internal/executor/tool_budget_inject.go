@@ -216,6 +216,23 @@ func resolveRoleToolBudget(roleConfig *registry.SwarmRole, tier toolbudget.Tier,
 	return toolbudget.Resolve(base, tier, autonomous, cfg), true
 }
 
+// stepToolBudget is resolveRoleToolBudget with the step's maxToolIterations
+// applied as a final min (GitHub #953, dynamic-tool-budget-design.md §15): it
+// lowers, never raises, what the role would get, after the tier scaling and the
+// autonomy ceiling. With tool_budget off and a step cap set it injects the
+// lowered static budget, a path that injected nothing before. A warm role's
+// container is already running, so a step cap cannot reach it.
+func stepToolBudget(stepCap int, roleConfig *registry.SwarmRole, tier toolbudget.Tier, autonomous bool, cfg toolbudget.Config) (effective int, inject bool) {
+	eff, inject := resolveRoleToolBudget(roleConfig, tier, autonomous, cfg)
+	if stepCap <= 0 || (roleConfig != nil && roleConfig.RuntimePolicy == "warm") {
+		return eff, inject
+	}
+	if !inject {
+		eff = roleToolBudgetBase(roleConfig)
+	}
+	return min(eff, stepCap), true
+}
+
 // fallbackTimeoutFactor and fallbackTimeoutFloor size a model-fallback
 // attempt's step budget.
 //

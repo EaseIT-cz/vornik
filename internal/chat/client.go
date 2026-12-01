@@ -270,6 +270,11 @@ type ToolFunction struct {
 }
 
 // ChatRequest is the OpenAI-compatible request.
+// StreamOptions is the stream_options object of an OpenAI streaming request.
+type StreamOptions struct {
+	IncludeUsage bool `json:"include_usage,omitempty"`
+}
+
 type ChatRequest struct {
 	Model       string    `json:"model"`
 	Messages    []Message `json:"messages"`
@@ -284,15 +289,16 @@ type ChatRequest struct {
 	// servers whose model's chat template reads one (enable_thinking,
 	// reasoning) instead of reasoning_effort (GitHub #869, design B4).
 	ChatTemplateKwargs map[string]any `json:"chat_template_kwargs,omitempty"`
-	// Stream is the OpenAI SSE-streaming directive. Decoded so the
-	// chat-proxy handler can reject stream:true with a typed error
-	// instead of silently returning a buffered JSON body that
-	// openai-python interprets as a malformed SSE event and surfaces
-	// as a 500 on the client side. Internal callers (agent harness)
-	// never set this — they use the non-streaming Provider methods
-	// directly. Wire SSE support is the next slice if we want it.
-	Stream  bool           `json:"stream,omitempty"`
-	Options map[string]any `json:"options,omitempty"` // provider-specific (e.g. Ollama num_ctx)
+	// Stream is the OpenAI SSE-streaming directive. The chat proxy answers
+	// stream:true with server-sent events (OpenAI chat proxy design §8,
+	// GitHub #959); before that it refused it with STREAMING_NOT_SUPPORTED.
+	// The agent harness never sets it.
+	Stream bool `json:"stream,omitempty"`
+	// StreamOptions is OpenAI's stream_options; include_usage asks the
+	// chat proxy's stream for a final usage chunk (OpenAI chat proxy
+	// design §8.2, GitHub #959). Decoded only; never sent upstream.
+	StreamOptions *StreamOptions `json:"stream_options,omitempty"`
+	Options       map[string]any `json:"options,omitempty"` // provider-specific (e.g. Ollama num_ctx)
 	// ResponseFormat carries OpenAI-shape structured-output
 	// directives. The agent harness sets this from the role's
 	// responseFormat: "json_object" YAML field; providers that

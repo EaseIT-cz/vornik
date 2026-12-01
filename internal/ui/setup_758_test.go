@@ -72,7 +72,7 @@ func TestSetup758_UseCasesSayWhetherTheirProjectExists(t *testing.T) {
 	cfg.Chat.Enabled, cfg.Chat.Provider, cfg.Chat.Endpoint, cfg.Chat.APIKey, cfg.Chat.Model = true, "http", "http://chat.example/v1", "sk-live", "gpt-live"
 	body := renderSetup758(t, NewServer(WithOnboardingDetector(onboarding.Detector{Config: cfg}), WithProjectRegistry(newAssistantRegistry(t))))
 	for _, want := range []string{
-		`data-use-case="assistant" data-slug="personal-assistant" data-project="assistant" data-display="Personal Assistant" data-loaded="1"`,
+		`data-use-case="assistant" data-slug="personal-assistant" data-project="assistant-project" data-display="Personal Assistant" data-loaded="1"`,
 		`data-use-case="companion" data-slug="companion" data-project="companion" data-display="Companion" data-loaded="0"`,
 	} {
 		if !strings.Contains(body, want) {
@@ -94,9 +94,9 @@ func TestSetup758_UseCasesSayWhetherTheirProjectExists(t *testing.T) {
 func TestSetup758_KeepsChannelsAndExistingAssistants(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Chat.Enabled, cfg.Chat.Provider, cfg.Chat.Endpoint, cfg.Chat.APIKey, cfg.Chat.Model = true, "http", "http://chat.example/v1", "sk-live", "gpt-live"
-	cfg.Telegram.DispatcherProjectID = "assistant"
+	cfg.Telegram.DispatcherProjectID = "assistant-project"
 	body := renderSetup758(t, NewServer(WithOnboardingDetector(onboarding.Detector{Config: cfg}), WithProjectRegistry(newAssistantRegistry(t))))
-	for _, want := range []string{`href="/ui/integrations"`, `id="existing-project"`, `<option value="assistant">Assistant</option>`, `data-use-case="existing"`, "Already set up on this install.", "Chosen: apply again"} {
+	for _, want := range []string{`href="/ui/integrations"`, `id="existing-project"`, `<option value="assistant-project">Assistant</option>`, `data-use-case="existing"`, "Already set up on this install.", "Chosen: apply again"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("setup page lacks %s", want)
 		}

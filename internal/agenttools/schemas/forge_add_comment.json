@@ -1,0 +1,31 @@
+{
+  "type": "function",
+  "function": {
+    "name": "forge_add_comment",
+    "description": "Post a dated status comment on an issue for weekly grooming. The daemon adds a marker line naming it as Vornik's grooming comment and the AI-disclosure notice, escapes @ mentions so it notifies no one, and refuses it when comments are off, the run's cap is reached, or the text fails the safety scan. Calls the project forge gateway. Credentials remain daemon-side; never include tokens.",
+    "parameters": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "repo": {
+          "type": "string",
+          "description": "Repository owner/name. The daemon verifies project forge scope."
+        },
+        "number": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Issue number (pull requests are not accepted)."
+        },
+        "body": {
+          "type": "string",
+          "description": "The status text: what shipped, what remains, what the issue waits on. Plain text; no secrets."
+        }
+      },
+      "required": [
+        "repo",
+        "number",
+        "body"
+      ]
+    }
+  }
+}

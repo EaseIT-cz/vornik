@@ -1,7 +1,7 @@
 ---
 sources:
     - path: internal/cli/agent_connect.go
-      sha256: f45237c50b593e9f3c300e036126a789a955eb9294f752f1890fe5d6373cb5c6
+      sha256: 82cc1f6af6734b6f1eadb94e2532b8016976c2a2af8b29f8fa7756ff126668fe
     - path: internal/harnessconfig/harnessconfig.go
       sha256: 1885a2f2ef8d04dbb0ac01de58885583c79d5be3cca44e85d5f9ce89c9319a2d
     - path: internal/agentadmin/harness.go

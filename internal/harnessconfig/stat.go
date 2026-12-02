@@ -4,7 +4,8 @@ import (
 	"errors"
 	"io/fs"
 	"os"
-	"syscall"
+
+	"vornik.io/vornik/internal/fileowner"
 )
 
 // statFile is Apply's default stat: a missing file is a state, not an
@@ -25,8 +26,8 @@ func statFile(path string) (fileState, error) {
 		return fileState{}, errors.New(path + " is not a regular file")
 	}
 	st := fileState{exists: true, size: fi.Size(), mod: fi.ModTime().UnixNano(), mode: fi.Mode()}
-	if sys, ok := fi.Sys().(*syscall.Stat_t); ok {
-		st.ino = sys.Ino
+	if ino, ok := fileowner.Inode(fi); ok {
+		st.ino = ino
 	}
 	return st, nil
 }

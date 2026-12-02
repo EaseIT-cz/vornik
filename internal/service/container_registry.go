@@ -486,10 +486,16 @@ func (c *Container) applyHotConfig() {
 // (GitHub #738). The config.yaml probe cannot see it: conversation-channel blocks
 // live in configs/projects/<id>.yaml, and the channels are built once at boot from
 // the registry — a reload activates the new registry but never rebuilds the running
-// channel objects. So EVERY field of a configured slack / email / github_app block is
-// restart-required, except the three Slack inbound-allowlist fields that
-// applySlackHotConfig swaps live; those are zeroed out before marshalling so an
-// allowlist edit does not raise a false restart warning.
+// channel objects. So every field of a configured slack / email / hand-made
+// github_app block is restart-required, except the three Slack inbound-allowlist
+// fields that applySlackHotConfig swaps live; those are zeroed out before
+// marshalling so an allowlist edit does not raise a false restart warning.
+//
+// A github_app block with use_registration is left out (GitHub #968): its route is
+// rebuilt from the live project on every reload (applyGitHubHotConfig), so nothing in
+// it waits for a restart. A block switched to or from that shape still warns, as its
+// key appears or disappears against the boot baseline while the hand-made route built
+// at boot keeps serving.
 //
 // Denominator (AGENTS.md §4): the snapshot covers every configured block of every
 // activated project, keyed project:<id>.<block>, so DiffRestartOnly names an
@@ -513,7 +519,7 @@ func (c *Container) projectChannelRestartSnapshot() map[string]string {
 		if p.Email.Enabled() {
 			out["project:"+p.ID+".email"] = config.OneLineYAML(p.Email)
 		}
-		if p.GitHubApp.Enabled() {
+		if p.GitHubApp.Enabled() && !p.GitHubApp.UseRegistration {
 			out["project:"+p.ID+".github_app"] = config.OneLineYAML(p.GitHubApp)
 		}
 	}

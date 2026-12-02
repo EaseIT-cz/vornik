@@ -568,6 +568,12 @@
           "filter": {
             "additionalProperties": false,
             "properties": {
+              "body_chars": {
+                "description": "Clip each listed issue body to this many bytes (0: the whole body up to 16 KiB). Use a small value to keep a page short, then forge_get_issue for an issue you need in full.",
+                "maximum": 16384,
+                "minimum": 0,
+                "type": "integer"
+              },
               "labels": {
                 "items": {
                   "type": "string"
@@ -679,6 +685,10 @@
           "repo": {
             "description": "Repository owner/name. The daemon verifies project forge scope.",
             "type": "string"
+          },
+          "sha": {
+            "description": "A commit sha on the default branch whose message cites this issue as #N. Required when a label the project lists in forge.issues.evidence_labels (such as release:current) is added; the daemon checks it.",
+            "type": "string"
           }
         },
         "required": [
@@ -712,6 +722,10 @@
           },
           "repo": {
             "description": "Repository owner/name. The daemon verifies project forge scope.",
+            "type": "string"
+          },
+          "sha": {
+            "description": "A commit sha on the default branch whose message cites this issue as #N. Required when a label the project lists in forge.issues.evidence_labels (such as release:current) is added; the daemon checks it.",
             "type": "string"
           }
         },

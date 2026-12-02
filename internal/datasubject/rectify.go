@@ -122,6 +122,10 @@ type RectificationPlan struct {
 	// that did not contain the inaccurate text.
 	Examined  int `json:"examined"`
 	Unmatched int `json:"unmatched"`
+	// ReceivedBy is who received calls built from the subject's rows (GDPR
+	// design §4.24): computed before execution, which removes links, so the
+	// stored report names the recipients the controller must tell (Art 19).
+	ReceivedBy *Reach `json:"received_by,omitempty"`
 }
 
 // PlanRectification decides, per linked row, what a verified rectification does.

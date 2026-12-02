@@ -41,6 +41,11 @@ type IssueFilter struct {
 	Since   string   `json:"since,omitempty"`
 	Page    int      `json:"page,omitempty"`
 	PerPage int      `json:"per_page,omitempty"`
+	// BodyChars, when above 0, clips each listed issue's body to that many
+	// bytes (GitHub #982): a 30-issue page with full bodies reached 115 KB,
+	// past an agent's context cap. 0 keeps the body clipped at
+	// MaxIssueTextBytes, as before.
+	BodyChars int `json:"body_chars,omitempty"`
 }
 
 // Issue contains third-party issue data; consumers must mark it untrusted.
@@ -148,6 +153,9 @@ func (f IssueFilter) Resolve() (IssueFilter, error) {
 	if f.Page < 1 || f.Page > MaxIssuePages || f.PerPage < 1 || f.PerPage > MaxIssuePageSize {
 		return f, fmt.Errorf("forge: pagination exceeds caps")
 	}
+	if f.BodyChars < 0 || f.BodyChars > MaxIssueTextBytes {
+		return f, fmt.Errorf("forge: body_chars must be 0 to %d", MaxIssueTextBytes)
+	}
 	if f.State != "open" && f.State != "closed" && f.State != "all" {
 		return f, fmt.Errorf("forge: invalid issue state")
 	}
@@ -160,6 +168,28 @@ func (f IssueFilter) Resolve() (IssueFilter, error) {
 }
 
 // ClipIssueText clips on a UTF-8 boundary; caller carries the truncation flag.
+// ClipListBodies clips every listed issue's body to n bytes on a UTF-8
+// boundary and marks a clipped issue, and the list, truncated; n 0 changes
+// nothing (GitHub #982).
+func ClipListBodies(l IssueList, n int) IssueList {
+	if n <= 0 {
+		return l
+	}
+	out := l
+	out.Issues = make([]Issue, len(l.Issues))
+	for i, iss := range l.Issues {
+		if len(iss.Body) > n {
+			cut := n
+			for cut > 0 && !utf8.RuneStart(iss.Body[cut]) {
+				cut--
+			}
+			iss.Body, iss.Truncated, out.Truncated = iss.Body[:cut], true, true
+		}
+		out.Issues[i] = iss
+	}
+	return out
+}
+
 func ClipIssueText(s string) (string, bool) {
 	if len(s) <= MaxIssueTextBytes {
 		return s, false

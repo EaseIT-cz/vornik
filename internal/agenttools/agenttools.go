@@ -206,6 +206,8 @@ var Tools = []Tool{
 	{Name: "forge_add_labels", Acts: true, Advertise: AdvertiseWhenAPIURL},
 	{Name: "forge_set_labels", Acts: true, Advertise: AdvertiseWhenAPIURL},
 	{Name: "forge_close_issue", Acts: true, Advertise: AdvertiseWhenAPIURL},
+	{Name: "forge_add_comment", Acts: true, Advertise: AdvertiseWhenAPIURL},
+	{Name: "forge_move_label", Acts: true, Advertise: AdvertiseWhenAPIURL},
 
 	{
 		Name: "tool_search", Gate: GateExemptByDesign,

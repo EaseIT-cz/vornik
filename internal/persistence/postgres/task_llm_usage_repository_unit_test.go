@@ -90,6 +90,7 @@ func TestUsageRecord_HappyPath_ArgsAndSQL(t *testing.T) {
 			nil,   // api_key_id (migration 149)
 			false, // cache_hit (migration 152) — a real call, not a response-cache hit
 			false, // tokens_estimated (migration 159) — provider-reported counts
+			"",    // recipient (migration 267, #473): none set by these callers
 		).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
@@ -130,6 +131,7 @@ func TestUsageRecord_DefaultsSourceAndRecordedAt(t *testing.T) {
 			nil,   // api_key_id (migration 149)
 			false, // cache_hit (migration 152)
 			false, // tokens_estimated (migration 159) — provider-reported counts
+			"",    // recipient (migration 267, #473): none set by these callers
 		).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
@@ -175,6 +177,7 @@ func TestUsageRecord_NullableStringEmptyAndNil(t *testing.T) {
 			nil,   // api_key_id (migration 149)
 			false, // cache_hit (migration 152)
 			false, // tokens_estimated (migration 159) — provider-reported counts
+			"",    // recipient (migration 267, #473): none set by these callers
 		).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
@@ -292,6 +295,7 @@ func TestUsageUpsert_HappyPath_ArgsAndSQL(t *testing.T) {
 			nil,   // api_key_id (migration 149)
 			false, // cache_hit (migration 152)
 			false, // tokens_estimated (migration 159) — provider-reported counts
+			"",    // recipient (migration 267, #473): none set by these callers
 		).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
@@ -329,6 +333,7 @@ func TestUsageUpsert_DefaultsSourceAndRecordedAt(t *testing.T) {
 			nil,   // api_key_id (migration 149)
 			false, // cache_hit (migration 152)
 			false, // tokens_estimated (migration 159) — provider-reported counts
+			"",    // recipient (migration 267, #473): none set by these callers
 		).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 

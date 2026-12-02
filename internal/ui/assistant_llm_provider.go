@@ -42,6 +42,18 @@ type ProviderAssistant struct {
 // daemon's configured chat.Provider. A nil provider is rejected
 // at construction so accidental wiring failures don't surface
 // as misleading "no choices" errors later.
+// Provider is the chat provider the assistant calls.
+func (p *ProviderAssistant) Provider() chat.Provider { return p.provider }
+
+// assistantRecipient names who receives the assistant's prompt for model
+// (GDPR design §4.24): the provider behind it, when it says.
+func assistantRecipient(llm AssistantLLM, model string) string {
+	if p, ok := llm.(interface{ Provider() chat.Provider }); ok {
+		return chat.RecipientFor(p.Provider(), model)
+	}
+	return ""
+}
+
 func NewProviderAssistant(provider chat.Provider) (*ProviderAssistant, error) {
 	if provider == nil {
 		return nil, errors.New("NewProviderAssistant: provider is nil")

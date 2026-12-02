@@ -37,11 +37,12 @@ const (
 // our shim. The only tools the model sees are the ones we pass in
 // Tool[], exactly like the HTTP (OpenAI-compatible) client.
 type CodexSubscriptionClient struct {
-	auth    *codexAuthManager
-	http    *http.Client
-	model   string
-	logger  zerolog.Logger
-	metrics *Metrics
+	recipientTag // GDPR design §4.24: who receives the prompt
+	auth         *codexAuthManager
+	http         *http.Client
+	model        string
+	logger       zerolog.Logger
+	metrics      *Metrics
 
 	// counter for structured logging — identifies one subprocess
 	// invocation end-to-end across log lines without leaking the
@@ -190,6 +191,7 @@ func (c *CodexSubscriptionClient) WithModel(model string) Provider {
 		return c
 	}
 	clone := &CodexSubscriptionClient{
+		recipientTag:    c.recipientTag,
 		auth:            c.auth,
 		http:            c.http,
 		model:           model,

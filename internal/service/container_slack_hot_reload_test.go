@@ -49,6 +49,14 @@ type slackReloadFixture struct {
 // so an admitted turn never tries to reach the Slack API.
 func newSlackReloadFixture(t *testing.T, channelAllowlist, senderAllowlist []string) *slackReloadFixture {
 	t.Helper()
+	return newSlackReloadFixtureWith(t, channelAllowlist, senderAllowlist, nil)
+}
+
+// newSlackReloadFixtureWith is newSlackReloadFixture with extra project files
+// (name -> YAML) written before boot, so they are in the restart-only
+// baseline (#968).
+func newSlackReloadFixtureWith(t *testing.T, channelAllowlist, senderAllowlist []string, extraProjects map[string]string) *slackReloadFixture {
+	t.Helper()
 	cfg := newComposerWiringTestConfig(t)
 	cfg.Server.Address = "127.0.0.1:0" // Validate() requires it on the reload re-parse
 	path := isolatedConfigPath(t)      // temp root + configs/{projects,swarms,workflows}
@@ -92,6 +100,11 @@ func newSlackReloadFixture(t *testing.T, channelAllowlist, senderAllowlist []str
 	}
 	writeProject(channelAllowlist, senderAllowlist)
 	f.projectFile = filepath.Join(dir, "configs", "projects", "reload-slack.yaml")
+	for name, body := range extraProjects {
+		if err := os.WriteFile(filepath.Join(dir, "configs", "projects", name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	raw, err := yaml.Marshal(cfg)
 	if err != nil {

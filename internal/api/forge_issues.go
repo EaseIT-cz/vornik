@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
 	"vornik.io/vornik/internal/agenttools"
 	"vornik.io/vornik/internal/aidisclosure"
 	"vornik.io/vornik/internal/forge"
@@ -39,9 +40,15 @@ type forgeIssueRequest struct {
 	Labels      []string          `json:"labels"`
 	DuplicateOf int               `json:"duplicate_of"`
 	Explanation string            `json:"explanation"`
+	// The grooming writes (#965): a comment's body, a move's from and to,
+	// and the commit sha an evidence label needs.
+	Body string `json:"body"`
+	From string `json:"from"`
+	To   string `json:"to"`
+	Sha  string `json:"sha"`
 }
 
-var forgeIssueOperations = map[string]bool{"list_issues": false, "get_issue": false, "list_labels": false, "add_labels": true, "set_labels": true, "close_issue": true}
+var forgeIssueOperations = map[string]bool{"list_issues": false, "get_issue": false, "list_labels": false, "add_labels": true, "set_labels": true, "close_issue": true, "add_comment": true, "move_label": true}
 
 type forgeIssueAudit struct {
 	Operation       string   `json:"operation"`
@@ -50,7 +57,15 @@ type forgeIssueAudit struct {
 	Labels          []string `json:"labels,omitempty"`
 	DuplicateOf     int      `json:"duplicate_of,omitempty"`
 	ExplanationHash string   `json:"explanation_hash,omitempty"`
+	From            string   `json:"from,omitempty"`
+	To              string   `json:"to,omitempty"`
+	Sha             string   `json:"sha,omitempty"`
+	BodyHash        string   `json:"body_hash,omitempty"`
 	Bytes           int      `json:"bytes,omitempty"`
+	// BudgetSkipped records, at write time, that a grooming cap counted this
+	// call instead of the read budget (#981), so a restart re-derives the
+	// spend from what happened, not from today's config.
+	BudgetSkipped bool `json:"budget_skipped,omitempty"`
 }
 
 // AgentForgeIssues is task-only and fails closed on every role-resolution gap.
@@ -70,21 +85,38 @@ func (s *Server) AgentForgeIssues(w http.ResponseWriter, r *http.Request) {
 	if req.Explanation != "" {
 		audit.ExplanationHash = fmt.Sprintf("%x", sha256.Sum256([]byte(req.Explanation)))
 	}
+	audit.From, audit.To, audit.Sha = req.From, req.To, req.Sha
+	if req.Body != "" {
+		audit.BodyHash = fmt.Sprintf("%x", sha256.Sum256([]byte(req.Body)))
+	}
 	refuse := func(reason string) {
 		_ = s.logForgeIssueAudit(r.Context(), project, actx, tool, audit, "refused")
+		if isGroomingOp(req.Operation) {
+			forgeGroomingWrites.WithLabelValues(project, "refused").Inc()
+		}
 		respondJSON(w, 200, AgentQueryResponse{Refusal: reason})
 	}
 	p, reason := s.forgeIssuePolicy(project, req, isWrite)
-	if reason == "" && req.Operation == "close_issue" {
-		reason = s.forgeIssueCrossRepoRefusal(r.Context(), actx.taskID, req.Repo)
+	// A close and a grooming comment both post agent-written text publicly
+	// (audit 2026-10-12 finding C; #965), so both need a one-repo history.
+	if reason == "" && (req.Operation == "close_issue" || req.Operation == "add_comment") {
+		reason = s.forgeIssueCrossRepoRefusal(r.Context(), actx.taskID, req.Repo, req.Operation, p.Forge.Issues)
 	}
 	if reason != "" {
 		refuse(reason)
 		return
 	}
-	if why, ok := s.forgeIssueBudget.reserveCall(actx.taskID, func() (apiTaskSpend, error) { return s.deriveForgeIssueSpend(r.Context(), actx.taskID) }); !ok {
-		refuse(why)
-		return
+	// GitHub #981: a write bounded by a positive grooming cap is counted by
+	// that cap (groomingCapRefusal, below, before the provider is called), not
+	// by the read budget; reads, closes and uncapped writes spend it.
+	if groomingCapped(p.Forge.Issues, req.Operation) {
+		audit.BudgetSkipped = true
+	} else {
+		iss := p.Forge.Issues
+		if why, ok := s.forgeIssueBudget.reserveCall(actx.taskID, func() (apiTaskSpend, error) { return s.deriveForgeIssueSpend(r.Context(), actx.taskID, iss) }); !ok {
+			refuse(why)
+			return
+		}
 	}
 	provider, err := s.forgeIssueResolver.ForgeProvider(r.Context(), project)
 	if err != nil {
@@ -97,12 +129,45 @@ func (s *Server) AgentForgeIssues(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if isWrite {
+		iss := p.Forge.Issues
+		if why := groomingEvidenceRefusal(r.Context(), provider, iss, req); why != "" {
+			refuse(why)
+			return
+		}
+		if why := s.groomingCapRefusal(r.Context(), actx.taskID, iss, req.Operation); why != "" {
+			refuse(why)
+			return
+		}
+		if iss.DryRun {
+			// dry_run (#965): nothing reaches the forge; the row counts
+			// toward the caps, so a dry run shows where a run would stop.
+			_ = s.logForgeIssueAudit(r.Context(), project, actx, tool, audit, "dry_run")
+			if isGroomingOp(req.Operation) {
+				forgeGroomingWrites.WithLabelValues(project, "dry_run").Inc()
+			}
+			// The reply says what would have been done; the budget stamp is the
+			// daemon's own accounting, and an agent read it as a refusal (#981).
+			would := audit
+			would.BudgetSkipped = false
+			raw, _ := json.Marshal(map[string]any{"dry_run": true, "would": would})
+			respondJSON(w, 200, AgentQueryResponse{Body: string(raw), Provenance: "daemon", Bytes: len(raw)})
+			return
+		}
+	}
+	if isWrite {
 		if err = s.logForgeIssueAudit(r.Context(), project, actx, tool, audit, "pending"); err != nil {
 			respondJSON(w, 200, AgentQueryResponse{Refusal: "Forge write blocked: durable audit unavailable"})
 			return
 		}
 	}
 	result, err := applyForgeIssue(r.Context(), provider, reader, p.Forge.Issues, req, s.forgePublicationNotice())
+	if isWrite && isGroomingOp(req.Operation) {
+		kind := groomingKind(req.Operation)
+		if err != nil {
+			kind = "error" // the outcome is unknown: it may have landed (review 0573 F1)
+		}
+		forgeGroomingWrites.WithLabelValues(project, kind).Inc()
+	}
 	if err != nil {
 		_ = s.logForgeIssueAudit(r.Context(), project, actx, tool, audit, "error")
 		respondJSON(w, 200, AgentQueryResponse{Refusal: "Forge issue operation failed; check daemon audit and App permissions"})
@@ -194,8 +259,8 @@ func (s *Server) logForgeIssueAudit(ctx context.Context, project string, a agent
 // at most one pending and one entrypoint row, so a full page of legitimate
 // rows already holds more than maxAgentAPICallsPerTask counted rows; rows
 // injected through the tool-audit route can only raise the count.
-func (s *Server) deriveForgeIssueSpend(ctx context.Context, task string) (apiTaskSpend, error) {
-	rows, complete, err := s.taskToolAuditRows(ctx, task, forgeIssueToolNames, forgeCrossRepoPageSize)
+func (s *Server) deriveForgeIssueSpend(ctx context.Context, task string, iss registry.ProjectForgeIssues) (apiTaskSpend, error) {
+	rows, complete, err := s.taskToolAuditRows(ctx, task, forgeIssueToolNames, forgeIssuePageSize(iss))
 	if err != nil {
 		return apiTaskSpend{}, err
 	}
@@ -212,11 +277,17 @@ func (s *Server) deriveForgeIssueSpend(ctx context.Context, task string) (apiTas
 		if json.Unmarshal([]byte(row.ToolOutput), &o) != nil || o.Status == "" || o.Status == "pending" {
 			continue
 		}
-		out.calls++
 		var p forgeIssueAudit
-		if json.Unmarshal([]byte(row.ToolInput), &p) == nil && p.Bytes > 0 {
+		decoded := json.Unmarshal([]byte(row.ToolInput), &p) == nil
+		if decoded && p.Bytes > 0 {
 			out.bytes += int64(p.Bytes)
 		}
+		// A capped grooming write was counted by its cap when it ran (#981);
+		// the stamp, not today's config, decides.
+		if decoded && p.BudgetSkipped {
+			continue
+		}
+		out.calls++
 	}
 	return out, nil
 }
@@ -315,6 +386,9 @@ func (s *Server) forgeIssuePolicy(project string, req forgeIssueRequest, isWrite
 			return nil, "label writes disabled or requested label outside allowlist"
 		}
 	}
+	if why := groomingPolicyRefusal(p.Forge.Issues, req); why != "" {
+		return nil, why
+	}
 	if req.Operation == "close_issue" {
 		if !p.Forge.Issues.CloseEnabled {
 			return nil, "duplicate closing is disabled for this project"
@@ -348,9 +422,30 @@ func (s *Server) forgeIssueTaskLock(taskID string) *sync.Mutex {
 // the check fails closed (review 59d1 F7).
 const forgeCrossRepoPageSize = 3*maxAgentAPICallsPerTask + 16
 
+// forgeIssuePageSize is that page for a project whose grooming caps may let
+// one write tool run more often than the read budget allows (#981): three
+// rows a call for the largest of the budget and the caps.
+func forgeIssuePageSize(iss registry.ProjectForgeIssues) int {
+	n := max(maxAgentAPICallsPerTask, iss.MaxLabelWritesPerRun, iss.MaxCommentsPerRun)
+	return 3*n + 16
+}
+
 // forgeIssueToolNames are the audit identities of every forge issue tool; the
 // daemon's own rows and the entrypoint's tool-call rows both use them.
-var forgeIssueToolNames = []string{"forge_list_issues", "forge_get_issue", "forge_list_labels", "forge_add_labels", "forge_set_labels", "forge_close_issue"}
+// groomingCapped reports whether a positive grooming cap bounds op (#981):
+// label writes under max_label_writes_per_run, comments under
+// max_comments_per_run, the caps groomingCapRefusal enforces.
+func groomingCapped(iss registry.ProjectForgeIssues, op string) bool {
+	switch op {
+	case "add_labels", "set_labels", "move_label":
+		return iss.MaxLabelWritesPerRun > 0
+	case "add_comment":
+		return iss.MaxCommentsPerRun > 0
+	}
+	return false
+}
+
+var forgeIssueToolNames = []string{"forge_list_issues", "forge_get_issue", "forge_list_labels", "forge_add_labels", "forge_set_labels", "forge_close_issue", "forge_add_comment", "forge_move_label"}
 
 // forgeIssueCrossRepoRefusal keeps a close inside one repo for the whole
 // task: a close posts agent-written text publicly, and reads can span private
@@ -359,12 +454,16 @@ var forgeIssueToolNames = []string{"forge_list_issues", "forge_get_issue", "forg
 // its status.
 // Fails closed on a missing store, a query error, a full page, or a row whose
 // input does not decode.
-func (s *Server) forgeIssueCrossRepoRefusal(ctx context.Context, taskID, repo string) string {
-	const unchecked = "duplicate close refused: this task's forge history could not be checked for another repo"
+func (s *Server) forgeIssueCrossRepoRefusal(ctx context.Context, taskID, repo, op string, iss registry.ProjectForgeIssues) string {
+	what := "duplicate close"
+	if op == "add_comment" {
+		what = "comment"
+	}
+	unchecked := what + " refused: this task's forge history could not be checked for another repo"
 	if s.toolAuditRepo == nil || taskID == "" {
 		return unchecked
 	}
-	rows, complete, err := s.taskToolAuditRows(ctx, taskID, forgeIssueToolNames, forgeCrossRepoPageSize)
+	rows, complete, err := s.taskToolAuditRows(ctx, taskID, forgeIssueToolNames, forgeIssuePageSize(iss))
 	if err != nil || !complete {
 		return unchecked
 	}
@@ -377,7 +476,7 @@ func (s *Server) forgeIssueCrossRepoRefusal(ctx context.Context, taskID, repo st
 		}
 		// An absent or empty repo refuses too (review 59d1 F2).
 		if !strings.EqualFold(in.Repo, repo) {
-			return "duplicate close refused: this task has used the forge tools on another repo; close duplicates in a task that touches only " + repo
+			return what + " refused: this task has used the forge tools on another repo; do this in a task that touches only " + repo
 		}
 	}
 	return ""
@@ -398,7 +497,15 @@ func applyForgeIssue(ctx context.Context, provider forge.ForgeProvider, reader f
 	var err error
 	switch req.Operation {
 	case "list_issues":
-		result, err = reader.ListIssues(ctx, req.Repo, req.Filter)
+		var list forge.IssueList
+		// body_chars clips once, for every provider (GitHub #982). The GitHub
+		// provider's ListIssues runs IssueFilter.Resolve, which refuses a value
+		// outside 0 to 16384; on any other path an out-of-range value clips
+		// nothing (ClipListBodies ignores n <= 0, and a larger n than a body).
+		if list, err = reader.ListIssues(ctx, req.Repo, req.Filter); err == nil {
+			list = forge.ClipListBodies(list, req.Filter.BodyChars)
+		}
+		result = list
 	case "get_issue":
 		result, err = reader.GetIssue(ctx, req.Repo, req.Number)
 	case "list_labels":
@@ -420,6 +527,17 @@ func applyForgeIssue(ctx context.Context, provider forge.ForgeProvider, reader f
 			}
 		case "close_issue":
 			err = writer.CloseIssue(ctx, req.Repo, req.Number, forge.CloseIssueSpec{DuplicateOf: req.DuplicateOf, Explanation: req.Explanation, Notice: notice})
+		case "add_comment", "move_label":
+			g, ok := provider.(forge.IssueGroomer)
+			if !ok {
+				err = fmt.Errorf("grooming writes unsupported")
+				break
+			}
+			if req.Operation == "add_comment" {
+				err = g.AddComment(ctx, req.Repo, req.Number, groomingCommentBody(req.Body, time.Now(), notice))
+			} else {
+				err = g.MoveLabel(ctx, req.Repo, req.Number, req.From, req.To)
+			}
 		}
 		result = map[string]bool{"applied": err == nil}
 	}

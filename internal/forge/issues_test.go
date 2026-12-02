@@ -46,3 +46,35 @@ func TestIssueValidationAndClipping(t *testing.T) {
 		t.Fatal(len(v), trunc)
 	}
 }
+
+// GitHub #982 2.3.0: a listing can ask for short bodies, so a 30-issue page
+// stays inside the agent's context cap (production pages reached 115 KB).
+func TestIssueFilterBodyChars982(t *testing.T) {
+	for _, n := range []int{0, 1, 400, MaxIssueTextBytes} {
+		if _, err := (IssueFilter{BodyChars: n}).Resolve(); err != nil {
+			t.Fatalf("body_chars %d refused: %v", n, err)
+		}
+	}
+	for _, n := range []int{-1, MaxIssueTextBytes + 1} {
+		if _, err := (IssueFilter{BodyChars: n}).Resolve(); err == nil {
+			t.Fatalf("body_chars %d accepted", n)
+		}
+	}
+	list := IssueList{Issues: []Issue{{Number: 1, Body: "héllo world"}, {Number: 2, Body: "ok"}}}
+	got := ClipListBodies(list, 2)
+	if got.Issues[0].Body != "h" || !got.Issues[0].Truncated || !got.Truncated {
+		t.Fatalf("a body longer than body_chars was not clipped on a rune boundary and marked: %+v", got.Issues[0])
+	}
+	if got.Issues[1].Body != "ok" || got.Issues[1].Truncated {
+		t.Fatalf("a short body changed: %+v", got.Issues[1])
+	}
+	// Exactly n bytes is not clipped; a body the provider already clipped
+	// keeps its flag.
+	exact := ClipListBodies(IssueList{Issues: []Issue{{Body: "abcde"}, {Body: "x", Truncated: true}}}, 5)
+	if exact.Issues[0].Truncated || exact.Issues[0].Body != "abcde" || !exact.Issues[1].Truncated {
+		t.Fatalf("boundary cases: %+v", exact.Issues)
+	}
+	if same := ClipListBodies(list, 0); same.Issues[0].Body != "héllo world" {
+		t.Fatal("body_chars 0 must keep the body")
+	}
+}

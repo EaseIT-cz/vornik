@@ -1,6 +1,7 @@
 package service
 
 import (
+	"vornik.io/vornik/internal/chat"
 	"vornik.io/vornik/internal/llmspend"
 )
 
@@ -28,6 +29,10 @@ func (c *Container) llmSpend(source, role string) llmspend.Recorder {
 		role,
 		llmspend.WithLogger(c.Logger),
 		llmspend.WithFailureSink(c.llmSpendFailureSink()),
+		// Who receives each call's prompt, by model, through the daemon's
+		// router; read at record time, since ChatClient may be wired later
+		// (GDPR design §4.24).
+		llmspend.WithRecipients(func(m string) string { return chat.RecipientFor(c.ChatClient, m) }),
 	)
 }
 

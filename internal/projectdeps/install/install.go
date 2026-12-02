@@ -19,8 +19,9 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"syscall"
 	"time"
+
+	"vornik.io/vornik/internal/fileowner"
 
 	"vornik.io/vornik/internal/projectdeps"
 	"vornik.io/vornik/internal/spawn"
@@ -383,14 +384,14 @@ func checkOwnerUID(root string, uid int) error {
 	if err != nil {
 		return err
 	}
-	st, ok := info.Sys().(*syscall.Stat_t)
+	owner, ok := fileowner.UID(info)
 	if !ok {
-		// Not a Unix stat (podman, and this verb, are Linux-only in practice):
-		// ownership cannot be read, so it is not enforced.
-		return nil
+		// No Unix stat (Windows, GitHub #672 stage 2): ownership cannot be
+		// read, so it is refused, not waived. On Unix it always can.
+		return fmt.Errorf("cannot verify the owner of %s on this platform", root)
 	}
-	if int(st.Uid) != uid {
-		return fmt.Errorf("%s is owned by uid %d and this is uid %d: run `vornikctl deps install` as the user that runs the daemon", root, st.Uid, uid)
+	if owner != uid {
+		return fmt.Errorf("%s is owned by uid %d and this is uid %d: run `vornikctl deps install` as the user that runs the daemon", root, owner, uid)
 	}
 	return nil
 }

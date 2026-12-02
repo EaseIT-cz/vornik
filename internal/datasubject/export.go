@@ -91,6 +91,10 @@ type Export struct {
 	Purposes   []ProcessingActivity `json:"purposes"`
 	Recipients []Recipient          `json:"recipients"`
 	Retention  RetentionStatement   `json:"retention"`
+	// ReceivedBy is who received calls built from this subject's rows
+	// (§4.24, #473), beside Recipients, who the configuration could send
+	// data to. Set with SetReach.
+	ReceivedBy *Reach `json:"received_by,omitempty"`
 }
 
 // SetIdentifiers records the subject's identifiers on the report, in the

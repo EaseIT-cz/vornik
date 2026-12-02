@@ -148,6 +148,17 @@ func (r *BrokerActionRepository) ListByStatus(ctx context.Context, projectID, st
 	return r.list(ctx, `SELECT `+brokerActionColumns+` FROM broker_actions WHERE status = $1 AND project_id = $2 ORDER BY created_at LIMIT $3`, status, projectID, limit)
 }
 
+// ListKindPrefixSince implements persistence.BrokerActionRepository. The
+// prefix is compared with substr, not LIKE, so "_" and "%" are literal.
+func (r *BrokerActionRepository) ListKindPrefixSince(ctx context.Context, projectID, prefix string, since time.Time, limit int) ([]*persistence.BrokerAction, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	return r.list(ctx, `SELECT `+brokerActionColumns+` FROM broker_actions
+		WHERE project_id = $1 AND substr(action_kind, 1, length($2)) = $2 AND created_at >= $3
+		ORDER BY created_at DESC LIMIT $4`, projectID, prefix, since, limit)
+}
+
 // Approve implements persistence.BrokerActionRepository.
 func (r *BrokerActionRepository) Approve(ctx context.Context, actionID, shownArgsSHA256, approver string, now time.Time) error {
 	tx, owns, err := persistence.BeginTx(ctx, r.db, nil)

@@ -114,7 +114,8 @@ var outboundSites = map[string]outboundRow{
 	"internal/email Channel.sendOutbound":                 {classTransport, 1, "", "SMTP transport under email Channel.Send/SendFile; disclosed by the receiver footer or SendDisclosed / emailFileSender"},
 
 	// --- GitHub #342 rows 4, 9, 10, 17 and the inventory extras (§11.4.1) ---
-	"internal/forge/github Provider.CloseIssue":                      {classDisclosed, 1, "", ""},
+	"internal/forge/github Provider.commentOnceAndClose":             {classTransport, 1, "", "the duplicate and grooming closes' shared comment (#965): CloseIssue adds the publication notice before calling it, and the close executor adds it to the evidence comment"},
+	"internal/forge/github Provider.AddComment":                      {classTransport, 1, "", "the grooming status comment (#965): the gate's groomingCommentBody adds the publication notice before calling it"},
 	"internal/forge/github Provider.OpenChangeRequest":               {classTransport, 1, "", whyForgeBody},
 	"internal/forge/github Provider.PostReview":                      {classTransport, 2, "", whyForgeBody},
 	"internal/forge/github Provider.PostComment":                     {classTransport, 1, "", whyForgeBody},

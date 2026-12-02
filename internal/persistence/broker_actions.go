@@ -119,6 +119,11 @@ type BrokerActionRepository interface {
 	// ListByStatus returns actions in status, oldest first; projectID ""
 	// means every project.
 	ListByStatus(ctx context.Context, projectID, status string, limit int) ([]*BrokerAction, error)
+	// ListKindPrefixSince returns the project's actions whose action_kind
+	// starts with prefix (matched literally) and that were created at or
+	// after since, of any status, newest first, at most limit (GitHub #965:
+	// the grooming close's 4-week wait).
+	ListKindPrefixSince(ctx context.Context, projectID, prefix string, since time.Time, limit int) ([]*BrokerAction, error)
 
 	// Approve is pending→approved, guarded by the hash the approver was
 	// shown and by expiry. ErrBrokerActionNoTransition otherwise.

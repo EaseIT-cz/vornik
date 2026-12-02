@@ -1344,6 +1344,9 @@ type ChatAuditEntry struct {
 	// always see empty. Migration 44 (chat_audit_hallucination_
 	// signals) adds the underlying column.
 	HallucinationSignalsJSON string `json:"hallucination_signals_json,omitempty"`
+	// Recipient names who received the turn's prompt (GDPR design §4.24):
+	// chat.RecipientFor of the provider that served it.
+	Recipient string `json:"recipient,omitempty"`
 }
 
 // ChatAuditFilter narrows a List call. PageSize is required.
@@ -2049,6 +2052,10 @@ type TaskLLMUsage struct {
 	// Distinct from CacheCreationTokens / CacheReadTokens above, which are the
 	// PROVIDER'S prompt cache on a call that did happen.
 	CacheHit bool `json:"cache_hit,omitempty"`
+	// Recipient names who received the prompt (GDPR design §4.24): the
+	// serving sub-provider's KindRecipient, or "" for a cache hit and for a
+	// row recorded before the column.
+	Recipient string `json:"recipient,omitempty"`
 
 	// APIKeyID is the api_keys.id attributed to this usage row, when known.
 	// For task-bound sources (workflow_step, judge, post_mortem) it's copied

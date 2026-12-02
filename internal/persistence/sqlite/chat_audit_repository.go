@@ -50,13 +50,13 @@ func (r *ChatAuditRepository) Insert(ctx context.Context, entry *persistence.Cha
 			id, ts, chat_id, user_id, project_id, role_used, model,
 			system_prompt_hash, user_message, tool_calls_json,
 			response, iterations, duration_ms, cost_usd,
-			hallucination_signals_json
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			hallucination_signals_json, recipient
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		entry.ID, sqliteTime(ts), entry.ChatID, entry.UserID, entry.ProjectID,
 		entry.RoleUsed, entry.Model, entry.SystemPromptHash,
 		entry.UserMessage, toolCallsJSON, entry.Response,
 		entry.Iterations, entry.DurationMs, entry.CostUSD,
-		entry.HallucinationSignalsJSON,
+		entry.HallucinationSignalsJSON, entry.Recipient,
 	)
 	// The interface promises ErrDuplicateKey on an ID collision and the
 	// Postgres implementation delivers it through mapDBError; until

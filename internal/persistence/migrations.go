@@ -10164,4 +10164,19 @@ ALTER TABLE execution_step_outcomes DROP COLUMN IF EXISTS workflow_id;
 ALTER TABLE execution_step_outcomes DROP COLUMN IF EXISTS test_verdict;
 `,
 	},
+	{
+		Version: 267,
+		Name:    "llm_call_recipient",
+		// GitHub #473 (GDPR design §4.24): who received each LLM call's prompt,
+		// for a data subject's recipients report (Art 19, Art 15(1)(c)). Empty
+		// for a cache hit and for every row written before this.
+		Up: `
+ALTER TABLE task_llm_usage ADD COLUMN IF NOT EXISTS recipient TEXT NOT NULL DEFAULT '';
+ALTER TABLE chat_audit_log ADD COLUMN IF NOT EXISTS recipient TEXT NOT NULL DEFAULT '';
+`,
+		Down: `
+ALTER TABLE chat_audit_log DROP COLUMN IF EXISTS recipient;
+ALTER TABLE task_llm_usage DROP COLUMN IF EXISTS recipient;
+`,
+	},
 }

@@ -39,7 +39,8 @@ func TestVerifyForgeIssuePermissionDespitePushFailure(t *testing.T) {
 	proj := &registry.Project{ID: "p", Forge: registry.ProjectForge{Provider: "github", Issues: registry.ProjectForgeIssues{LabelsEnabled: true, WritesWithoutApproval: true}}}
 	registry.SeedForTest(reg, map[string]*registry.Project{"p": proj})
 	p := &issuePermissionProvider{}
-	r := &forgeProviderResolver{projects: reg, cache: map[string]forge.ForgeProvider{"p": p}}
+	cfg, _ := proj.ResolveForge()
+	r := &forgeProviderResolver{projects: reg, cache: map[string]cachedForgeProvider{"p": {cfg: cfg, p: p}}}
 	c := &Container{Registry: reg, Logger: zerolog.Nop()}
 	c.verifyForgePermissions(context.Background(), r)
 	if p.checks != 1 || !p.write {
@@ -59,7 +60,8 @@ func TestVerifyForgeIssueWriteNeedsOperatorAcceptance(t *testing.T) {
 		proj := &registry.Project{ID: "p", Forge: registry.ProjectForge{Provider: "github", Issues: registry.ProjectForgeIssues{CloseEnabled: true, WritesWithoutApproval: tc.accept}}}
 		registry.SeedForTest(reg, map[string]*registry.Project{"p": proj})
 		p := &issuePermissionProvider{}
-		r := &forgeProviderResolver{projects: reg, cache: map[string]forge.ForgeProvider{"p": p}}
+		cfg, _ := proj.ResolveForge()
+		r := &forgeProviderResolver{projects: reg, cache: map[string]cachedForgeProvider{"p": {cfg: cfg, p: p}}}
 		var buf bytes.Buffer
 		c := &Container{Registry: reg, Logger: zerolog.New(&buf)}
 		c.verifyForgePermissions(context.Background(), r)

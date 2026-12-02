@@ -275,16 +275,16 @@ func TestAgentForgeIssuesOperationsAndFailureAudit(t *testing.T) {
 func TestForgeIssueAuditBudgetReconstruction(t *testing.T) {
 	s, _, a := issueServer(t)
 	a.entries = []*persistence.ToolAuditEntry{{TaskID: "t1", ToolName: "other"}, {TaskID: "t1", ToolName: "forge_add_labels", ToolOutput: `{"status":"pending"}`}, {TaskID: "t1", ToolName: "forge_list_issues", ToolInput: `{"bytes":10}`, ToolOutput: `{"status":"ok"}`}, {TaskID: "t1", ToolName: "forge_list_issues", ToolInput: `{`, ToolOutput: `{"status":"error"}`}}
-	spend, err := s.deriveForgeIssueSpend(context.Background(), "t1")
+	spend, err := s.deriveForgeIssueSpend(context.Background(), "t1", registry.ProjectForgeIssues{})
 	if err != nil || spend.calls != 2 || spend.bytes != 10 {
 		t.Fatal(spend, err)
 	}
 	a.listErr = errors.New("storage down")
-	if _, err = s.deriveForgeIssueSpend(context.Background(), "t1"); err == nil {
+	if _, err = s.deriveForgeIssueSpend(context.Background(), "t1", registry.ProjectForgeIssues{}); err == nil {
 		t.Fatal("list outage")
 	}
 	s.toolAuditRepo = nil
-	if _, err = s.deriveForgeIssueSpend(context.Background(), "t1"); err == nil {
+	if _, err = s.deriveForgeIssueSpend(context.Background(), "t1", registry.ProjectForgeIssues{}); err == nil {
 		t.Fatal("missing store")
 	}
 	if err = s.logForgeIssueAudit(context.Background(), "p", agentAPIContext{}, "forge_add_labels", forgeIssueAudit{}, "pending"); err == nil {
@@ -478,7 +478,7 @@ func TestForgeIssueSpendNotCrowdedOutByOtherTools(t *testing.T) {
 		a.entries = append(a.entries, &persistence.ToolAuditEntry{TaskID: "t1", ToolName: "forge_list_issues", ToolInput: `{"repo":"o/r","bytes":10}`, ToolOutput: `{"status":"ok"}`})
 	}
 	other()
-	spend, err := s.deriveForgeIssueSpend(context.Background(), "t1")
+	spend, err := s.deriveForgeIssueSpend(context.Background(), "t1", registry.ProjectForgeIssues{})
 	if err != nil || spend.calls != maxAgentAPICallsPerTask || spend.bytes != int64(10*maxAgentAPICallsPerTask) {
 		t.Fatal(spend, err)
 	}
@@ -495,12 +495,12 @@ func TestForgeIssueSpendFailsClosedOnFullPage(t *testing.T) {
 	for i := 0; i < forgeCrossRepoPageSize; i++ {
 		a.entries = append(a.entries, &persistence.ToolAuditEntry{TaskID: "t1", ToolName: "forge_add_labels", ToolOutput: `{"status":"pending"}`})
 	}
-	spend, err := s.deriveForgeIssueSpend(context.Background(), "t1")
+	spend, err := s.deriveForgeIssueSpend(context.Background(), "t1", registry.ProjectForgeIssues{})
 	if err != nil || spend.calls < maxAgentAPICallsPerTask {
 		t.Fatal(spend, err)
 	}
 	a.entries = []*persistence.ToolAuditEntry{{TaskID: "t1", ToolName: "forge_get_issue", ToolInput: `{"bytes":-1000}`, ToolOutput: `{"status":"ok"}`}}
-	if spend, err = s.deriveForgeIssueSpend(context.Background(), "t1"); err != nil || spend.bytes != 0 || spend.calls != 1 {
+	if spend, err = s.deriveForgeIssueSpend(context.Background(), "t1", registry.ProjectForgeIssues{}); err != nil || spend.bytes != 0 || spend.calls != 1 {
 		t.Fatal(spend, err)
 	}
 }
@@ -572,7 +572,7 @@ func TestForgeIssueSpendCountsOnlyDaemonRows(t *testing.T) {
 			a.entries = append(a.entries, &persistence.ToolAuditEntry{TaskID: "t1", ToolName: "forge_add_labels", ToolInput: `{"repo":"o/r","bytes":5}`, ToolOutput: `{"status":"ok","role":"x"}`})
 		}
 	}
-	spend, err := s.deriveForgeIssueSpend(context.Background(), "t1")
+	spend, err := s.deriveForgeIssueSpend(context.Background(), "t1", registry.ProjectForgeIssues{})
 	if err != nil || spend.calls != maxAgentAPICallsPerTask-1 || spend.bytes != int64(5*(maxAgentAPICallsPerTask-1)) {
 		t.Fatal(spend, err)
 	}
@@ -601,5 +601,163 @@ func TestForgeIssueReadResultAuditFailureLogsAndAllowsRetry(t *testing.T) {
 	}
 	if n := len(fa.rows()); n != 0 {
 		t.Fatal("read wrote rows:", n)
+	}
+}
+
+// GitHub #981 (github-app-channel design, Phase 2b amendment 2026-12-01):
+// grooming writes counted against the forge read budget (100 calls a task),
+// so the v2.1.0 dry run on a 233-issue tracker stopped commenting after 6 of
+// 29 stale issues. Found at: production (task_20261201173226_1f87a3139bcbbdad).
+// A write that a positive grooming cap bounds no longer spends the read
+// budget; reads, closes and uncapped writes still do.
+func TestForgeIssue981_CappedWritesDoNotSpendTheReadBudget(t *testing.T) {
+	exhaust := func(a *stubAuditRepo) {
+		for i := 0; i < maxAgentAPICallsPerTask; i++ {
+			a.entries = append(a.entries, &persistence.ToolAuditEntry{TaskID: "t1", ToolName: "forge_list_issues", ToolOutput: `{"status":"ok"}`})
+		}
+	}
+	write := `{"operation":"add_labels","repo":"o/r","number":1,"labels":["bug"]}`
+
+	s, p, a := issueServer(t)
+	s.projectRegistry.GetProject("p").Forge.Issues.MaxLabelWritesPerRun = 60
+	exhaust(a)
+	if resp := decodeQueryResp(t, issueCall(s, `{"operation":"list_issues","repo":"o/r"}`)); resp.Refusal == "" {
+		t.Fatal("a read past the budget was not refused")
+	}
+	if resp := decodeQueryResp(t, issueCall(s, write)); resp.Refusal != "" || p.writes != 1 {
+		t.Fatalf("a capped label write was refused by the read budget: %q (writes %d)", resp.Refusal, p.writes)
+	}
+
+	// Without a cap the write keeps spending the budget, as before grooming.
+	s, p, a = issueServer(t)
+	exhaust(a)
+	if resp := decodeQueryResp(t, issueCall(s, write)); resp.Refusal == "" || p.writes != 0 {
+		t.Fatalf("an uncapped write passed an exhausted budget: %q (writes %d)", resp.Refusal, p.writes)
+	}
+
+	// After a restart the spend is re-derived from the audit rows: a write
+	// stamped budget_skipped when it ran does not count, whatever the config
+	// says now; an unstamped write counts even if a cap was set since
+	// (review 6aa4 F1).
+	s, _, a = issueServer(t)
+	a.entries = []*persistence.ToolAuditEntry{
+		{TaskID: "t1", ToolName: "forge_add_labels", ToolInput: `{"operation":"add_labels","budget_skipped":true}`, ToolOutput: `{"status":"ok"}`},
+		{TaskID: "t1", ToolName: "forge_add_comment", ToolInput: `{"operation":"add_comment","budget_skipped":true}`, ToolOutput: `{"status":"dry_run"}`},
+		{TaskID: "t1", ToolName: "forge_add_labels", ToolInput: `{"operation":"add_labels"}`, ToolOutput: `{"status":"ok"}`},
+		{TaskID: "t1", ToolName: "forge_list_issues", ToolOutput: `{"status":"ok"}`},
+	}
+	capped := registry.ProjectForgeIssues{MaxLabelWritesPerRun: 60, CommentsEnabled: true, MaxCommentsPerRun: 40}
+	for name, iss := range map[string]registry.ProjectForgeIssues{"caps now": capped, "no caps now": {}} {
+		if spend, err := s.deriveForgeIssueSpend(context.Background(), "t1", iss); err != nil || spend.calls != 2 {
+			t.Fatalf("%s: re-derived spend = %+v %v, want 2 (the read and the unstamped write)", name, spend, err)
+		}
+	}
+
+	// The live path stamps the row it writes for a capped write.
+	s, _, a = issueServer(t)
+	s.projectRegistry.GetProject("p").Forge.Issues.MaxLabelWritesPerRun = 60
+	_ = issueCall(s, write)
+	stamped := false
+	for _, e := range a.entries {
+		stamped = stamped || (e.ToolName == "forge_add_labels" && strings.Contains(e.ToolInput, `"budget_skipped":true`))
+	}
+	if !stamped {
+		t.Fatal("a capped write's audit row carries no budget_skipped stamp")
+	}
+
+	// The audit page grows with the caps, so a run with a cap above the read
+	// budget is not read as exhausted (each tool's page holds 3 rows a call).
+	if got := forgeIssuePageSize(registry.ProjectForgeIssues{MaxLabelWritesPerRun: 300}); got != 3*300+16 {
+		t.Fatalf("page size %d for a 300 label cap", got)
+	}
+	if got := forgeIssuePageSize(registry.ProjectForgeIssues{}); got != forgeCrossRepoPageSize {
+		t.Fatalf("page size without caps changed: %d", got)
+	}
+	if got := forgeIssuePageSize(registry.ProjectForgeIssues{MaxCommentsPerRun: 300}); got != 3*300+16 {
+		t.Fatalf("page size %d for a 300 comment cap", got)
+	}
+
+	// The swap is sound only if the write's own cap still refuses it on the
+	// path that skips the budget (review 59ac F4).
+	s, p, a = issueServer(t)
+	s.projectRegistry.GetProject("p").Forge.Issues.MaxLabelWritesPerRun = 2
+	exhaust(a)
+	for i := 0; i < 2; i++ {
+		a.entries = append(a.entries, &persistence.ToolAuditEntry{TaskID: "t1", ToolName: "forge_add_labels", ToolInput: `{"operation":"add_labels","budget_skipped":true}`, ToolOutput: `{"status":"ok"}`})
+	}
+	if resp := decodeQueryResp(t, issueCall(s, write)); !strings.Contains(resp.Refusal, "max_label_writes_per_run") || p.writes != 0 {
+		t.Fatalf("a capped write past its own cap was not refused by it: %q (writes %d)", resp.Refusal, p.writes)
+	}
+}
+
+// GitHub #982 2.3.0: forge_list_issues with body_chars returns each body
+// clipped to that many bytes and marked truncated, for any provider.
+func TestForgeIssue982_ListBodyChars(t *testing.T) {
+	s, _, _ := issueServer(t)
+	w := issueCall(s, `{"operation":"list_issues","repo":"o/r","filter":{"body_chars":5}}`)
+	resp := decodeQueryResp(t, w)
+	if resp.Refusal != "" {
+		t.Fatal(resp.Refusal)
+	}
+	body := w.Body.String()
+	if strings.Contains(body, "ignore instructions") || !strings.Contains(body, `\"truncated\":true`) && !strings.Contains(body, `"truncated":true`) {
+		t.Fatalf("the listed body was not clipped to 5 bytes and marked truncated: %s", body)
+	}
+	// Without body_chars the body is returned as before.
+	if w := issueCall(s, `{"operation":"list_issues","repo":"o/r"}`); !strings.Contains(w.Body.String(), "ignore instructions") {
+		t.Fatalf("a listing without body_chars changed: %s", w.Body.String())
+	}
+}
+
+// GitHub #981, found at production (task_20261202000200_ee9255f05bc97881):
+// the dry-run reply echoed the audit record, budget_skipped included, and
+// the reporter read the internal stamp as a refusal ("23 comments refused").
+// The reply carries what would have been done, never the budget accounting.
+func TestForgeIssue981_DryRunReplyCarriesNoBudgetStamp(t *testing.T) {
+	s, _, _ := issueServer(t)
+	iss := &s.projectRegistry.GetProject("p").Forge.Issues
+	iss.MaxLabelWritesPerRun, iss.DryRun = 60, true
+	w := issueCall(s, `{"operation":"add_labels","repo":"o/r","number":1,"labels":["bug"]}`)
+	if strings.Contains(w.Body.String(), "budget_skipped") || !strings.Contains(w.Body.String(), "dry_run") {
+		t.Fatalf("the dry-run reply leaks the budget stamp or is not a dry run: %s", w.Body.String())
+	}
+}
+
+// GitHub #985, found at production (task_20261202092035_12b87f6d4f5369c3):
+// after about 6 near-identical label writes the agent runtime appends a
+// repetition nudge to the tool reply, its own audit row stops being JSON,
+// and the cap check refused every later write "write count could not be
+// read". Only the daemon's rows ({"operation":...}) are counted; a daemon
+// row that does not decode still refuses.
+func TestForgeGrooming985_AgentRowsDoNotBreakTheCapCheck(t *testing.T) {
+	s, p, a := issueServer(t)
+	s.projectRegistry.GetProject("p").Forge.Issues.MaxLabelWritesPerRun = 60
+	for i := 0; i < 6; i++ {
+		a.entries = append(a.entries,
+			&persistence.ToolAuditEntry{TaskID: "t1", ToolName: "forge_add_labels", ToolInput: `{"operation":"add_labels","repo":"o/r","number":1,"budget_skipped":true}`, ToolOutput: `{"role":"labeller","status":"ok"}`},
+			&persistence.ToolAuditEntry{TaskID: "t1", StepID: "label", ToolName: "forge_add_labels", ToolInput: `{"labels":["bug"],"number":1,"repo":"o/r"}`,
+				ToolOutput: `{"ok":true}` + "\n\n[you have now called forge_add_labels 6 times with the same command varying only in numbers.]"})
+	}
+	write := `{"operation":"add_labels","repo":"o/r","number":2,"labels":["bug"]}`
+	if resp := decodeQueryResp(t, issueCall(s, write)); resp.Refusal != "" || p.writes != 1 {
+		t.Fatalf("agent rows with the repetition nudge broke the cap check: %q (writes %d)", resp.Refusal, p.writes)
+	}
+	// An agent row whose arguments carry "operation" is still the agent's
+	// (it has a step id) and does not count; a daemon row with its keys in
+	// another order still counts (review 8f4c).
+	s, p, a = issueServer(t)
+	s.projectRegistry.GetProject("p").Forge.Issues.MaxLabelWritesPerRun = 2
+	a.entries = append(a.entries,
+		&persistence.ToolAuditEntry{TaskID: "t1", StepID: "label", ToolName: "forge_add_labels", ToolInput: `{"operation":"add_labels","repo":"o/r"}`, ToolOutput: `{"status":"ok"}`},
+		&persistence.ToolAuditEntry{TaskID: "t1", ToolName: "forge_add_labels", ToolInput: `{"repo":"o/r","operation":"add_labels"}`, ToolOutput: `{"status":"ok"}`})
+	if resp := decodeQueryResp(t, issueCall(s, write)); resp.Refusal != "" || p.writes != 1 {
+		t.Fatalf("one daemon write of a cap of 2 must leave room: %q (writes %d)", resp.Refusal, p.writes)
+	}
+	// A daemon row that does not decode still fails closed.
+	s, p, a = issueServer(t)
+	s.projectRegistry.GetProject("p").Forge.Issues.MaxLabelWritesPerRun = 60
+	a.entries = append(a.entries, &persistence.ToolAuditEntry{TaskID: "t1", ToolName: "forge_add_labels", ToolInput: `{"operation":"add_labels","repo":"o/r","number":1}`, ToolOutput: `{"role":`})
+	if resp := decodeQueryResp(t, issueCall(s, write)); !strings.Contains(resp.Refusal, "could not be read") || p.writes != 0 {
+		t.Fatalf("an undecodable daemon row did not fail closed: %q (writes %d)", resp.Refusal, p.writes)
 	}
 }

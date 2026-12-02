@@ -211,6 +211,12 @@ type Workflow struct {
 	// ordinary workflow. See broker.go and https://docs.vornik.io
 	// 2026-09-29-companion-privileged-work-broker-design.md.
 	Broker *WorkflowBroker `yaml:"broker,omitempty"`
+	// Proposes lists daemon-tool proposals: writes the daemon stages from a
+	// declared output and a person approves in /inbox (GitHub #965). Only
+	// daemon tools (IsDaemonBrokerTool) are allowed here, so a workflow that
+	// proposes them is not a broker workflow; MCP and API writes stay in
+	// broker.proposes.
+	Proposes []BrokerProposal `yaml:"proposes,omitempty" since:"2026.12.1"`
 }
 
 // WorkflowA2A is the per-workflow A2A protocol surface
@@ -1081,6 +1087,9 @@ func (w *Workflow) Validate(filename string) error {
 
 	if err := w.Broker.Validate(); err != nil {
 		return WorkflowValidationError{File: filename, Field: "broker", Message: err.Error()}
+	}
+	if err := validateDaemonProposals(w.Proposes, w.Broker); err != nil {
+		return WorkflowValidationError{File: filename, Field: "proposes", Message: err.Error()}
 	}
 	if w.Broker != nil {
 		if err := validateHandOver(w.ID, w.Broker.HandOver); err != nil {

@@ -35,10 +35,11 @@ import (
 // using the streaming entry point get the same result wrapped in
 // one onText call.
 type BedrockProvider struct {
-	model     string
-	region    string
-	maxTokens int
-	timeout   time.Duration
+	recipientTag // GDPR design §4.24: who receives the prompt
+	model        string
+	region       string
+	maxTokens    int
+	timeout      time.Duration
 
 	client    bedrockRuntimeClient
 	logger    zerolog.Logger
@@ -208,6 +209,7 @@ func (p *BedrockProvider) WithModel(model string) Provider {
 	metricsSnap := p.metrics
 	p.metricsMu.Unlock()
 	clone := &BedrockProvider{
+		recipientTag:    p.recipientTag,
 		model:           model,
 		region:          p.region,
 		maxTokens:       p.maxTokens,

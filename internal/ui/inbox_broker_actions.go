@@ -11,8 +11,10 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
 	"vornik.io/vornik/internal/agentns"
 	"vornik.io/vornik/internal/brokergrants"
+	"vornik.io/vornik/internal/registry"
 
 	"vornik.io/vornik/internal/api"
 	"vornik.io/vornik/internal/approval"
@@ -135,12 +137,10 @@ func (s *Server) newBrokerActionCard(ctx context.Context, row *persistence.Broke
 	card.Grant = s.grantOfferFor(row)
 	card.SchemaUnavailable = true
 	if s.projectReg != nil {
-		if wf := s.projectReg.GetWorkflow(row.WorkflowID); wf != nil && wf.Broker != nil {
-			for _, p := range wf.Broker.Proposes {
-				if p.Action == row.ActionKind {
-					card.UntrustedFields = p.UntrustedArgPaths()
-					card.SchemaUnavailable = false
-				}
+		if wf := s.projectReg.GetWorkflow(row.WorkflowID); wf != nil {
+			if p, ok := proposalForRow(wf, row.ActionKind); ok {
+				card.UntrustedFields = p.UntrustedArgPaths()
+				card.SchemaUnavailable = false
 			}
 		}
 	}
@@ -350,4 +350,23 @@ func (s *Server) decideOneBrokerAction(r *http.Request, actionID, shown string, 
 		s.brokerActionKick(actionID)
 	}
 	return true
+}
+
+// proposalForRow finds the declared proposal a row was staged from: a broker
+// proposal by its exact action, or a top-level batch proposal (#965), whose
+// rows are the action itself (the refusal row) or <action>_<...> per item.
+func proposalForRow(wf *registry.Workflow, kind string) (registry.BrokerProposal, bool) {
+	if wf.Broker != nil {
+		for _, p := range wf.Broker.Proposes {
+			if p.Action == kind {
+				return p, true
+			}
+		}
+	}
+	for _, p := range wf.Proposes {
+		if p.Action == kind || (p.Batch && strings.HasPrefix(kind, p.Action+"_")) {
+			return p, true
+		}
+	}
+	return registry.BrokerProposal{}, false
 }

@@ -54,6 +54,7 @@ import (
 // CodexCLIClient is a Provider that shells out to the `codex` CLI.
 // Construction is cheap; each request spawns a fresh subprocess.
 type CodexCLIClient struct {
+	recipientTag // GDPR design §4.24: who receives the prompt
 	// binary is the configured program's path, for logs and errors.
 	binary string
 	// program is what runs: a spawn.ConfiguredCommand the config loader's

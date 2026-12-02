@@ -27,6 +27,7 @@ import (
 // rateFixture is the diag fixture with a real per-key limiter and metrics.
 func rateFixture(t *testing.T, cl config.CompanionKeyRateLimit) (*diagFixture, *ratelimit.Metrics) {
 	t.Helper()
+	freezeRateLimitClock(t) // #970: count a burst against one instant
 	f := newDiagFixture(t)
 	m := ratelimit.NewMetrics(prometheus.NewRegistry())
 	f.srv.apiKeyLimiter = ratelimit.NewAPIKeyLimiter()

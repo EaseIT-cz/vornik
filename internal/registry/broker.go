@@ -132,6 +132,10 @@ type BrokerProposal struct {
 	// write-actions design, tier 2). Absent: never covered, and the
 	// proposal's JSON (the reach signature's input) is unchanged.
 	Standing *BrokerStanding `yaml:"standing,omitempty" json:"standing,omitempty"`
+	// Batch makes the proposal file a list of items, each staged as its own
+	// row (GitHub #965). Allowed only for a daemon tool, whose schema the
+	// daemon owns (IsDaemonBrokerTool).
+	Batch bool `yaml:"batch,omitempty" json:"batch,omitempty"`
 }
 
 // Proposal limits (design §4.1).
@@ -414,6 +418,14 @@ func (b *WorkflowBroker) validateProposes() error {
 			return fmt.Errorf("%s: duplicate action %q", at, p.Action)
 		}
 		seenAction[p.Action] = true
+		if IsDaemonBrokerTool(p.Tool) {
+			// A daemon tool (#965) is declared in the workflow's top-level
+			// proposes, so declaring it does not make a broker workflow.
+			return fmt.Errorf("%s: %s is declared in the workflow's top-level proposes, not in broker.proposes", at, p.Tool)
+		}
+		if p.Batch {
+			return fmt.Errorf("%s.batch is only for a daemon tool (%s)", at, DaemonToolForgeCloseIssue)
+		}
 		_, _, isMCP := p.ServerTool()
 		_, _, _, isAPI := p.APITool()
 		if !isMCP && !isAPI {

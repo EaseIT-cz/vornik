@@ -56,6 +56,10 @@ func NewFreeOnlyProvider(inner Provider) Provider {
 	return &freeOnlyProvider{inner: inner}
 }
 
+// Unwrap returns the guarded client, as the other wrappers do, so its
+// recipient is reachable (GDPR design §4.24).
+func (p *freeOnlyProvider) Unwrap() Provider { return p.inner }
+
 // guard returns ErrNonFreeModel when the effective model isn't a `:free`
 // variant. The empty model is treated as non-free — a free-only provider
 // with no model pinned is a misconfiguration worth surfacing rather than

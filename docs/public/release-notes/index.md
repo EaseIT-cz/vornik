@@ -1,7 +1,7 @@
 ---
 sources:
     - path: docs/release-notes
-      sha256: 7f96f477da7e2dd6c4a7e464cf277cee40ec1aa67e24d3bb89a99e5f51a54383
+      sha256: 228e62d6eb0b9123cb173ec9f409203e59cd778cf627620d7598d352200b8299
 ---
 # Release Notes
 
@@ -16,6 +16,77 @@ behavior changes, and notable fixes. Internal-only changes are omitted.
     new behavior; those are called out below.
 
 ---
+
+## 2026.12.1 — Cifa
+
+Two behaviours change on their own: `vornikctl config reload` exits 1 when
+the daemon rejects a reload (it used to exit 0), and an additive migration
+records which provider received each model call.
+
+### The name
+
+**Cifa,** the second release under the name. CIFA-1, the computer of the
+Institute of Atomic Physics at Măgurele, near Bucharest, was Romania's
+first electronic computer, commissioned in April 1957. Victor Toma
+(1922–2008) began its logic design in 1953, and the design was presented at
+a symposium in Dresden in 1955, two years before the machine ran. It was
+not the end of the line: Toma's team built CIFA-2 in 1959, CIFA-3 in 1961
+and CIFA-4 in 1962, and Bulgaria's first computer, Vitosha, followed the
+CIFA-3 model. A small release that fixes what the first one started fits
+the name.
+
+### New features
+
+- **Weekly backlog grooming.** A housekeeping project can label issues and
+  leave a dated status comment on every stale one, unattended, within
+  per-run caps; the closes it proposes wait for your approval on your phone.
+  New `forge.issues` keys bound each write.
+
+- **Reports name who received a person's data.** A data subject's export,
+  erasure and rectification plans and restriction report list the model
+  providers that received calls built from their rows.
+
+- **Claude Desktop Extension and `vornikctl` for Windows.** Each Enterprise
+  release attaches a Claude Desktop bundle for macOS with its own signed
+  checksum, and `vornikctl` builds for Windows.
+
+### Fixes
+
+- **No false "needs a restart" warning after a one-click App onboarding,**
+  and `config reload`'s warning no longer prints the usage text.
+
+- **Replacing your GitHub App takes effect without a restart.** After
+  "Forget this App" and a new App, deliveries were refused until the daemon
+  restarted. Vornik now also checks your App's installations on GitHub
+  every five minutes, so a repository whose installation message was lost
+  is set up anyway, and a forgotten App's repositories stop being routed.
+
+- **The weekly grooming project can reach its repository.** Its issue
+  tools failed with "Forge provider unavailable" when the repository also
+  had a review project; they now work, with a token limited to that one
+  repository.
+
+- **Weekly grooming handles a tracker of about 250 open issues.** It reads
+  short issue excerpts, writes its working files a page at a time, and keeps
+  its label writes and comments within their own per-run caps; a dry run on
+  251 open issues completed on its first attempt.
+
+- **A project with an OAuth-connected MCP server can be saved from the
+  project form.** Saving any field failed with "unsupported patch value
+  type".
+
+- **A step that runs out of budget says so.** It fails as a budget stop
+  instead of a schema error.
+
+### Known limits
+
+- **One GitHub App per install.** Registering an organisation's App
+  replaces your personal account's, whose repositories then stop being
+  reviewed. Several Apps per install are planned for the next release.
+
+- **A grooming report's count of label writes can be lower than what was
+  written.** It is the model's own tally; Vornik's audit log has the exact
+  count, and the next release makes the report read it.
 
 ## 2026.12.0 — Cifa
 

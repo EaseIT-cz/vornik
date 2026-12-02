@@ -48,10 +48,10 @@ func TestReasoningTable_EveryKindMapsEveryLevel_869(t *testing.T) {
 
 func TestSubProviders_AddRefusesAnUnmappedKind_869(t *testing.T) {
 	subs := NewSubProviders()
-	if err := subs.Add("http", nil); err != nil {
+	if err := subs.Add("http", nil, ""); err != nil {
 		t.Fatalf("a mapped kind must register: %v", err)
 	}
-	err := subs.Add("brand-new-provider", nil)
+	err := subs.Add("brand-new-provider", nil, "")
 	if err == nil || !strings.Contains(err.Error(), "brand-new-provider") {
 		t.Fatalf("an unmapped kind must be refused, naming it; got %v", err)
 	}

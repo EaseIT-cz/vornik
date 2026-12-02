@@ -253,6 +253,11 @@ func runSubjectRestrict(_ *cobra.Command, args []string) error {
 		return err
 	}
 	rep := datasubject.BuildRestrictionReport(res, links)
+	reach, err := repo.Reach(ctx, req.SubjectID)
+	if err != nil {
+		return fmt.Errorf("recipients the subject's rows reached: %w", err)
+	}
+	rep.ReceivedBy = &reach
 	printRestrictionReport(rep)
 	// The knowledge-graph route covers chunks that mention an entity linked to
 	// this subject (design §4.16.6). If no entity is bound — or the person's
@@ -383,6 +388,12 @@ func rectifyRequest(ctx context.Context, repo *subjectstore.Repository, db *sql.
 	if err != nil {
 		return err
 	}
+	// Art 19: the recipients to tell of the correction (GDPR design §4.24).
+	reach, err := repo.Reach(ctx, req.SubjectID)
+	if err != nil {
+		return fmt.Errorf("recipients the subject's rows reached: %w", err)
+	}
+	plan.ReceivedBy = &reach
 	fmt.Printf("Rectification for subject %s (request %s): %d linked record(s) examined, %d contain the inaccurate text.\n",
 		plan.SubjectID, plan.RequestID, plan.Examined, len(plan.Actions))
 	for _, a := range plan.Actions {

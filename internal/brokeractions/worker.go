@@ -21,6 +21,7 @@ import (
 	"vornik.io/vornik/internal/approval"
 	"vornik.io/vornik/internal/mcp"
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/registry"
 )
 
 // Caller makes one tool call (mcp.Manager.CallToolOnce).
@@ -29,9 +30,25 @@ type Caller interface {
 }
 
 // Config wires the worker.
+// Executor runs one approved row of a daemon tool, a Tool that is not an MCP
+// tool (GitHub #965: forge.close_issue). The worker gives it the same
+// claimed row and call context it would give Caller, and classifies its
+// result the same way, so its timeout and outcome rules are the worker's.
+type Executor interface {
+	// Recheck is the executor's own gate, read at call time in place of the
+	// broker-write declaration check (a daemon tool has no MCP declaration).
+	// It returns a reason code and text, or two empty strings.
+	Recheck(a *persistence.BrokerAction) (code, reason string)
+	// Execute makes the one call, in Caller's result shape.
+	Execute(ctx context.Context, a *persistence.BrokerAction) (text string, isError bool, err error)
+}
+
 type Config struct {
 	Repo   persistence.BrokerActionRepository
 	Caller Caller
+	// Executors maps a daemon tool's name to its executor. A row whose Tool
+	// is a key goes to that executor, never to Caller. Optional.
+	Executors map[string]Executor
 	// WritesOn reports the daemon's broker.writes, read at call time.
 	WritesOn func() bool
 	// ToolDeclared reports why the project's configuration no longer allows
@@ -209,7 +226,13 @@ func (w *Worker) Execute(ctx context.Context, actionID string) {
 	}
 	callCtx, cancel := context.WithTimeout(withActionContext(ctx, a), w.cfg.Timeout)
 	defer cancel()
-	text, isErr, err := w.cfg.Caller.CallToolOnce(callCtx, a.ProjectID, a.Tool, string(a.ArgsJSON))
+	var text string
+	var isErr bool
+	if ex, ok := w.cfg.Executors[a.Tool]; ok {
+		text, isErr, err = ex.Execute(callCtx, a)
+	} else {
+		text, isErr, err = w.cfg.Caller.CallToolOnce(callCtx, a.ProjectID, a.Tool, string(a.ArgsJSON))
+	}
 	status, class := classify(callCtx, isErr, err)
 	body := text
 	if err != nil {
@@ -235,6 +258,9 @@ const (
 	RefusedToolUndeclared   = "tool_undeclared"
 	RefusedArgsHashMismatch = "args_hash_mismatch"
 	RefusedClaimError       = "claim_error"
+	// RefusedCloseBatchesOff: a forge.close_issue row's project turned
+	// close_batches_enabled off after approval (GitHub #965).
+	RefusedCloseBatchesOff = "close_batches_off"
 )
 
 // refused tells OnRefused, if set.
@@ -250,7 +276,18 @@ func (w *Worker) recheck(a *persistence.BrokerAction) (code, reason string) {
 	if w.cfg.WritesOn == nil || !w.cfg.WritesOn() {
 		return RefusedWritesOff, "broker.writes is off"
 	}
-	if w.cfg.ToolDeclared != nil {
+	if ex, ok := w.cfg.Executors[a.Tool]; ok {
+		// A daemon tool has no broker-write declaration to check; its
+		// executor's own gate takes that place (#965).
+		if code, reason := ex.Recheck(a); code != "" {
+			return code, reason
+		}
+	} else if registry.IsDaemonBrokerTool(a.Tool) {
+		// The delegate check accepts a daemon tool by name, so this is the
+		// backstop: with no executor registered it must never reach the MCP
+		// Caller (review 18e9 F3).
+		return RefusedToolUndeclared, "daemon tool " + a.Tool + " has no executor on this node"
+	} else if w.cfg.ToolDeclared != nil {
 		if err := w.cfg.ToolDeclared(a.ProjectID, a.Tool); err != nil {
 			return RefusedToolUndeclared, "tool no longer declared as a broker write: " + err.Error()
 		}

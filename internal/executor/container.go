@@ -1322,7 +1322,14 @@ func (e *Executor) executeAgentStep(ctx context.Context, task *persistence.Task,
 			effective = opts.EffectiveSchema
 		}
 		if msg := e.checkOutputContract(rawResultBytes, step.Role, contractRole.RequiredOutputKeys, effective); msg != "" {
-			agentError = msg
+			// A result the agent cut short on its own stop (a budget tripwire,
+			// the iteration cap) leads with that cause and carries it, so the
+			// task class comes from the stop (GitHub #984).
+			var stop string
+			agentError, stop = requiredKeysContractError(msg, rawResultBytes)
+			if stop != "" { // never erase a stop recorded earlier (review 6bfb F1)
+				agentStop = stop
+			}
 		}
 	}
 

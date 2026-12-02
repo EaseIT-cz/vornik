@@ -11,8 +11,9 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
+
+	"vornik.io/vornik/internal/fileowner"
 
 	"vornik.io/vornik/internal/agentuser"
 	"vornik.io/vornik/internal/projectdeps"
@@ -145,11 +146,11 @@ func realOwnerUID(path string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	st, ok := fi.Sys().(*syscall.Stat_t)
+	uid, ok := fileowner.UID(fi)
 	if !ok {
 		return 0, fmt.Errorf("no owner information for %s", path)
 	}
-	return int(st.Uid), nil
+	return uid, nil
 }
 
 func realHostIdentity() (int, int, bool) {

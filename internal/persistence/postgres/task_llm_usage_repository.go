@@ -40,13 +40,13 @@ func (r *TaskLLMUsageRepository) Record(ctx context.Context, u *persistence.Task
 			role, model, prompt_tokens, completion_tokens, iterations,
 			cost_usd, source, session_id, recorded_at,
 			cache_creation_tokens, cache_read_tokens, api_key_id, cache_hit,
-			tokens_estimated
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)`,
+			tokens_estimated, recipient
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)`,
 		u.ID, u.ProjectID, nullableString(u.TaskID), nullableString(u.ExecutionID), u.StepID,
 		u.Role, u.Model, u.PromptTokens, u.CompletionTokens, u.Iterations,
 		u.CostUSD, source, nullableString(u.SessionID), recordedAt,
 		u.CacheCreationTokens, u.CacheReadTokens, nullableString(u.APIKeyID), u.CacheHit,
-		u.TokensEstimated,
+		u.TokensEstimated, u.Recipient,
 	)
 	return mapDBError(err)
 }
@@ -89,8 +89,8 @@ func (r *TaskLLMUsageRepository) Upsert(ctx context.Context, u *persistence.Task
 			role, model, prompt_tokens, completion_tokens, iterations,
 			cost_usd, source, session_id, recorded_at,
 			cache_creation_tokens, cache_read_tokens, api_key_id, cache_hit,
-			tokens_estimated
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+			tokens_estimated, recipient
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
 		ON CONFLICT (id) DO UPDATE SET
 			prompt_tokens         = EXCLUDED.prompt_tokens,
 			completion_tokens     = EXCLUDED.completion_tokens,
@@ -102,12 +102,13 @@ func (r *TaskLLMUsageRepository) Upsert(ctx context.Context, u *persistence.Task
 			cache_read_tokens     = EXCLUDED.cache_read_tokens,
 			api_key_id            = EXCLUDED.api_key_id,
 			cache_hit             = EXCLUDED.cache_hit,
-			tokens_estimated      = EXCLUDED.tokens_estimated`,
+			tokens_estimated      = EXCLUDED.tokens_estimated,
+			recipient             = EXCLUDED.recipient`,
 		u.ID, u.ProjectID, nullableString(u.TaskID), nullableString(u.ExecutionID), u.StepID,
 		u.Role, u.Model, u.PromptTokens, u.CompletionTokens, u.Iterations,
 		u.CostUSD, source, nullableString(u.SessionID), recordedAt,
 		u.CacheCreationTokens, u.CacheReadTokens, nullableString(u.APIKeyID), u.CacheHit,
-		u.TokensEstimated,
+		u.TokensEstimated, u.Recipient,
 	)
 	return mapDBError(err)
 }

@@ -36,7 +36,7 @@ func writeKey(t *testing.T) string {
 }
 
 func newResolver(p projectGetter) *forgeProviderResolver {
-	return &forgeProviderResolver{projects: p, cache: map[string]forge.ForgeProvider{}}
+	return &forgeProviderResolver{projects: p, cache: map[string]cachedForgeProvider{}}
 }
 
 func TestForgeProviderResolver_BuildsAndCaches(t *testing.T) {

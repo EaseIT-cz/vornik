@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -33,30 +34,44 @@ type projectGetter interface {
 type forgeProviderResolver struct {
 	projects projectGetter
 	mu       sync.Mutex
-	cache    map[string]forge.ForgeProvider
+	cache    map[string]cachedForgeProvider
 	// marker signs Art 50(2) marks on the bodies a provider posts (GitHub
 	// #117); a provider that supports it gets it at construction.
 	marker *aimark.Marker
 }
 
-// ForgeProvider returns the project's provider, building it on first use.
+// cachedForgeProvider is a provider with the config it was built from.
+type cachedForgeProvider struct {
+	cfg forge.Config
+	p   forge.ForgeProvider
+}
+
+// ForgeProvider returns the project's provider. The config is resolved on
+// every call and a cached provider is reused only while it is unchanged
+// (GitHub #976): a paused or removed binding, or a re-registered App,
+// takes effect on the next call instead of when the daemon restarts.
 func (r *forgeProviderResolver) ForgeProvider(_ context.Context, projectID string) (forge.ForgeProvider, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if p, ok := r.cache[projectID]; ok {
-		return p, nil
-	}
 	if r.projects == nil {
 		return nil, fmt.Errorf("forge: no project registry")
 	}
 	proj := r.projects.GetProject(projectID)
 	if proj == nil {
+		delete(r.cache, projectID)
 		return nil, fmt.Errorf("forge: unknown project %q", projectID)
 	}
 	cfg, ok := proj.ResolveForge()
 	if !ok {
+		delete(r.cache, projectID)
 		return nil, fmt.Errorf("forge: project %q has no forge configured", projectID)
 	}
+	// forge.Config holds only strings, ints, bools and string slices, so
+	// DeepEqual is exact; a pointer or map field added later must keep it so.
+	if c, ok := r.cache[projectID]; ok && reflect.DeepEqual(c.cfg, cfg) {
+		return c.p, nil
+	}
+	delete(r.cache, projectID)
 	p, err := forge.New(cfg)
 	if err != nil {
 		return nil, err
@@ -65,9 +80,9 @@ func (r *forgeProviderResolver) ForgeProvider(_ context.Context, projectID strin
 		mk.SetAIMarker(r.marker)
 	}
 	if r.cache == nil {
-		r.cache = map[string]forge.ForgeProvider{}
+		r.cache = map[string]cachedForgeProvider{}
 	}
-	r.cache[projectID] = p
+	r.cache[projectID] = cachedForgeProvider{cfg: cfg, p: p}
 	return p, nil
 }
 
@@ -100,7 +115,7 @@ func (c *Container) newForgeResolver() *forgeProviderResolver {
 	}
 	// The CI-outcome provider (container_github_ci_outcomes.go) gets no marker:
 	// it posts deterministic CI facts, out of Art 50(2) scope (design §14.2).
-	return &forgeProviderResolver{projects: c.Registry, cache: map[string]forge.ForgeProvider{}, marker: c.aiMarker()}
+	return &forgeProviderResolver{projects: c.Registry, cache: map[string]cachedForgeProvider{}, marker: c.aiMarker()}
 }
 
 // forgeWebhookClassifier implements api.ForgeClassifier: it classifies a verified

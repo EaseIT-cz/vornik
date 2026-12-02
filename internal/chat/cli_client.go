@@ -68,6 +68,7 @@ var cliWaitDelay = 10 * time.Second
 // `claude` CLI binary. Construction is cheap; each request spawns a
 // fresh subprocess so there's no connection-pool state to manage.
 type CLIClient struct {
+	recipientTag // GDPR design §4.24: who receives the prompt
 	// binary is the configured program's path, for logs and errors.
 	binary string
 

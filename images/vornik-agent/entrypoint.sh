@@ -2169,7 +2169,8 @@ handle_forge_issue() {
     req=$(printf '%s' "$params" | jq -c --arg operation "$operation" '
         {operation:$operation, repo:.repo}
         + (with_entries(select(.key == "number" or .key == "filter" or
-            .key == "labels" or .key == "duplicate_of" or .key == "explanation")))') || {
+            .key == "labels" or .key == "duplicate_of" or .key == "explanation" or
+            .key == "body" or .key == "from" or .key == "to" or .key == "sha")))') || {
         printf '{"error":"invalid forge arguments"}'; return;
     }
     vornik_resolve_url "${VORNIK_API_URL%/}/api/v1/projects/${project_id}/forge/issues"; url="$VORNIK_URL"
@@ -2520,7 +2521,7 @@ exec_tool() {
         list_apis)
             handle_list_apis "$arguments"
             ;;
-        forge_list_issues|forge_get_issue|forge_list_labels|forge_add_labels|forge_set_labels|forge_close_issue)
+        forge_list_issues|forge_get_issue|forge_list_labels|forge_add_labels|forge_set_labels|forge_close_issue|forge_add_comment|forge_move_label)
             handle_forge_issue "${name#forge_}" "$arguments"
             ;;
         get_conversation_window)

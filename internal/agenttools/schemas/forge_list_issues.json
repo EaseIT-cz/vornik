@@ -41,6 +41,12 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 100
+            },
+            "body_chars": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 16384,
+              "description": "Clip each listed issue body to this many bytes (0: the whole body up to 16 KiB). Use a small value to keep a page short, then forge_get_issue for an issue you need in full."
             }
           }
         }

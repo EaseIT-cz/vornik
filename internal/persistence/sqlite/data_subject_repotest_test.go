@@ -153,3 +153,18 @@ func TestDataSubjectProvenance_Contract(t *testing.T) {
 			return err
 		})
 }
+
+// GitHub #473: the recipients a subject's rows reached.
+func TestDataSubjectReach_Contract(t *testing.T) {
+	db := newTestDB(t)
+	repotest.RunDataSubjectReachSuite(t, sqlite.NewDataSubjectRepository(db.DB),
+		func(ctx context.Context, q string, args ...any) error {
+			_, err := db.ExecContext(ctx, q, args...)
+			return err
+		},
+		func(ctx context.Context, id, projectID, executionID, chunkID string) error {
+			_, err := db.ExecContext(ctx, `INSERT INTO memory_retrieval_audit (id, project_id, execution_id, query, chunk_ids, retrieved_at)
+				VALUES ($1, $2, $3, 'q', json_array($4), '2026-11-20 09:30:00')`, id, projectID, executionID, chunkID)
+			return err
+		})
+}

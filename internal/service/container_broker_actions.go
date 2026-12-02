@@ -42,8 +42,14 @@ func (c *Container) brokerActionWorkerConfig() brokeractions.Config {
 	}
 	metrics := c.brokerActionMetrics
 	redact, unscannedReason := c.brokerActionRedactor()
+	// Daemon tools the worker runs without an MCP call (#965).
+	executors := map[string]brokeractions.Executor{}
+	if x := c.newForgeCloseExecutor(); x != nil {
+		executors[forgeCloseTool] = x
+	}
 	return brokeractions.Config{
-		Repo: c.repos.BrokerActions,
+		Repo:      c.repos.BrokerActions,
+		Executors: executors,
 		// Agent API writes go to the project's agent API client (P4.8).
 		Caller: actionCaller{c: c, mcp: c.mcpManager},
 		WritesOn: func() bool {

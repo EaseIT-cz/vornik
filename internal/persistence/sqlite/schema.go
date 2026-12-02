@@ -432,6 +432,8 @@ CREATE TABLE IF NOT EXISTS task_llm_usage (
     -- visible. Distinct from cache_*_tokens, which is the provider's prompt
     -- cache on a call that did happen.
     cache_hit             INTEGER NOT NULL DEFAULT 0,
+    -- Migration 267 parity (#473, GDPR design §4.24): who received the prompt.
+    recipient             TEXT NOT NULL DEFAULT '',
     -- Migration 159 parity: the token counts were DERIVED, not reported by the
     -- provider (some embedding backends return none). Qualifies the token
     -- columns only; cost_usd is unaffected.
@@ -1697,6 +1699,7 @@ CREATE TABLE IF NOT EXISTS chat_audit_log (
     project_id          TEXT NOT NULL DEFAULT '',
     role_used           TEXT NOT NULL DEFAULT '',
     model               TEXT NOT NULL DEFAULT '',
+    recipient           TEXT NOT NULL DEFAULT '', -- migration 267 parity (#473)
     system_prompt_hash  TEXT NOT NULL DEFAULT '',
     user_message        TEXT NOT NULL DEFAULT '',
     tool_calls_json     TEXT NOT NULL DEFAULT '[]',

@@ -1,0 +1,40 @@
+{
+  "type": "function",
+  "function": {
+    "name": "forge_move_label",
+    "description": "Move an issue from one label to another, such as release:next to release:current. The daemon takes off only labels the project lists as removable and adds only allowed labels, and checks everything before it changes either label. Calls the project forge gateway. Credentials remain daemon-side; never include tokens.",
+    "parameters": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "repo": {
+          "type": "string",
+          "description": "Repository owner/name. The daemon verifies project forge scope."
+        },
+        "number": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Issue number (pull requests are not accepted)."
+        },
+        "from": {
+          "type": "string",
+          "description": "The label to take off; must be in forge.issues.removable_labels."
+        },
+        "to": {
+          "type": "string",
+          "description": "The label to add; must be in forge.issues.allowed_labels."
+        },
+        "sha": {
+          "type": "string",
+          "description": "A commit sha on the default branch whose message cites this issue as #N. Required when a label the project lists in forge.issues.evidence_labels (such as release:current) is added; the daemon checks it."
+        }
+      },
+      "required": [
+        "repo",
+        "number",
+        "from",
+        "to"
+      ]
+    }
+  }
+}

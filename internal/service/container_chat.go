@@ -318,6 +318,9 @@ func (c *Container) initChatHTTP(cfg config.ChatConfig) error {
 	c.ChatClient = chat.NewClient(cfg.Endpoint, cfg.APIKey, cfg.Model,
 		append(opts, chat.WithLogger(c.Logger.With().Str("component", "chat").Logger()))...,
 	)
+	// Not built through SubProviders.Add, so the recipient is stamped here
+	// (GDPR design §4.24, code review ef7c F2).
+	chat.StampRecipient(c.ChatClient, chat.KindRecipient("http", cfg.Endpoint, ""))
 	c.Logger.Info().
 		Str("provider", "http").
 		Str("endpoint", cfg.Endpoint).
@@ -349,6 +352,7 @@ func (c *Container) initChatClaudeCLI(cfg config.ChatConfig) error {
 	}
 
 	c.ChatClient = chat.NewCLIClient(cfg.Model, opts...)
+	chat.StampRecipient(c.ChatClient, chat.KindRecipient("claude-cli", "", "")) // GDPR design §4.24
 	c.Logger.Info().
 		Str("provider", "claude-cli").
 		Str("binary", fallbackNonEmpty(cfg.CLIBinary, "claude")).
@@ -488,6 +492,7 @@ func (c *Container) initChatCodexCLI(cfg config.ChatConfig) error {
 	}
 
 	c.ChatClient = chat.NewCodexCLIClient(cfg.Model, opts...)
+	chat.StampRecipient(c.ChatClient, chat.KindRecipient("codex-cli", "", "")) // GDPR design §4.24
 	c.Logger.Info().
 		Str("provider", "codex-cli").
 		Str("binary", fallbackNonEmpty(cfg.CLIBinary, "codex")).
@@ -548,7 +553,7 @@ func (c *Container) initChatRouter(cfg config.ChatConfig) error {
 		if len(anthropicCatalog) > 0 {
 			opts = append(opts, chat.WithCLIModelCatalog(anthropicCatalog))
 		}
-		if err := subSet.Add("claude-cli", chat.NewCLIClient(rcfg.ClaudeCLI.Model, opts...)); err != nil {
+		if err := subSet.Add("claude-cli", chat.NewCLIClient(rcfg.ClaudeCLI.Model, opts...), chat.KindRecipient("claude-cli", "", "")); err != nil {
 			return err
 		}
 	}
@@ -564,7 +569,7 @@ func (c *Container) initChatRouter(cfg config.ChatConfig) error {
 		if len(openaiCatalog) > 0 {
 			opts = append(opts, chat.WithCodexModelCatalog(openaiCatalog))
 		}
-		if err := subSet.Add("codex-cli", chat.NewCodexCLIClient(rcfg.CodexCLI.Model, opts...)); err != nil {
+		if err := subSet.Add("codex-cli", chat.NewCodexCLIClient(rcfg.CodexCLI.Model, opts...), chat.KindRecipient("codex-cli", "", "")); err != nil {
 			return err
 		}
 	}
@@ -584,7 +589,7 @@ func (c *Container) initChatRouter(cfg config.ChatConfig) error {
 		if len(openaiCatalog) > 0 {
 			opts = append(opts, chat.WithCodexSubscriptionModelCatalog(openaiCatalog))
 		}
-		if err := subSet.Add("codex-subscription", chat.NewCodexSubscriptionClient(rcfg.CodexSubscription.Model, opts...)); err != nil {
+		if err := subSet.Add("codex-subscription", chat.NewCodexSubscriptionClient(rcfg.CodexSubscription.Model, opts...), chat.KindRecipient("codex-subscription", "", "")); err != nil {
 			return err
 		}
 	}
@@ -610,7 +615,7 @@ func (c *Container) initChatRouter(cfg config.ChatConfig) error {
 		if len(anthropicCatalog) > 0 {
 			opts = append(opts, chat.WithClaudeSubscriptionModelCatalog(anthropicCatalog))
 		}
-		if err := subSet.Add("claude-subscription", chat.NewClaudeSubscriptionClient(rcfg.ClaudeSubscription.Model, opts...)); err != nil {
+		if err := subSet.Add("claude-subscription", chat.NewClaudeSubscriptionClient(rcfg.ClaudeSubscription.Model, opts...), chat.KindRecipient("claude-subscription", "", "")); err != nil {
 			return err
 		}
 	}
@@ -651,7 +656,7 @@ func (c *Container) initChatRouter(cfg config.ChatConfig) error {
 			opts = append(opts, chat.WithMaxTokens(httpMaxTokens))
 		}
 		opts = append(opts, reasoningVars)
-		if err := subSet.Add("http", chat.NewClient(rcfg.HTTP.Endpoint, rcfg.HTTP.APIKey, rcfg.HTTP.Model, opts...)); err != nil {
+		if err := subSet.Add("http", chat.NewClient(rcfg.HTTP.Endpoint, rcfg.HTTP.APIKey, rcfg.HTTP.Model, opts...), chat.KindRecipient("http", rcfg.HTTP.Endpoint, "")); err != nil {
 			return err
 		}
 	}
@@ -690,7 +695,7 @@ func (c *Container) initChatRouter(cfg config.ChatConfig) error {
 			opts = append(opts, chat.WithMaxTokens(rcfg.Vertex.MaxTokens))
 		}
 		opts = append(opts, reasoningVars)
-		if err := subSet.Add("vertex", chat.NewClient(endpoint, rcfg.Vertex.APIKey, rcfg.Vertex.Model, opts...)); err != nil {
+		if err := subSet.Add("vertex", chat.NewClient(endpoint, rcfg.Vertex.APIKey, rcfg.Vertex.Model, opts...), chat.KindRecipient("vertex", endpoint, "")); err != nil {
 			return err
 		}
 	}
@@ -736,7 +741,7 @@ func (c *Container) initChatRouter(cfg config.ChatConfig) error {
 		if rcfg.OpenRouter.FreeOnly {
 			orProvider = chat.NewFreeOnlyProvider(orProvider)
 		}
-		if err := subSet.Add("openrouter", orProvider); err != nil {
+		if err := subSet.Add("openrouter", orProvider, chat.KindRecipient("openrouter", endpoint, "")); err != nil {
 			return err
 		}
 	}
@@ -762,7 +767,7 @@ func (c *Container) initChatRouter(cfg config.ChatConfig) error {
 			opts = append(opts, chat.WithMaxTokens(maxTokens))
 		}
 		opts = append(opts, reasoningVars)
-		if err := subSet.Add("ollama_cloud", chat.NewClient(endpoint, rcfg.OllamaCloud.APIKey, rcfg.OllamaCloud.Model, opts...)); err != nil {
+		if err := subSet.Add("ollama_cloud", chat.NewClient(endpoint, rcfg.OllamaCloud.APIKey, rcfg.OllamaCloud.Model, opts...), chat.KindRecipient("ollama_cloud", endpoint, "")); err != nil {
 			return err
 		}
 	}
@@ -804,7 +809,7 @@ func (c *Container) initChatRouter(cfg config.ChatConfig) error {
 		if err != nil {
 			return fmt.Errorf("chat.router.bedrock: %w", err)
 		}
-		if err := subSet.Add("bedrock", bedrockClient); err != nil {
+		if err := subSet.Add("bedrock", bedrockClient, chat.KindRecipient("bedrock", "", rcfg.Bedrock.Region)); err != nil {
 			return err
 		}
 	}

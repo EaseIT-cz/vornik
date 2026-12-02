@@ -504,6 +504,13 @@ func assembleSubjectExport(ctx context.Context, repo *subjectstore.Repository, r
 		return nil, nil, nil, "", err
 	}
 	exp.SetIdentifiers(ids)
+	// Who received calls built from the subject's rows (GDPR design §4.24),
+	// beside the configured recipients below.
+	reach, err := repo.Reach(ctx, req.SubjectID)
+	if err != nil {
+		return nil, nil, nil, "", fmt.Errorf("recipients the subject's rows reached: %w", err)
+	}
+	exp.SetReach(reach)
 	if cfg != nil {
 		exp.SetRecipients(subjectRecipients(cfg))
 		exp.SetRetention(subjectRetention(cfg))

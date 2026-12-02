@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"fmt"
 	"strings"
 	"vornik.io/vornik/internal/forge"
 )
@@ -17,12 +18,43 @@ type ProjectForgeIssues struct {
 	// (audit 2026-10-12; phone approval is design open question Q-FI1).
 	// see LLD § https://docs.vornik.io "Issue triage writes: prompt injection and approval (2026-10-12)"
 	WritesWithoutApproval bool `yaml:"writes_without_approval" since:"2026.10.6"`
+
+	// The weekly grooming keys (GitHub #965; github-app-channel design,
+	// "Phase 2b: unattended weekly grooming"). All opt-in; Validate fails
+	// closed on each.
+	//
+	// RemovableLabels are the only labels forge_move_label may take off; a
+	// subset of AllowedLabels. EvidenceLabels must carry a default-branch
+	// commit that cites the issue whenever they are added; a subset of
+	// AllowedLabels.
+	RemovableLabels []string `yaml:"removable_labels" since:"2026.12.1"`
+	EvidenceLabels  []string `yaml:"evidence_labels" since:"2026.12.1"`
+	// CommentsEnabled lets a role post marked status comments
+	// (forge_add_comment), at most MaxCommentsPerRun a run.
+	CommentsEnabled   bool `yaml:"comments_enabled" since:"2026.12.1"`
+	MaxCommentsPerRun int  `yaml:"max_comments_per_run" since:"2026.12.1"`
+	// MaxLabelWritesPerRun caps label adds and moves a run. 0 is no cap,
+	// as before this key; it must be set once RemovableLabels is.
+	MaxLabelWritesPerRun int `yaml:"max_label_writes_per_run" since:"2026.12.1"`
+	// CloseBatchesEnabled lets the grooming run propose closes as /inbox
+	// approval rows (forge.close_issue), at most MaxCloseProposalsPerRun a
+	// run; each closes only when approved. Separate from CloseEnabled, the
+	// agents' duplicate-only close.
+	CloseBatchesEnabled     bool `yaml:"close_batches_enabled" since:"2026.12.1"`
+	MaxCloseProposalsPerRun int  `yaml:"max_close_proposals_per_run" since:"2026.12.1"`
+	// DryRun makes every write tool report what it would do and write
+	// nothing, and submits no close row.
+	DryRun bool `yaml:"dry_run" since:"2026.12.1"`
 }
 
-// WritesEffective reports whether any issue write can actually happen: an
-// opt-in AND the operator's acceptance of unapproved writes.
+// MaxGroomingCap bounds each per-run cap, so a typo cannot lift one.
+const MaxGroomingCap = 500
+
+// WritesEffective reports whether any unapproved issue write can actually
+// happen: an opt-in AND the operator's acceptance of unapproved writes.
+// Close batches are not one: each close is approved on the phone (#965).
 func (p ProjectForgeIssues) WritesEffective() bool {
-	return p.WritesWithoutApproval && (p.LabelsEnabled || p.CloseEnabled)
+	return p.WritesWithoutApproval && (p.LabelsEnabled || p.CloseEnabled || p.CommentsEnabled)
 }
 
 // Validate checks configured repo and label scopes.
@@ -32,7 +64,60 @@ func (p ProjectForgeIssues) Validate() error {
 			return err
 		}
 	}
-	return forge.ValidateIssueLabels(p.AllowedLabels)
+	if err := forge.ValidateIssueLabels(p.AllowedLabels); err != nil {
+		return err
+	}
+	return p.validateGrooming()
+}
+
+// validateGrooming checks the #965 keys, failing closed.
+func (p ProjectForgeIssues) validateGrooming() error {
+	for _, l := range [...]struct {
+		key    string
+		labels []string
+	}{{"removable_labels", p.RemovableLabels}, {"evidence_labels", p.EvidenceLabels}} {
+		for _, name := range l.labels {
+			if !containsLabel(p.AllowedLabels, name) {
+				return fmt.Errorf("forge.issues.%s: %q is not in allowed_labels", l.key, name)
+			}
+		}
+	}
+	for _, c := range [...]struct {
+		key string
+		n   int
+	}{{"max_comments_per_run", p.MaxCommentsPerRun}, {"max_label_writes_per_run", p.MaxLabelWritesPerRun}, {"max_close_proposals_per_run", p.MaxCloseProposalsPerRun}} {
+		if c.n < 0 || c.n > MaxGroomingCap {
+			return fmt.Errorf("forge.issues.%s: %d is outside 0..%d", c.key, c.n, MaxGroomingCap)
+		}
+	}
+	switch {
+	case p.CommentsEnabled && p.MaxCommentsPerRun == 0:
+		return fmt.Errorf("forge.issues.max_comments_per_run: set a cap above 0 when comments_enabled is on")
+	case len(p.RemovableLabels) > 0 && p.MaxLabelWritesPerRun == 0:
+		return fmt.Errorf("forge.issues.max_label_writes_per_run: set a cap above 0 when removable_labels is set")
+	case p.CloseBatchesEnabled && p.MaxCloseProposalsPerRun == 0:
+		return fmt.Errorf("forge.issues.max_close_proposals_per_run: set a cap above 0 when close_batches_enabled is on")
+	}
+	return nil
+}
+
+// LabelRemovable reports whether forge_move_label may take name off.
+func (p ProjectForgeIssues) LabelRemovable(name string) bool {
+	return containsLabel(p.RemovableLabels, name)
+}
+
+// NeedsEvidence reports whether adding name needs a citing commit.
+func (p ProjectForgeIssues) NeedsEvidence(name string) bool {
+	return containsLabel(p.EvidenceLabels, name)
+}
+
+func containsLabel(set []string, name string) bool {
+	for _, l := range set {
+		if l == name {
+			return true
+		}
+	}
+	return false
 }
 
 // ForgeIssueRepoAllowed never infers scope from task input or clone remotes.

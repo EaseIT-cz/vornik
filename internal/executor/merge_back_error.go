@@ -72,6 +72,9 @@ func classFromAgentStop(err error) string {
 	switch ce.agentStop {
 	case string(stepoutcome.PromptTokenBudget):
 		return persistence.TaskFailureClassPromptTokenBudget
+	case string(stepoutcome.BudgetTripwire):
+		// The project's cost envelope ran out mid-step (GitHub #984).
+		return persistence.TaskFailureClassBudgetBlocked
 	case stepoutcome.ClassOutputCap:
 		return persistence.TaskFailureClassOutputCap
 	}

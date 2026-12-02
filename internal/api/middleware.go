@@ -1080,7 +1080,7 @@ func enforcePerIPRateLimit(w http.ResponseWriter, r *http.Request, limiter *rate
 	if limiter == nil || rps <= 0 || burst <= 0 {
 		return false
 	}
-	d, ip := limiter.Allow(r, rps, burst, time.Now())
+	d, ip := limiter.Allow(r, rps, burst, rateLimitNow())
 	if ip == "" {
 		// Unparseable RemoteAddr — skip the limiter rather than
 		// risking a wide-net match. Tighten if abuse from
@@ -1112,6 +1112,11 @@ func enforcePerIPRateLimit(w http.ResponseWriter, r *http.Request, limiter *rate
 	return true
 }
 
+// rateLimitNow is the clock both rate limiters read: time.Now in production,
+// frozen by tests so a burst is counted without refills on a slow runner
+// (GitHub #970). Nothing outside tests sets it.
+var rateLimitNow = time.Now
+
 // enforceKeyRateLimit returns true when the per-key rate limit
 // blocked the request — in which case it ALREADY wrote the 429
 // response and the caller MUST return without further processing.
@@ -1125,7 +1130,7 @@ func enforceKeyRateLimit(w http.ResponseWriter, limiter *ratelimit.APIKeyLimiter
 	if limiter == nil || key == nil || key.RateLimitRPS == nil || key.RateLimitBurst == nil {
 		return false
 	}
-	d := limiter.Allow(key.ID, *key.RateLimitRPS, *key.RateLimitBurst, time.Now())
+	d := limiter.Allow(key.ID, *key.RateLimitRPS, *key.RateLimitBurst, rateLimitNow())
 	if metrics != nil {
 		metrics.Observe(ratelimit.ScopeAPIKey, key.ID, d)
 	}

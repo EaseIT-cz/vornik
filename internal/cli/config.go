@@ -191,17 +191,21 @@ func runConfigReload(cmd *cobra.Command, args []string) error {
 		return prettyPrintJSON(raw)
 	}
 	if !parsed.Success {
-		fmt.Printf("reload failed at %s: %s\n", parsed.Timestamp, parsed.Message)
-		return nil
+		// A rejected reload exits 1 (#968, review 810a N1): returning nil let a
+		// script read it as clean, the failure #683 closed for warnings.
+		// stderr, so stdout carries only a clean reload's line (LLD 17, #968).
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "reload failed at %s: %s\n", parsed.Timestamp, parsed.Message)
+		return &exitCodeError{code: 1}
 	}
 	return reportReloadWarnings(cmd.ErrOrStderr(), parsed.Timestamp, parsed.Warnings)
 }
 
-// reportReloadWarnings prints "reload ok" or, when the reload applied but
-// the active configuration does not reflect every file (a project stripped,
-// or one quarantined on its previous configuration, loader-validator design
-// §15, GitHub #669/#683), each warning and a non-zero exit, so a script
-// cannot read a partial reload as a clean one.
+// reportReloadWarnings prints "reload ok" for a clean reload. When the reload
+// applied but the running configuration does not reflect every file (a project
+// stripped, or one quarantined on its previous configuration: loader-validator
+// design §15, GitHub #669/#683), it prints each warning and a summary to stderr
+// and exits 1, so a script cannot read a partial reload as clean. The exit is
+// the quiet one (#948), so cobra adds no "Error:" and no usage text (#968).
 func reportReloadWarnings(errOut io.Writer, ts string, warnings []string) error {
 	if len(warnings) == 0 {
 		fmt.Printf("reload ok at %s\n", ts)
@@ -211,7 +215,8 @@ func reportReloadWarnings(errOut io.Writer, ts string, warnings []string) error 
 	for _, w := range warnings {
 		_, _ = fmt.Fprintf(errOut, "warning: %s\n", w)
 	}
-	return fmt.Errorf("reload applied with %d warning(s): the running configuration does not reflect every file", len(warnings))
+	_, _ = fmt.Fprintf(errOut, "reload applied with %d warning(s): the running configuration does not reflect every file\n", len(warnings))
+	return &exitCodeError{code: 1}
 }
 
 func runConfigReloadStatus(cmd *cobra.Command, args []string) error {

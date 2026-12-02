@@ -91,10 +91,13 @@ func NewSubProviders() *SubProviders {
 
 // Add registers p under kind, refusing a kind with no reasoning-table entry:
 // every provider states how it maps the reasoning levels before it can serve.
-func (s *SubProviders) Add(kind string, p Provider) error {
+// recipient (KindRecipient) is stamped on the leaf provider at or beneath p,
+// so every call it serves names who received the prompt (GDPR design §4.24).
+func (s *SubProviders) Add(kind string, p Provider, recipient string) error {
 	if _, ok := reasoningTable[kind]; !ok {
 		return fmt.Errorf("chat: sub-provider kind %q has no reasoning-table entry (internal/chat/reasoning_table.go); declare how it maps off, low, medium and high, or that it cannot", kind)
 	}
+	stampRecipient(p, recipient)
 	s.m[kind] = p
 	return nil
 }

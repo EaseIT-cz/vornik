@@ -311,6 +311,7 @@ func (t *chatAuditTurn) finish(ctx context.Context, req Request, result Result) 
 		ProjectID:        req.Project,
 		RoleUsed:         t.roleUsed,
 		Model:            t.model,
+		Recipient:        chat.RecipientFor(t.agent.chatClient, t.model),
 		SystemPromptHash: hash,
 		// Capped at the scan window; the seam scans, then cuts to
 		// auditredact.ChatTextLimit (chat-audit design §9.2.5, GitHub #395).

@@ -72,7 +72,10 @@ type Recorder struct {
 	repo    UsageRepo
 	pricing PricingTable
 	sink    FailureSink
-	logger  zerolog.Logger
+	// recipients names the recipient of a model's call when the caller does
+	// not (GDPR design §4.24): chat.RecipientFor over the daemon's router.
+	recipients func(model string) string
+	logger     zerolog.Logger
 	// source and role are the ledger's task_llm_usage.source / .role. Held here
 	// rather than passed per call so a component cannot report itself
 	// inconsistently across its own call sites.
@@ -135,6 +138,13 @@ func Disabled() Recorder {
 
 // Option customises a Recorder at construction.
 type Option func(*Recorder)
+
+// WithRecipients resolves a row's recipient from its model when the caller
+// sets none (GDPR design §4.24). llmspend may not import internal/chat, so
+// the caller passes chat.RecipientFor over its provider.
+func WithRecipients(f func(model string) string) Option {
+	return func(r *Recorder) { r.recipients = f }
+}
 
 // WithFailureSink wires the counter incremented when a ledger write fails.
 func WithFailureSink(s FailureSink) Option {
@@ -226,6 +236,11 @@ type Input struct {
 	// row instead would hide the stage entirely, which the response-cache design
 	// explicitly does not want. So: row written, tokens zero, flag set.
 	CacheHit bool
+	// Recipient names who received the prompt: chat.RecipientFor(provider,
+	// model) for the provider the caller used (GDPR design §4.24). llmspend
+	// may not import internal/chat, so the caller resolves it. A non-cache
+	// row without one is counted (MissingRecipientSink).
+	Recipient string
 }
 
 // Record writes one ledger row for one billed provider call.
@@ -275,6 +290,8 @@ func (r Recorder) Record(ctx context.Context, in Input) {
 		return
 	}
 
+	in = r.withRecipient(in)
+	r.noteRecipient(in)
 	row := r.row(persistence.GenerateID("llm"), in)
 	if err := r.repo.Record(ctx, row); err != nil {
 		if r.sink != nil {
@@ -317,6 +334,8 @@ func (r Recorder) Upsert(ctx context.Context, id string, in Input) error {
 		}
 		return fmt.Errorf("llmspend: recorder not configured")
 	}
+	in = r.withRecipient(in)
+	r.noteRecipient(in)
 	if err := r.repo.Upsert(ctx, r.row(id, in)); err != nil {
 		if r.sink != nil {
 			r.sink.Inc(r.source)
@@ -329,6 +348,40 @@ func (r Recorder) Upsert(ctx context.Context, id string, in Input) error {
 // row builds the ledger row. One place, so Record and Upsert cannot drift on the
 // conventions (role, source, cost, the TaskID-nil rule) that nineteen call sites
 // each used to decide for themselves.
+// MissingRecipientSink is a FailureSink that also counts non-cache rows
+// recorded without a recipient (GDPR design §4.24): an omission at a call
+// site is counted, not silent.
+type MissingRecipientSink interface {
+	MissingRecipient(source string)
+}
+
+// recipientOf is the row's recipient: none for a cache hit, which reached
+// no provider.
+func recipientOf(in Input) string {
+	if in.CacheHit {
+		return ""
+	}
+	return in.Recipient
+}
+
+// withRecipient fills the recipient from the resolver when the caller set
+// none; a cache hit keeps none.
+func (r Recorder) withRecipient(in Input) Input {
+	if in.Recipient == "" && !in.CacheHit && r.recipients != nil {
+		in.Recipient = r.recipients(in.Model)
+	}
+	return in
+}
+
+func (r Recorder) noteRecipient(in Input) {
+	if in.CacheHit || in.Recipient != "" {
+		return
+	}
+	if s, ok := r.sink.(MissingRecipientSink); ok {
+		s.MissingRecipient(r.source)
+	}
+}
+
 func (r Recorder) row(id string, in Input) *persistence.TaskLLMUsage {
 	role := r.role
 	if in.RoleOverride != "" {
@@ -364,6 +417,7 @@ func (r Recorder) row(id string, in Input) *persistence.TaskLLMUsage {
 		Source:              r.source,
 		TokensEstimated:     in.TokensEstimated,
 		CacheHit:            in.CacheHit,
+		Recipient:           recipientOf(in),
 		APIKeyID:            in.APIKeyID,
 		SessionID:           in.SessionID,
 		CacheCreationTokens: int64(in.CacheCreationTokens),

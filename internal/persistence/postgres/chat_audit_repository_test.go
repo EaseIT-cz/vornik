@@ -24,6 +24,7 @@ func TestChatAuditRepository_Insert(t *testing.T) {
 			"chat-1", "user-1", "proj-1", "lead", "model-1",
 			"hash", "msg", "[]", "reply", 2, int64(50), 0.01,
 			"", // hallucination_signals_json — empty when no signals fired
+			"", // recipient (migration 267, #473)
 		).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 

@@ -3,7 +3,7 @@ sources:
     - path: internal/autonomy/manager.go
       sha256: f4af087ad0e047e967e713ce26582c80876edfd42df2cda7ec8669c0aa1e8e24
     - path: internal/registry/project.go
-      sha256: ced970c52679d03bf42e43a75f38e459596cacaee6e339d50084e157a49d0ed7
+      sha256: 2a0aba9dca658577e6a8f0fd2e811518cbc24e98cf11d88b7d64b37ae2044e40
 ---
 # Autonomy — self-running projects
 

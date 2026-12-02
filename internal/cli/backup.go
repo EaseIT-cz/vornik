@@ -12,8 +12,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"syscall"
 	"time"
+
+	"vornik.io/vornik/internal/fileowner"
 
 	"github.com/spf13/cobra"
 	"vornik.io/vornik/internal/archiveutil"
@@ -456,11 +457,10 @@ func restoreTree(src, dst string) error {
 	if err != nil {
 		return fmt.Errorf("owner of %s: %w", filepath.Dir(dst), err)
 	}
-	st, ok := info.Sys().(*syscall.Stat_t)
+	uid, gid, ok := fileowner.Owner(info)
 	if !ok {
 		return fmt.Errorf("owner of %s: no uid on this platform; the restored tree kept the copy's owner", filepath.Dir(dst))
 	}
-	uid, gid := int(st.Uid), int(st.Gid)
 	return filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err

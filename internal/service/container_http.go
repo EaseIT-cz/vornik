@@ -1523,6 +1523,13 @@ func (c *Container) initHTTPServer() error {
 		ghChannel.SetRegisteredRoutes(c.githubApps.routes(ghTaskCreatorFor))
 	}
 	if ghChannel != nil {
+		// #973: remember the registration the channel was built from, so a
+		// reload can tell a re-registered App from the one it serves.
+		c.githubChannelHandMade.Store(len(ghEnabledProjects) > 0)
+		if ghReg != nil {
+			regn, secret, ok := registeredChannelConfig(c.ConfigPath)
+			c.setGitHubChannelKey(registeredChannelKey(regn, secret, ok))
+		}
 		c.githubChannel.Store(ghChannel)
 		c.GitHubChannel = ghChannel
 		ghChannel.SetAIMarker(c.aiMarker()) // EU AI Act Art 50(2): channel replies (#117)

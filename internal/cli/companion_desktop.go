@@ -183,6 +183,12 @@ func runCompanionMCPBridge(ctx context.Context, in io.Reader, out, errw io.Write
 		return err
 	}
 	key := strings.TrimSpace(os.Getenv("VORNIK_COMPANION_TOKEN"))
+	if key == "" && os.Getenv("VORNIK_COMPANION_EXTENSION") == "1" {
+		// Run by the Claude Desktop extension (GitHub #672): its key comes
+		// from the extension's settings, and its user may have no vornikctl
+		// to run, so the key-file message would send them the wrong way.
+		return errors.New("no companion key: enter your Vornik companion key in Claude Desktop's extension settings")
+	}
 	if key == "" {
 		path, err := companionKeyFile(companionDeskName)
 		if err != nil {

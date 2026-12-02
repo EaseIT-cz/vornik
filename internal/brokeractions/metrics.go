@@ -75,8 +75,10 @@ func (m *Metrics) Attach(registerer prometheus.Registerer, logger *zerolog.Logge
 		Name:      "actions_refused_total",
 		Help: "Broker write actions the worker refused before sending, by reason: writes_off, " +
 			"tool_undeclared and args_hash_mismatch (a re-check failed; the action finished " +
-			"pre_send_error; args_hash_mismatch is possible tampering) and claim_error (the store " +
-			"failed the claim; the row is untouched and the next sweep retries it).",
+			"pre_send_error; args_hash_mismatch is possible tampering), close_batches_off (a " +
+			"forge.close_issue row whose project turned close_batches_enabled off; GitHub #965) " +
+			"and claim_error (the store failed the claim; the row is untouched and the next sweep " +
+			"retries it).",
 	}, []string{"reason"})
 	if logger != nil {
 		logger.Debug().Msg("broker actions: metrics attached")

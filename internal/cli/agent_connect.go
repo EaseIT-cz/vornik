@@ -10,8 +10,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"unicode"
+
+	"vornik.io/vornik/internal/fileowner"
 
 	"github.com/spf13/cobra"
 
@@ -361,19 +362,21 @@ func canExecute(path string, uid int, gids []int) error {
 // permits applies the execute (search, for a directory) bit of fi's owner,
 // group or other class to uid; uid 0 needs any execute bit on a file.
 func permits(fi os.FileInfo, uid int, gids []int) bool {
-	st, ok := fi.Sys().(*syscall.Stat_t)
+	owner, group, ok := fileowner.Owner(fi)
 	if !ok {
-		return true
+		// No Unix stat (Windows, GitHub #672 stage 2): the bits cannot be
+		// applied to an owner, so permission is not assumed.
+		return false
 	}
 	mode := fi.Mode().Perm()
 	switch {
 	case uid == 0:
 		return fi.IsDir() || mode&0o111 != 0
-	case int(st.Uid) == uid:
+	case owner == uid:
 		return mode&0o100 != 0
 	}
 	for _, g := range gids {
-		if int(st.Gid) == g {
+		if group == g {
 			return mode&0o010 != 0
 		}
 	}
@@ -659,7 +662,13 @@ func agentDir(dir string, uid int) error {
 	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
 		return fmt.Errorf("%s is not a directory (a symlink?); remove it and run connect again", dir)
 	}
-	if st, ok := fi.Sys().(*syscall.Stat_t); ok && int(st.Uid) != uid {
+	owner, ok := fileowner.UID(fi)
+	if !ok {
+		// Windows (GitHub #672 stage 2): the owner cannot be verified, and a
+		// key directory whose owner is unknown is refused, not trusted.
+		return fmt.Errorf("cannot verify the owner of %s on this platform; key files are not written here", dir)
+	}
+	if owner != uid {
 		return fmt.Errorf("%s belongs to another user", dir)
 	}
 	return os.Chmod(dir, 0o700)

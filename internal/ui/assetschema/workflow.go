@@ -167,6 +167,10 @@ func workflowStepItemSchema() AssetSchema {
 // WorkflowDeferredPaths are registry.Workflow top-level leaves not given a
 // structured form yet (tracked so they aren't confused with "missing").
 var WorkflowDeferredPaths = []string{
+	// GitHub #965: top-level daemon-tool proposals (the grooming close
+	// batch), set by the housekeeping template; YAML-only, validated by the
+	// loader.
+	"proposes",
 	// End-state map — scoped out of the P3 steps editor.
 	"terminals",
 	// *bool tri-state (nil = inherit project/task) — a true/false select

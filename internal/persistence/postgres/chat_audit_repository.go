@@ -61,13 +61,13 @@ func (r *ChatAuditRepository) Insert(ctx context.Context, entry *persistence.Cha
 			id, ts, chat_id, user_id, project_id, role_used, model,
 			system_prompt_hash, user_message, tool_calls_json,
 			response, iterations, duration_ms, cost_usd,
-			hallucination_signals_json
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+			hallucination_signals_json, recipient
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
 		entry.ID, ts, entry.ChatID, entry.UserID, entry.ProjectID,
 		entry.RoleUsed, entry.Model, entry.SystemPromptHash,
 		entry.UserMessage, toolCallsJSON, entry.Response,
 		entry.Iterations, entry.DurationMs, entry.CostUSD,
-		entry.HallucinationSignalsJSON,
+		entry.HallucinationSignalsJSON, entry.Recipient,
 	)
 	return mapDBError(err)
 }

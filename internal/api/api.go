@@ -2111,10 +2111,14 @@ func WithLLMUsageRepository(repo persistence.TaskLLMUsageRepository) ServerOptio
 		s.llmUsageRepo = repo
 		// Both writers are wired from the same option, so a deployment cannot end
 		// up reading the ledger while silently not writing to it.
+		// The recipient of each call, by model, through the daemon's router,
+		// read at record time so option order does not matter (GDPR §4.24).
 		s.externalAPISpend = llmspend.New(repo, nil,
-			persistence.TaskLLMUsageSourceExternalAPI, "external_api")
+			persistence.TaskLLMUsageSourceExternalAPI, "external_api",
+			llmspend.WithRecipients(func(m string) string { return chat.RecipientFor(s.chatProvider, m) }))
 		s.workflowStepSpend = llmspend.New(repo, nil,
-			persistence.TaskLLMUsageSourceWorkflowStep, "worker")
+			persistence.TaskLLMUsageSourceWorkflowStep, "worker",
+			llmspend.WithRecipients(func(m string) string { return chat.RecipientFor(s.chatProvider, m) }))
 	}
 }
 

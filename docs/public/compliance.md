@@ -93,6 +93,9 @@ such a deployment.
   origin (date, task, file or channel) and the date it was linked to the
   person; `vornikctl subject provenance` lists where a person's data came
   from, or which people came in through one file, for your Art 14 notices.
+  Every LLM call records who received its prompt, so each report also
+  lists the providers that received calls built from the person's rows,
+  the recipients you must tell of an erasure or correction (Art 19).
 - **Retention.** A sweeper with per-table and per-project windows and
   evidence floors. **Off by default**, so an upgrade never deletes data: you
   turn it on and choose the windows, starting from a recommended profile.
@@ -148,4 +151,4 @@ was sent.
 Security issues: [security](security.md). Compliance and data protection:
 **enterprise@vornik.io**.
 
-<!-- summary-reviewed-through: 2026.12.0 -->
+<!-- summary-reviewed-through: 2026.12.1 -->

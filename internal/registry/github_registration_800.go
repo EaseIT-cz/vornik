@@ -5,6 +5,8 @@ import (
 	"os"
 	"strings"
 	"sync/atomic"
+
+	"vornik.io/vornik/internal/forge"
 )
 
 // GitHub #800 (github-app-channel design, "Install-to-onboard"): an
@@ -33,6 +35,52 @@ func SetGitHubAppResolver(f func(projectID, repo string) (GitHubAppCreds, bool))
 		return
 	}
 	githubResolver.Store(&f)
+}
+
+var githubIssuesResolver atomic.Pointer[func(projectID, repo string) (GitHubAppCreds, bool)]
+
+// SetGitHubAppIssuesResolver installs the issues-only resolver; nil removes
+// it. GitHub #976: an operator project that does only issue work beside a
+// bound review project (housekeeping) has no binding of its own; this
+// resolver answers it from the active binding of the one repository it
+// names. Only ResolveForge asks it, so the daemon-side forge provider gets
+// credentials while EffectiveGitHub, and with it the agents' push token,
+// stays empty.
+func SetGitHubAppIssuesResolver(f func(projectID, repo string) (GitHubAppCreds, bool)) {
+	if f == nil {
+		githubIssuesResolver.Store(nil)
+		return
+	}
+	githubIssuesResolver.Store(&f)
+}
+
+// issuesOnlyRepo is the repository an issues-only project names, or "": a
+// use_registration forge.github block with no repo, exactly one
+// forge.issues.repos entry, and no top-level github or github_app block.
+// A project that clones, publishes or reviews names a repo and takes the
+// binding path, where a hand-made block gets nothing (#800).
+func (p *Project) issuesOnlyRepo() string {
+	if p == nil || !p.Forge.GitHub.UseRegistration || strings.TrimSpace(p.Forge.GitHub.Repo) != "" ||
+		len(p.Forge.Issues.Repos) != 1 || p.GitHub != (ProjectGitHub{}) || p.GitHubApp.Enabled() {
+		return ""
+	}
+	return strings.TrimSpace(p.Forge.Issues.Repos[0])
+}
+
+// resolveIssuesForge is the forge config of an issues-only project from the
+// issues resolver, its token scoped to that one repository (#820).
+func (p *Project) resolveIssuesForge() (forge.GitHubConfig, bool) {
+	repo := p.issuesOnlyRepo()
+	f := githubIssuesResolver.Load()
+	if repo == "" || f == nil {
+		return forge.GitHubConfig{}, false
+	}
+	c, ok := (*f)(p.ID, repo)
+	if !ok {
+		return forge.GitHubConfig{}, false
+	}
+	return forge.GitHubConfig{AppID: c.AppID, InstallationID: c.InstallationID, PrivateKeyPath: c.PrivateKeyPath,
+		APIBaseURL: c.APIBaseURL, Repositories: []string{repo}, AppBacked: true}, true
 }
 
 // resolveGitHub fills a use_registration block from the resolver. Any other

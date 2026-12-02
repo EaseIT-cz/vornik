@@ -731,4 +731,4 @@ or under about 300 lines; otherwise the sections you touched, plus an issue
 (label `docs-style`) for the rest. The review checks that the rewrite kept
 every fact. Canonical text: `https://docs.vornik.io` §11.
 
-<!-- summary-reviewed-through: 2026.12.0 -->
+<!-- summary-reviewed-through: 2026.12.1 -->

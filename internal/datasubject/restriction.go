@@ -218,6 +218,9 @@ type RestrictionReport struct {
 	NotWithheld    []TableCount `json:"not_withheld,omitempty"`
 	Limitations    []string     `json:"limitations"`
 	Narrative      string       `json:"subject_narrative"`
+	// ReceivedBy is who received calls built from the subject's rows, the
+	// recipients to tell of the restriction (Art 19, GDPR design §4.24).
+	ReceivedBy *Reach `json:"received_by,omitempty"`
 }
 
 // BuildRestrictionReport summarises a restriction against the subject's links.

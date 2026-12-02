@@ -16,6 +16,24 @@ Claude's config files.
   network it must be `https://`; plain `http://` works only on the same
   machine.
 
+## Install the extension (macOS, Enterprise)
+
+Each Enterprise release attaches `vornik-companion-<version>.mcpb`, a Claude
+Desktop Extension for macOS. It carries its own `vornikctl` (Apple silicon
+and Intel), so nothing else needs installing.
+
+1. Download the `.mcpb` from the release page and open it with Claude
+   Desktop.
+2. Enter Vornik's address and your companion key when Claude Desktop asks.
+   The key is a sensitive setting: Claude Desktop masks it and stores it
+   itself.
+3. Ask Claude to `recall` something from your project to check it works.
+
+Not yet measured on a real Mac: whether macOS lets Claude Desktop run the
+extension's unsigned `vornikctl`, and where Claude Desktop keeps the key on
+disk. Until a measured install says otherwise, use the command below if the
+extension does not start. Windows is not supported yet.
+
 ## Connect
 
 ```bash

@@ -1,6 +1,7 @@
 package narrator
 
 import (
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -86,18 +87,36 @@ func TestSweepIdle_StillRunning_NoLineNoTeardown(t *testing.T) {
 // for an execution the lookup can no longer resolve (e.g. purged) —
 // the state is dropped after ForceTeardown even with no completion
 // line, mirroring livepubsub's own idle-stream eviction philosophy.
+//
+// GitHub #923: this test timed out once in 60 VM gate runs waiting for the
+// first step line. The line is debounced (onStepStarted arms a timer), and
+// the idle sweep also tears down a RUNNING execution once it has been idle
+// for ForceTeardown (40 ms here). A debounce delivered ~20 ms late, as on a
+// loaded runner, found the state gone and dropped the line, so awaitLine
+// waited out its floor. The clock is now frozen (nowFn) until the line has
+// landed, so no sweep can see the execution idle early, and every debounce
+// here fires 200 ms late on purpose: with a real clock that delay loses the
+// line every time (reproduced 3/3 on the old body).
+// Found at: e2e-lane (VM gate for 0f12b8c06, 2026-11-25).
 func TestSweepIdle_ForceTeardown_WhenExecutionUnresolvable(t *testing.T) {
 	torndown := make(chan string, 4)
+	base := time.Now()
+	var advanced atomic.Int64 // nanoseconds the test has moved the clock on
 	h := newTestHarness(t, func(n *Narrator) {
 		n.ForceTeardown = 40 * time.Millisecond
 		n.onTeardown = func(id string) { torndown <- id }
+		n.nowFn = func() time.Time { return base.Add(time.Duration(advanced.Load())) }
+		n.afterFunc = func(d time.Duration, f func()) *time.Timer {
+			return time.AfterFunc(d+200*time.Millisecond, f) // a late debounce, as on a loaded runner
+		}
 	})
 	seedRunningExecution(h)
 
 	h.Sub.push(testExecID, livepubsub.KindStepStarted, livepubsub.StepStartedPayload{StepID: "s1", Role: "worker"})
 	h.awaitLine(2 * time.Second)
 
-	h.Executions.unset(testExecID) // Get now fails ⇒ unresolvable
+	h.Executions.unset(testExecID)     // Get now fails ⇒ unresolvable
+	advanced.Store(int64(time.Minute)) // now the execution is idle far past ForceTeardown
 
 	select {
 	case id := <-torndown:

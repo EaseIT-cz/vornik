@@ -196,6 +196,10 @@ type ErasurePlan struct {
 	// remains of the subject in other people's messages is kept (#346 Q2).
 	// Required before executing a plan that MayLeaveResidual.
 	ResidualAssessment *ResidualAssessment `json:"residual_assessment,omitempty"`
+	// ReceivedBy is who received calls built from the subject's rows (GDPR
+	// design §4.24): computed before execution, which removes links, so the
+	// stored report names the recipients the controller must tell (Art 19).
+	ReceivedBy *Reach `json:"received_by,omitempty"`
 }
 
 // ResidualAssessment records who assessed the residual, when, and on which

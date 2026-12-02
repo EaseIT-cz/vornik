@@ -56,7 +56,14 @@ func (e *Executor) stageBrokerActions(ctx context.Context, task *persistence.Tas
 		return nil
 	}
 	wf := e.workflows.GetWorkflow(execution.WorkflowID)
-	if wf == nil || wf.Broker == nil || len(wf.Broker.Proposes) == 0 {
+	if wf == nil {
+		return nil
+	}
+	var brokerProps []registry.BrokerProposal
+	if wf.Broker != nil {
+		brokerProps = wf.Broker.Proposes
+	}
+	if len(brokerProps) == 0 && len(wf.Proposes) == 0 {
 		return nil
 	}
 	arts, err := e.taskOutputArtifacts(ctx, task.ID)
@@ -64,7 +71,19 @@ func (e *Executor) stageBrokerActions(ctx context.Context, task *persistence.Tas
 		return &brokerActionStoreError{err: fmt.Errorf("list artifacts: %w", err)}
 	}
 	now := time.Now().UTC()
-	for _, prop := range wf.Broker.Proposes {
+	// Top-level daemon-tool proposals (#965): a batch stages a row per item.
+	for _, prop := range wf.Proposes {
+		rows, err := e.batchRows(ctx, task, wf, prop, arts, now)
+		if err != nil {
+			return &brokerActionStoreError{err: err}
+		}
+		for _, row := range rows {
+			if _, err := e.brokerActions.Stage(ctx, row); err != nil {
+				return &brokerActionStoreError{err: fmt.Errorf("stage %s: %w", row.ActionKind, err)}
+			}
+		}
+	}
+	for _, prop := range brokerProps {
 		row, err := e.brokerActionRow(ctx, task, wf, prop, arts, now)
 		if err != nil {
 			return &brokerActionStoreError{err: err}

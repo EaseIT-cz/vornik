@@ -3,6 +3,7 @@ package repotest
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -28,6 +29,7 @@ func RunBrokerActionSuite(t *testing.T, repo persistence.BrokerActionRepository,
 	t.Run("Sweeps_follow_the_task_status", func(t *testing.T) { brokerActionSweepsFollowTheTaskStatus(t, h) })
 	t.Run("CountStuck", func(t *testing.T) { brokerActionCountstuck(t, h) })
 	t.Run("ListByStatus", func(t *testing.T) { brokerActionListbystatus(t, h) })
+	t.Run("ListKindPrefixSince", func(t *testing.T) { brokerActionListKindPrefixSince(t, h) })
 	t.Run("Expiry_is_exact_below_a_second", func(t *testing.T) { brokerActionExpiryIsExactBelowASecond(t, h) })
 	t.Run("Discarded_row_is_replaced_when_the_task_resumes", func(t *testing.T) { brokerActionDiscardedRowIsReplaced(t, h) })
 	t.Run("Stuck_ages_from_the_claim_not_the_approval", func(t *testing.T) { brokerActionStuckAgesFromTheClaim(t, h) })
@@ -383,5 +385,44 @@ func brokerActionStuckAgesFromTheClaim(t *testing.T, h *brokerActionHarness) {
 	}
 	if !stuck(unknownAt.Add(16 * time.Minute)) {
 		t.Fatal("an action unknown for 16 minutes is not stuck")
+	}
+}
+
+// GitHub #965: the grooming close's 4-week wait reads a project's rows by kind
+// prefix and age, newest first, whatever their status. ListByStatus returns
+// the oldest first under a cap, so after enough weeks it would miss exactly
+// the recent rows the wait needs. The prefix is matched literally: "_" and
+// "%" are not wildcards (a LIKE pattern once matched nothing on one driver).
+func brokerActionListKindPrefixSince(t *testing.T, h *brokerActionHarness) {
+	project := uniqueID("groom")
+	stage := func(kind, status string, age time.Duration) {
+		t.Helper()
+		a := &persistence.BrokerAction{ActionID: uniqueID("bact"), ProjectID: project, TaskID: uniqueID("task"),
+			WorkflowID: "issue-triage", ActionKind: kind, Tool: "forge.close_issue", ArgsJSON: []byte(`{}`),
+			ArgsSHA256: "sha-" + kind, Status: status, CreatedAt: h.now.Add(-age), ExpiresAt: h.now.Add(-age + 7*24*time.Hour)}
+		if _, err := h.repo.Stage(h.ctx, a); err != nil {
+			t.Fatalf("Stage %s: %v", kind, err)
+		}
+	}
+	day := 24 * time.Hour
+	stage("fci_12_aaaaaa", persistence.BrokerActionStaged, 20*day)
+	stage("fci_13_bbbbbb", persistence.BrokerActionStaged, 30*day)         // older than the window
+	stage("fci_invalid_0", persistence.BrokerActionProposalInvalid, 1*day) // a terminal row: still listed
+	stage("fciZ12_cccccc", persistence.BrokerActionStaged, 2*day)          // "_" as a wildcard would match this
+	stage("fci%_dddddd", persistence.BrokerActionStaged, 3*day)            // neither may "%"
+	stage("fcx_14_eeeeee", persistence.BrokerActionStaged, 1*day)
+	rows, err := h.repo.ListKindPrefixSince(h.ctx, project, "fci_", h.now.Add(-28*day), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, r := range rows {
+		got = append(got, r.ActionKind)
+	}
+	if strings.Join(got, ",") != "fci_invalid_0,fci_12_aaaaaa" {
+		t.Fatalf("got %v, want [fci_invalid_0 fci_12_aaaaaa] (newest first, literal prefix, inside the window)", got)
+	}
+	if rows, err = h.repo.ListKindPrefixSince(h.ctx, uniqueID("other"), "fci_", h.now.Add(-28*day), 100); err != nil || len(rows) != 0 {
+		t.Fatalf("another project's rows must not be listed: %d, %v", len(rows), err)
 	}
 }

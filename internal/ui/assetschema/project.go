@@ -205,6 +205,17 @@ func ProjectSchema() AssetSchema {
 // editable via the raw-YAML editor. The drift-guard treats these as
 // consciously-deferred (not missing); shrink this set as forms are added.
 var ProjectDeferredPaths = []string{
+	// GitHub #965 (github-app-channel design, "Phase 2b"): the weekly grooming
+	// keys. Set by the housekeeping template; a form section for them is
+	// later work, so they are YAML-only for now, validated by the loader.
+	"forge.issues.removable_labels",
+	"forge.issues.evidence_labels",
+	"forge.issues.comments_enabled",
+	"forge.issues.max_comments_per_run",
+	"forge.issues.max_label_writes_per_run",
+	"forge.issues.close_batches_enabled",
+	"forge.issues.max_close_proposals_per_run",
+	"forge.issues.dry_run",
 	// Part 24 §24.6 (#920): rendered by the agent admin verbs on an agent
 	// project and approved on the phone; never set in the operator form.
 	"memory.shared_with_namespace",

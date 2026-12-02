@@ -159,6 +159,29 @@ func (e *Executor) outputFileContractParticipant(_ context.Context, in *StepOutc
 		in.StepID, in.Step.RequireOutputGlob)}
 }
 
+// requiredKeysContractError is the required-keys contract's message for a
+// result: when the agent recorded a stop that explains a cut-short answer
+// (budgetStopLead), the message leads with it, keeps the contract's own text
+// and the agent's numbers, and the stop is returned as the failure's cause;
+// otherwise the contract's message is returned unchanged (GitHub #984).
+func requiredKeysContractError(msg string, result []byte) (string, string) {
+	outcome, detail := agentQualityOutcome(result)
+	lead := budgetStopLead(outcome)
+	if lead == "" {
+		return msg, ""
+	}
+	// Reworded so the shape-retry rules (which match "schema violation:" and
+	// "is missing required keys") do not re-run a step against the same
+	// spent envelope.
+	why := strings.TrimPrefix(msg, "schema violation: ")
+	why = strings.ReplaceAll(why, "is missing required keys", "lacks the required keys")
+	out := lead + ": the step stopped before its result was complete; " + why
+	if detail != "" {
+		out += " (" + detail + ")"
+	}
+	return out, outcome
+}
+
 // budgetStopLead names the agent bails that EXPLAIN a missing output file, in
 // the words a caller needs. An outcome not listed here is not a cause — a
 // degenerate loop over an already-satisfied contract, for instance, never

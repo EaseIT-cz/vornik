@@ -350,6 +350,11 @@ func RenderGitConfig(entries []GitConfigEntry) []byte {
 // includes flattened. A scope with no file is empty, not an error. It runs in
 // "/" so no repository's config or conditional include can apply.
 func readOperatorGitConfig(ctx context.Context, scope string) ([]GitConfigEntry, error) {
+	// This start does not go through Cmd, so it checks the platform itself
+	// (GitHub #672 stage 2 review fc31 F3: every start refuses on Windows).
+	if err := startAllowed(); err != nil {
+		return nil, err
+	}
 	cmd := exec.CommandContext(ctx, "git", "config", "--"+scope, "--includes", "--list", "-z")
 	cmd.Dir = string(filepath.Separator)
 	var stderr bytes.Buffer

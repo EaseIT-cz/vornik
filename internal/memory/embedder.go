@@ -14,6 +14,7 @@ import (
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
 
+	"vornik.io/vornik/internal/chat"
 	"vornik.io/vornik/internal/integrations/dialguard"
 	"vornik.io/vornik/internal/llmspend"
 )
@@ -408,7 +409,19 @@ func (e *Embedder) recordEmbedUsage(ctx context.Context, scope EmbedScope, promp
 		Model:           strings.TrimSpace(e.cfg.EmbeddingModel),
 		PromptTokens:    promptTokens,
 		TokensEstimated: estimated,
+		Recipient:       e.recipient(),
 	})
+}
+
+// recipient names the endpoint that receives the embedded text (GDPR design
+// §4.24). Set here, not by the recorder's router resolver: embeddings do not
+// go through the chat router, so resolving the model there would name a chat
+// route instead.
+func (e *Embedder) recipient() string {
+	if e.usesBedrock() {
+		return chat.KindRecipient("bedrock", "", strings.TrimSpace(e.cfg.BedrockRegion))
+	}
+	return chat.KindRecipient("embedding", e.cfg.EmbeddingEndpoint, "")
 }
 
 // SetSpend wires the billing recorder. Embedder is built by memory.NewManager

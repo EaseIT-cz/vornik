@@ -1146,7 +1146,8 @@ func WithLLMUsageRepository(repo persistence.TaskLLMUsageRepository) ServerOptio
 		s.llmUsageRepo = repo
 		// The authoring assistant bills through the same repo; wiring both here
 		// keeps a single option from leaving one of the two jobs undone.
-		s.assistantSpend = llmspend.New(repo, nil, TaskLLMUsageSourceAuthoring, "assistant")
+		s.assistantSpend = llmspend.New(repo, nil, TaskLLMUsageSourceAuthoring, "assistant",
+			llmspend.WithRecipients(func(m string) string { return assistantRecipient(s.assistantLLM, m) }))
 	}
 }
 

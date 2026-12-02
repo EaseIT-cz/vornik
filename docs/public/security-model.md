@@ -7,11 +7,11 @@ sources:
     - path: internal/forge/github/github.go
       sha256: 466960e1c2eaeb34a2f9460c6b215fbae8cf095e5571099f751d78742c9088b8
     - path: internal/api/middleware.go
-      sha256: e98d5f8bf564c9c40c2c2c4c390fcdda98e8f57d866432c6de957b006d89210f
+      sha256: 77f7fe53ad31842c5c5f64f832139edde43329929bb889cba1d923caee7453e5
     - path: internal/api/admin_class_auth.go
       sha256: 8f952ecfcc872c4f41b6541e48fa1c80ce79728d9eb95d14c7c27b96a8ab8c9b
     - path: internal/spawn/spawn.go
-      sha256: 7fb7a4f20b06d411480c3496ab62f7b9205c2e71bc2ad83da3e5d930eff79c89
+      sha256: 26a18215a6aa9163de7886d2664068d6a3baf526e43ac6ec1ee92c6450776737
     - path: internal/sandboxtool/sandboxtool.go
       sha256: 5123c2cb3938ebc4a1548615df57b04569184ce350b2298e1b56eab92b3bd78c
     - path: internal/runtime/manager.go
@@ -29,13 +29,13 @@ sources:
     - path: internal/approverdevice/rotation.go
       sha256: 90ddcf37b46b733e31f4527d5fff6eef8aae66e6ce78d43124d34e4cd7eeced6
     - path: internal/brokeractions/worker.go
-      sha256: f3279d54d93c11720f57b3a396afe03cf9cc9ff5ff08b85b68df9232d1c9220b
+      sha256: c266abe21f9a0e4be2b3c47e067567cbf8a1064457fa4f00aa55bad5d83785ee
     - path: internal/mcp/mutating_tools.go
       sha256: c588041405728d918a9f038fb1fd7ecaeddda459bb77c6d91e503fb5b0ed0b96
     - path: internal/config/stdio_mcp_guard.go
       sha256: 666783c921544f0887e7cb35158f275cbf2860807b551d2aa434c4f932323179
     - path: internal/datasubject/erasure.go
-      sha256: b673318643998ddd2f6d38531483b6b50c142b53819267f58463d3ffe9766052
+      sha256: 6bc719a456105e9bf2bfa7d890e1d02f41b6953ffa3bea7b3688202f240d03fd
     - path: internal/report/scrubbed_view.go
       sha256: 136859891e38a78230e8be5314f0d777514f1828dba1ecf311c849a749c9e6d1
 ---
@@ -466,7 +466,8 @@ flowchart TB
 
 - Sensitive actions (an assistant's new connection or credential, a
   widening of its reach, such as a project joining its namespace's shared
-  memory or a workflow handing its output to another, a proposed write) are
+  memory or a workflow handing its output to another, a proposed write, a
+  close the weekly issue grooming proposes) are
   approved on a **paired phone**, not in the requesting channel. Pairing is started by the operator
   from `vornikctl`.
 - A device's session cookie rotates on every decision; a copied cookie dies
@@ -639,6 +640,30 @@ flowchart TB
   committed to a public repository; rotate any exposed credential. Detection
   matches known shapes, so a credential in a shape it does not know can still
   be published.
+
+### The registered GitHub App
+
+- **The App's key and webhook secret stay in the daemon.** A project gets
+  the App's installation only through a binding: the review project
+  install-to-onboard writes for a repository, or an issues-only project
+  (such as the weekly grooming) on a bound repository. An issues-only
+  project's token reaches that one repository, only the daemon's forge
+  tools use it, and its agents receive no GitHub token. Pausing a
+  repository stops every project on it at the next call. Only the
+  operator's files and an admin's configuration editor can write such a
+  project; an assistant's own projects cannot.
+- **Vornik checks the App's installations on GitHub every five minutes,**
+  so a repository whose installation message was lost is still set up. It
+  stops routing a repository only when GitHub's listing was complete and
+  named the installation's repositories; an outage, a rate limit or an
+  empty answer changes nothing.
+- **Replacing the App takes effect at the next reload.** A forgotten App's
+  secret stops verifying, and its repositories stop being routed; their
+  projects stay.
+- **What it does not do.** One App serves an install. A public App would
+  let any GitHub account install it, and Vornik would onboard that
+  account's repositories: keep the App private to your account or
+  organisation.
 
 ### Outbound connections and SSRF
 
@@ -901,4 +926,4 @@ flowchart TB
 See [Security policy](security.md) for how to report a vulnerability and
 which versions are supported.
 
-<!-- summary-reviewed-through: 2026.12.0 -->
+<!-- summary-reviewed-through: 2026.12.1 -->

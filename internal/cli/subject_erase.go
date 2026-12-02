@@ -442,7 +442,18 @@ func buildErasurePlan(
 		methodList = append(methodList, m)
 	}
 	sort.Strings(methodList)
-	return datasubject.PlanErasure(req, items, methodList)
+	plan, err := datasubject.PlanErasure(req, items, methodList)
+	if err != nil {
+		return nil, err
+	}
+	// Before execution: erasing a row removes the links the reach is traced
+	// through (GDPR design §4.24).
+	reach, err := repo.Reach(ctx, req.SubjectID)
+	if err != nil {
+		return nil, fmt.Errorf("recipients the subject's rows reached: %w", err)
+	}
+	plan.ReceivedBy = &reach
+	return plan, nil
 }
 
 // telegramSavesFor locates the Telegram bot's named saves from the same

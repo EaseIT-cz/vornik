@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"gopkg.in/yaml.v3"
 	"testing"
 
 	"vornik.io/vornik/internal/mcpauth"
@@ -168,5 +169,54 @@ func TestBuildMCPServersValue_PreservationCannotOverrideManagedFields(t *testing
 	}
 	if value[0]["name"] != "n8n" {
 		t.Errorf("name = %v, want the form's value", value[0]["name"])
+	}
+}
+
+// GitHub #983, found at production (the operator, 2026-12-02): saving
+// easeit-companion's form failed "path [mcp servers]: key \"auth\":
+// unsupported patch value type map[string]interface {}". The form preserved
+// the atlassian server's auth: block (above), but the YAML patcher could not
+// encode a nested map, so no project with an OAuth MCP server could be saved
+// from the form. The tests above stopped at the value; this one writes it.
+func TestMCPServersFormSave983_WritesThePreservedAuthBlock(t *testing.T) {
+	data := &ProjectConfigFormData{
+		MCPCustomRows: []MCPCustomRow{{Index: 0, Name: "atlassian", Transport: "streamable-http", URL: "https://mcp.atlassian.com/v1/mcp/authv2"}},
+		MCPPreservedFields: map[string]map[string]any{
+			"atlassian": {"auth": map[string]any{"mode": "oauth", "scopes": []any{"read:jira-work", "read:confluence-content.all"}, "client": map[string]any{"name": "vornik"}}},
+		},
+	}
+	value, _ := buildMCPServersValue(data)
+	in := []byte("projectId: p\nautonomy:\n  poll_interval: \"1h\"\nmcp:\n  servers:\n    - name: atlassian\n      url: https://mcp.atlassian.com/v1/mcp/authv2\n")
+	out, err := applyYAMLPatches(in, []yamlPatch{
+		{Path: []string{"autonomy", "poll_interval"}, Value: "12h"},
+		{Path: []string{"mcp", "servers"}, Value: value},
+	})
+	if err != nil {
+		t.Fatalf("the form save failed: %v", err)
+	}
+	var got struct {
+		Autonomy struct {
+			PollInterval string `yaml:"poll_interval"`
+		} `yaml:"autonomy"`
+		MCP struct {
+			Servers []struct {
+				Name string         `yaml:"name"`
+				Auth map[string]any `yaml:"auth"`
+			} `yaml:"servers"`
+		} `yaml:"mcp"`
+	}
+	if err := yaml.Unmarshal(out, &got); err != nil {
+		t.Fatalf("the saved YAML does not parse: %v\n%s", err, out)
+	}
+	if got.Autonomy.PollInterval != "12h" {
+		t.Errorf("the edited field was not applied: %q", got.Autonomy.PollInterval)
+	}
+	if len(got.MCP.Servers) != 1 || got.MCP.Servers[0].Auth["mode"] != "oauth" {
+		t.Fatalf("the auth block was not kept: %+v\n%s", got.MCP.Servers, out)
+	}
+	scopes, _ := got.MCP.Servers[0].Auth["scopes"].([]any)
+	client, _ := got.MCP.Servers[0].Auth["client"].(map[string]any)
+	if len(scopes) != 2 || client["name"] != "vornik" {
+		t.Fatalf("nested list or map in auth lost: %+v", got.MCP.Servers[0].Auth)
 	}
 }

@@ -35,7 +35,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"vornik.io/vornik/internal/imageref"
@@ -102,16 +101,36 @@ func (c *Cmd) SetStdout(w io.Writer) { c.c.Stdout = w }
 func (c *Cmd) SetStderr(w io.Writer) { c.c.Stderr = w }
 
 // Output runs the command and returns its standard output.
-func (c *Cmd) Output() ([]byte, error) { return c.c.Output() }
+func (c *Cmd) Output() ([]byte, error) {
+	if err := startAllowed(); err != nil {
+		return nil, err
+	}
+	return c.c.Output()
+}
 
 // CombinedOutput runs the command and returns stdout and stderr together.
-func (c *Cmd) CombinedOutput() ([]byte, error) { return c.c.CombinedOutput() }
+func (c *Cmd) CombinedOutput() ([]byte, error) {
+	if err := startAllowed(); err != nil {
+		return nil, err
+	}
+	return c.c.CombinedOutput()
+}
 
 // Run runs the command and waits for it.
-func (c *Cmd) Run() error { return c.c.Run() }
+func (c *Cmd) Run() error {
+	if err := startAllowed(); err != nil {
+		return err
+	}
+	return c.c.Run()
+}
 
 // Start starts the command without waiting.
-func (c *Cmd) Start() error { return c.c.Start() }
+func (c *Cmd) Start() error {
+	if err := startAllowed(); err != nil {
+		return err
+	}
+	return c.c.Start()
+}
 
 // Wait waits for a started command.
 func (c *Cmd) Wait() error { return c.c.Wait() }
@@ -166,7 +185,7 @@ func killGroup(pid int, killOne func() error) error {
 	if pid <= 0 {
 		return nil
 	}
-	if err := syscall.Kill(-pid, syscall.SIGKILL); err != nil {
+	if err := killProcessGroup(pid); err != nil {
 		return killOne()
 	}
 	return nil
@@ -698,7 +717,7 @@ func ConfiguredProgram(ctx context.Context, cc ConfiguredCommand, opts Configure
 	}
 	c.c.Dir = opts.Dir
 	if opts.ProcessGroup {
-		c.c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		c.c.SysProcAttr = processGroupAttr()
 		// The context's end kills the whole group, not only the leader
 		// (exec's default Cancel), so a helper the program forked does not
 		// outlive a timed-out call (GitHub #369, outcome-quality §S8.8). A
@@ -721,7 +740,7 @@ const gitWaitDelay = 5 * time.Second
 // session, so the group kill does not reach it (the #856 note).
 func newGitCmd(ctx context.Context, kind Kind, args []string) *Cmd {
 	c := newCmd(ctx, kind, "git", args)
-	c.c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	c.c.SysProcAttr = processGroupAttr()
 	c.c.Cancel = c.KillGroup
 	c.c.WaitDelay = gitWaitDelay
 	return c

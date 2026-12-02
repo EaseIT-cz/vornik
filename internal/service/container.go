@@ -439,9 +439,16 @@ type Container struct {
 	// without the bindings table. githubChannel is the channel the
 	// always-mounted route serves, swapped when a registration appears
 	// after boot; githubTaskCreatorFor builds a route's task creator.
-	githubApps           *githubAppBindings
-	githubChannel        atomic.Pointer[github.Channel]
-	githubTaskCreatorFor func(*registry.Project) github.TaskCreator
+	githubApps    *githubAppBindings
+	githubChannel atomic.Pointer[github.Channel]
+	// githubChannelKeyPtr identifies the registration the current channel
+	// was built from (GitHub #973). githubChannelHandMade marks a boot-built
+	// channel shared with hand-made projects, which a registration change
+	// cannot rebuild; it is set at boot only, by design, because a
+	// hand-made project added later needs a restart anyway (#968's warning).
+	githubChannelKeyPtr   atomic.Pointer[string]
+	githubChannelHandMade atomic.Bool
+	githubTaskCreatorFor  func(*registry.Project) github.TaskCreator
 	// GitHubProject is the project the GitHub App channel is
 	// pinned to in single-installation mode. Nil when the channel
 	// runs with multiple installations — GitHubProjects is the

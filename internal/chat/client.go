@@ -544,6 +544,7 @@ var (
 
 // Client is an OpenAI-compatible HTTP client.
 type Client struct {
+	recipientTag // GDPR design §4.24: who receives the prompt
 	// reasoningTemplateVars maps a model to the chat-template variable that
 	// switches its reasoning, for models whose template ignores
 	// reasoning_effort (runtime.agent_llm.model_limits.<model>.

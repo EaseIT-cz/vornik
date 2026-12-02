@@ -775,6 +775,7 @@ func buildCalibrationGate(ctx context.Context, cfg *config.Config, cfgPath strin
 			loadCalibrationPricing(cfgPath),
 			persistence.TaskLLMUsageSourceChatRememberNED,
 			ned.RoleExtractor,
+			llmspend.WithRecipients(func(m string) string { return chat.RecipientFor(provider, m) }),
 		),
 	}
 	return gate, nil

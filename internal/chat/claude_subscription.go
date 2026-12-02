@@ -96,12 +96,13 @@ const (
 // drop-in replacement for CLIClient — no subprocess, no tool-shim, but
 // the same Provider interface and metrics shape.
 type ClaudeSubscriptionClient struct {
-	auth    *claudeAuthManager
-	account *claudeAccountResolver
-	http    *http.Client
-	model   string
-	logger  zerolog.Logger
-	metrics *Metrics
+	recipientTag // GDPR design §4.24: who receives the prompt
+	auth         *claudeAuthManager
+	account      *claudeAccountResolver
+	http         *http.Client
+	model        string
+	logger       zerolog.Logger
+	metrics      *Metrics
 
 	// counter is used for correlation IDs in debug logs.
 	counter atomic.Uint64
@@ -242,6 +243,7 @@ func (c *ClaudeSubscriptionClient) WithModel(model string) Provider {
 		return c
 	}
 	clone := &ClaudeSubscriptionClient{
+		recipientTag:   c.recipientTag,
 		auth:           c.auth,
 		account:        c.account,
 		http:           c.http,

@@ -26,3 +26,15 @@ integer `offset` (minimum 0) and a description that says it pages. This
 accompanies the fresh-tool-result context cap and paging in the tool-result
 hygiene design (amendment 2026-09-28). 25 of 30 cells change — exactly the
 ones that advertise `tool_result_read` — and only in that one definition.
+
+2026-11-30 deliberate schema change (GitHub #965): `forge_add_labels` and
+`forge_set_labels` gain an optional `sha` parameter, the commit an evidence
+label such as `release:current` needs. Only the three `*-full.json` cells
+change (24 lines); the new `forge_add_comment` and `forge_move_label` tools
+are not in the fixtures' allowlists, so no cell advertises them.
+
+2026-12-02 deliberate schema change (GitHub #982): `forge_list_issues`'s
+`filter` declares `body_chars` (integer, 0 to 16384), so a grooming run can
+list 30 issues without their full bodies. The cells that offer
+`forge_list_issues` change by that one property; all other fields and cells
+are unchanged.

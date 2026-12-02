@@ -456,6 +456,22 @@ func scalarOrSequenceNode(value any) (*yaml.Node, error) {
 			seq.Content = append(seq.Content, mapNode)
 		}
 		return seq, nil
+	case map[string]any:
+		// A nested mapping, such as an MCP server's preserved auth: block
+		// (GitHub #983): keys alphabetical unless "_order" names them.
+		return orderedMappingFromMap(v)
+	case []any:
+		// A list decoded from YAML (an auth block's scopes): each element
+		// encoded by the same rules.
+		seq := &yaml.Node{Kind: yaml.SequenceNode}
+		for _, item := range v {
+			n, err := scalarOrSequenceNode(item)
+			if err != nil {
+				return nil, err
+			}
+			seq.Content = append(seq.Content, n)
+		}
+		return seq, nil
 	default:
 		return nil, fmt.Errorf("unsupported patch value type %T", value)
 	}

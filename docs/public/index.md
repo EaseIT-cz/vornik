@@ -109,4 +109,4 @@ support: [editions](editions.md).
 - **[Troubleshooting](troubleshooting/index.md)**: when something will not
   start or a task gets stuck.
 
-<!-- summary-reviewed-through: 2026.12.0 -->
+<!-- summary-reviewed-through: 2026.12.1 -->

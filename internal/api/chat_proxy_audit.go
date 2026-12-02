@@ -108,6 +108,7 @@ func (s *Server) recordChatAPIAudit(
 		ProjectID:        projectID,
 		RoleUsed:         "external_api",
 		Model:            effectiveModel,
+		Recipient:        chat.RecipientFor(s.chatProvider, effectiveModel),
 		SystemPromptHash: systemPromptHash,
 		// Capped at the scan WINDOW, not the stored limit: the redaction seam
 		// scans the window and then cuts to auditredact.ChatTextLimit, so a

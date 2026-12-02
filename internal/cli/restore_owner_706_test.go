@@ -1,3 +1,5 @@
+//go:build unix
+
 package cli
 
 // GitHub #706 (enterprise-packaging-design.md amendment 2026-11-14): a

@@ -1227,6 +1227,11 @@ func (p *Project) ResolveForge() (forge.Config, bool) {
 				gh = p.EffectiveGitHub() // back-compat: creds in the top-level block
 			}
 			cfg.GitHub = gh.toForge()
+			if !gh.Enabled() {
+				if ic, ok := p.resolveIssuesForge(); ok { // GitHub #976
+					cfg.GitHub = ic
+				}
+			}
 		}
 		return cfg, true
 	}

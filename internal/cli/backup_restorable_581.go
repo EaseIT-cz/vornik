@@ -15,7 +15,8 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"syscall"
+
+	"vornik.io/vornik/internal/fileowner"
 )
 
 // secretsDirFor is the secrets/ directory beside the config file, where the
@@ -102,8 +103,8 @@ func restoreSecrets(staged, secretsDir string) (int, error) {
 		return 0, fmt.Errorf("%s is not a directory (absent, or a link): run provision first, which creates it with its owner, then restore", secretsDir)
 	}
 	uid, gid := -1, -1
-	if st, ok := info.Sys().(*syscall.Stat_t); ok {
-		uid, gid = int(st.Uid), int(st.Gid)
+	if u, g, ok := fileowner.Owner(info); ok {
+		uid, gid = u, g
 	}
 	root, err := os.OpenRoot(secretsDir)
 	if err != nil {

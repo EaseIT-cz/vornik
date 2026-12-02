@@ -22,6 +22,10 @@
             "type": "string"
           },
           "description": "Existing repository label names; labels are not created."
+        },
+        "sha": {
+          "type": "string",
+          "description": "A commit sha on the default branch whose message cites this issue as #N. Required when a label the project lists in forge.issues.evidence_labels (such as release:current) is added; the daemon checks it."
         }
       },
       "required": [

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -60,6 +61,11 @@ func runSubjectProvenance(_ *cobra.Command, _ []string) error {
 			return err
 		}
 		printSubjectProvenance(os.Stdout, provenanceSubject, items)
+		reach, err := repo.Reach(ctx, provenanceSubject)
+		if err != nil {
+			return err
+		}
+		printReach(os.Stdout, reach)
 		return nil
 	}
 	subs, err := repo.SubjectsForArtifact(ctx, provenanceArtifact)
@@ -101,4 +107,25 @@ func printArtifactSubjects(w io.Writer, artifactID string, subs []subjectstore.A
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", s.SubjectID, s.DisplayName, s.Table, s.RowID, dateOrDash(s.LinkedOn))
 	}
 	_ = tw.Flush()
+}
+
+// printReach lists who received calls built from the subject's rows (GDPR
+// design §4.24), with what the list does not cover.
+func printReach(w io.Writer, r datasubject.Reach) {
+	_, _ = fmt.Fprintln(w, "\nRecipients of calls built from these rows (Art 19, Art 15(1)(c)):")
+	if len(r.ReceivedBy) == 0 {
+		_, _ = fmt.Fprintln(w, "  none recorded")
+	} else {
+		tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+		_, _ = fmt.Fprintln(tw, "  RECIPIENT\tVIA\tFIRST\tLAST\tCALLS\tNOTE")
+		for _, rb := range r.ReceivedBy {
+			_, _ = fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\t%d\t%s\n", rb.Recipient, rb.Via, rb.First, rb.Last, rb.Calls, rb.Note)
+		}
+		_ = tw.Flush()
+	}
+	_, _ = fmt.Fprintf(w, "  local calls: %d (on this machine; no recipient)\n", r.LocalCalls)
+	for _, n := range r.NotRecorded {
+		_, _ = fmt.Fprintf(w, "  not recorded: %d call(s) to %s, made before recipients were recorded\n", n.Calls, n.Model)
+	}
+	_, _ = fmt.Fprintf(w, "  not traced: %s\n  %s\n", strings.Join(r.Untraced, ", "), r.Basis)
 }

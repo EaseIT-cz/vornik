@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
 	"vornik.io/vornik/internal/aidisclosure"
 	"vornik.io/vornik/internal/forge"
 	ghapp "vornik.io/vornik/internal/github"
@@ -76,7 +77,7 @@ func (p *Provider) issueREST(ctx context.Context, method, path string, payload a
 		return nil, fmt.Errorf("forge/github: issue response exceeds size cap")
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("forge/github: issue operation HTTP %d", resp.StatusCode)
+		return nil, &issueHTTPError{status: resp.StatusCode}
 	}
 	if out != nil {
 		if err = json.Unmarshal(raw, out); err != nil {
@@ -273,8 +274,7 @@ func (p *Provider) writeLabels(ctx context.Context, method, repo string, number 
 // GitHub comment POST has no cross-replica idempotency key. Closing requires
 // one active API instance; concurrent replicas may post duplicate explanations.
 func (p *Provider) CloseIssue(ctx context.Context, repo string, number int, s forge.CloseIssueSpec) error {
-	path, err := issuePath(repo, number)
-	if err != nil {
+	if _, err := issuePath(repo, number); err != nil {
 		return err
 	}
 	if s.DuplicateOf < 1 || s.DuplicateOf == number || strings.TrimSpace(s.Explanation) == "" || len(s.Explanation) > forge.MaxIssueTextBytes || !utf8.ValidString(s.Explanation) {
@@ -290,8 +290,31 @@ func (p *Provider) CloseIssue(ctx context.Context, repo string, number int, s fo
 		return err
 	}
 	marker := fmt.Sprintf("<!-- vornik-duplicate:%x -->", sha256.Sum256([]byte(fmt.Sprintf("%s:%d:%d", strings.ToLower(repo), number, s.DuplicateOf))))
+	// Art 50 (GitHub #342): the explanation is agent-authored, so the comment
+	// carries the publication notice like every other forge publication. The
+	// marker leads the body, so the idempotency check is unaffected.
+	notice := s.Notice
+	if notice.Text == "" {
+		notice = (*aidisclosure.Service)(nil).PublicationNotice()
+	}
+	body := aidisclosure.WithFooter(marker+"\nDuplicate of #"+strconv.Itoa(s.DuplicateOf)+".\n\n"+s.Explanation+"\n\nAutomated triage by Vornik.", notice)
+	return p.commentOnceAndClose(ctx, repo, number, issue, marker, body, "not_planned", "duplicate", "duplicate reference")
+}
+
+// commentOnceAndClose posts body unless a comment by this App already carries
+// marker, then closes the issue with stateReason. A closed issue without the
+// marker is refused (someone else closed it); with it, the call is a no-op
+// retry. Callers hold issueMu and have read issue. Shared by CloseIssue and
+// CloseIssueWithEvidence (#965).
+// markerName and closedName word the two refusals, so the duplicate path's
+// error texts stay exactly what they were (review fc95 F1).
+func (p *Provider) commentOnceAndClose(ctx context.Context, repo string, number int, issue forge.Issue, marker, body, stateReason, markerName, closedName string) error {
+	path, err := issuePath(repo, number)
+	if err != nil {
+		return err
+	}
 	if issue.CommentCount > forge.MaxIssueComments {
-		return fmt.Errorf("forge: cannot verify duplicate marker beyond comment cap")
+		return fmt.Errorf("forge: cannot verify %s marker beyond comment cap", markerName)
 	}
 	comments, more, err := p.issueComments(ctx, repo, number)
 	if err != nil {
@@ -310,17 +333,9 @@ func (p *Provider) CloseIssue(ctx context.Context, repo string, number int, s fo
 		}
 	}
 	if issue.State == "closed" && !found {
-		return fmt.Errorf("forge: issue already closed without this duplicate reference")
+		return fmt.Errorf("forge: issue already closed without this %s", closedName)
 	}
 	if !found {
-		// Art 50 (GitHub #342): the explanation is agent-authored, so the comment
-		// carries the publication notice like every other forge publication. The
-		// marker leads the body, so the idempotency check above is unaffected.
-		notice := s.Notice
-		if notice.Text == "" {
-			notice = (*aidisclosure.Service)(nil).PublicationNotice()
-		}
-		body := aidisclosure.WithFooter(marker+"\nDuplicate of #"+strconv.Itoa(s.DuplicateOf)+".\n\n"+s.Explanation+"\n\nAutomated triage by Vornik.", notice)
 		if _, err = p.issueREST(ctx, http.MethodPost, path+"/comments", map[string]string{"body": p.withMark(ctx, body)}, nil); err != nil {
 			return err
 		}
@@ -328,7 +343,7 @@ func (p *Provider) CloseIssue(ctx context.Context, repo string, number int, s fo
 	if issue.State == "closed" {
 		return nil
 	}
-	_, err = p.issueREST(ctx, http.MethodPatch, path, map[string]string{"state": "closed", "state_reason": "not_planned"}, nil)
+	_, err = p.issueREST(ctx, http.MethodPatch, path, map[string]string{"state": "closed", "state_reason": stateReason}, nil)
 	return err
 }
 

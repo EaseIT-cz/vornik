@@ -5,13 +5,13 @@ sources:
     - path: internal/forge/github/github.go
       sha256: 466960e1c2eaeb34a2f9460c6b215fbae8cf095e5571099f751d78742c9088b8
     - path: internal/forge/issues.go
-      sha256: 26e007910abebbabf41b907c81741ae7d53680e9675bce1748785129f35e60c4
+      sha256: de4c4d3667e4a430903f5cf5d893d3216e492171ca1c1b50935d227351397bf7
     - path: internal/forge/github/issues.go
-      sha256: 854085558c5d8ecb7d18384e68f8a681947390b10989fb6b4d136bcf871135aa
+      sha256: 54753008a7ec643cc98669ae659de12e2a0943ee8c6d158c1036f2935445846f
     - path: internal/api/forge_issues.go
-      sha256: 4eb63a71b8ef21adf60cbf32b343e8fc7e5fdf27237f4cfa80dc2e62f7d2f311
+      sha256: 4d5e8a2d3a71171065605831f73206b4daf8b8ae7479690d3accfbf678b6458e
     - path: internal/registry/project_forge_issues.go
-      sha256: 029c58c95573956387d132eafa8f27bba404d90d1c6e4b89614f68285b7c60d9
+      sha256: a22c50e92ac8e7b3d68233e92c968f035aaa4af78a436cf6d59e6bec489ae4d7
 ---
 # Forge — GitHub automation
 
@@ -593,3 +593,69 @@ issue, labels and an explanation hash; it does not store the explanation text.
 The App needs Issues read for reports and Issues write for changes. Boot checks
 warn independently of Contents permissions; grant the required permission and
 reaccept the installation if the warning appears.
+
+### Weekly grooming: comments, release labels and approved closes
+
+A project can groom its tracker weekly without you. It adds missing labels,
+moves issues between release labels, leaves a dated status comment on every
+stale issue, and proposes closes you approve on your phone. The
+`housekeeping` project template does this for one repository on a Sunday
+evening reminder. Each write is bounded by the daemon, not by the model's
+instructions:
+
+```yaml
+forge:
+  provider: github
+  github:
+    use_registration: true          # the App registered on this install
+  issues:
+    repos: [acme/service]
+    labels_enabled: true
+    writes_without_approval: true   # see "Issue writes are unattended"
+    allowed_labels: [bug, enhancement, P1, P2, P3, "release:current", "release:next"]
+    removable_labels: ["release:current", "release:next"]
+    evidence_labels: ["release:current"]
+    max_label_writes_per_run: 60
+    comments_enabled: true
+    max_comments_per_run: 40
+    close_batches_enabled: true
+    max_close_proposals_per_run: 20
+    dry_run: true                   # write nothing until you have read a run
+```
+
+- **Moving a label.** `forge_move_label` takes one label off and puts one on.
+  It may take off only a label in `removable_labels` and put on only one in
+  `allowed_labels`, and it checks both before it changes anything. A priority,
+  a type or `security` can never be taken off this way.
+- **Evidence for a label.** Adding a label listed in `evidence_labels`, by any
+  tool, needs a `sha`. Vornik then checks GitHub: the commit must be on the
+  default branch and its message must cite the issue (`#N`). Otherwise it
+  refuses.
+- **Status comments.** `forge_add_comment` posts a comment under Vornik's own
+  first line, "Vornik weekly grooming, <date>:". It escapes every `@`, so it
+  notifies no one, ends with the AI-disclosure notice, and passes the same
+  safety scan as a close explanation. A task that has read another
+  repository through the forge tools may not comment.
+- **Caps.** Each run stops at its label-write and comment caps. Those writes
+  count against their caps, not against the task's budget of 100 forge reads,
+  so a run on a large tracker can finish its comments. A run that cannot read
+  its own write history refuses rather than guess.
+- **Closes wait for you.** No role gets a close tool. The run writes its close
+  proposals to a file, at most `max_close_proposals_per_run`. Vornik checks
+  each one: the repo, the reason, the duplicate it names, and a comment of at
+  most 1,000 characters that passes the safety scan. Each then appears in
+  your `/inbox` as its own approval, with the comment marked as
+  model-written. An issue proposed in the last four weeks is not
+  proposed again. When you approve a line, Vornik reads the issue again and
+  closes it with the comment and the AI-disclosure notice; a line you reject
+  stays open.
+- **Dry run.** With `dry_run: true` every write answers what it would have
+  done and changes nothing, and no close is put in your `/inbox`.
+- **What it counts.** `vornik_forge_grooming_writes_total{project, kind}`
+  counts labels added and moved, comments, refusals, dry-run writes and
+  errors.
+
+Text in an issue can still steer the run. It may pick a wrong allowed label,
+a move between the two release labels, or a badly worded comment. Each stays
+within its cap, visible on the issue and reversible. It cannot close
+anything.

@@ -24,6 +24,7 @@ const (
 // in deployments/grafana/dashboards/cost.json.
 type prometheusFailureSink struct {
 	failures *prometheus.CounterVec
+	missing  *prometheus.CounterVec // GDPR design §4.24
 }
 
 // NewPrometheusFailureSink registers the counter and returns a FailureSink.
@@ -53,19 +54,44 @@ func NewPrometheusFailureSink(registerer prometheus.Registerer) FailureSink {
 		},
 		[]string{"source"},
 	)
-	if err := registerer.Register(counter); err != nil {
+	missing := prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			// vornik_llm_usage_missing_recipient_total (GDPR design §4.24).
+			Namespace: metricNamespace,
+			Subsystem: metricSubsystem,
+			Name:      "missing_recipient_total",
+			Help: "Usage rows recorded without the provider that received the prompt, by source. " +
+				"Non-zero means a call site does not name its recipient, so a data subject's " +
+				"recipients report (Art 19) cannot list that call.",
+		},
+		[]string{"source"},
+	)
+	return &prometheusFailureSink{failures: registerOrReuse(registerer, counter), missing: registerOrReuse(registerer, missing)}
+}
+
+// registerOrReuse registers c, or returns the collector already registered
+// under its name; nil when registration fails otherwise, so the sink counts
+// nothing rather than failing startup. Losing the metric is bad; refusing to
+// boot over it is worse.
+func registerOrReuse(registerer prometheus.Registerer, c *prometheus.CounterVec) *prometheus.CounterVec {
+	if err := registerer.Register(c); err != nil {
 		var already prometheus.AlreadyRegisteredError
 		if errors.As(err, &already) {
 			if existing, ok := already.ExistingCollector.(*prometheus.CounterVec); ok {
-				return &prometheusFailureSink{failures: existing}
+				return existing
 			}
 		}
-		// Any other registration failure: return a sink that counts nothing rather
-		// than failing startup. Losing the metric is bad; refusing to boot over it
-		// is worse.
-		return &prometheusFailureSink{}
+		return nil
 	}
-	return &prometheusFailureSink{failures: counter}
+	return c
+}
+
+// MissingRecipient counts a usage row recorded without a recipient.
+func (p *prometheusFailureSink) MissingRecipient(source string) {
+	if p == nil || p.missing == nil {
+		return
+	}
+	p.missing.WithLabelValues(source).Inc()
 }
 
 func (p *prometheusFailureSink) Inc(source string) {

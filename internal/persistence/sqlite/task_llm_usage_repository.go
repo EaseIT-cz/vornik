@@ -50,13 +50,13 @@ func (r *TaskLLMUsageRepository) Record(ctx context.Context, u *persistence.Task
 			role, model, prompt_tokens, completion_tokens, iterations,
 			cost_usd, source, session_id, recorded_at,
 			cache_creation_tokens, cache_read_tokens, api_key_id, cache_hit,
-			tokens_estimated
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			tokens_estimated, recipient
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		u.ID, u.ProjectID, u.TaskID, u.ExecutionID, u.StepID,
 		u.Role, u.Model, u.PromptTokens, u.CompletionTokens, u.Iterations,
 		u.CostUSD, source, u.SessionID, sqliteTime(u.RecordedAt),
 		u.CacheCreationTokens, u.CacheReadTokens, u.APIKeyID, u.CacheHit,
-		u.TokensEstimated,
+		u.TokensEstimated, u.Recipient,
 	)
 	return err
 }
@@ -79,8 +79,8 @@ func (r *TaskLLMUsageRepository) Upsert(ctx context.Context, u *persistence.Task
 			role, model, prompt_tokens, completion_tokens, iterations,
 			cost_usd, source, session_id, recorded_at,
 			cache_creation_tokens, cache_read_tokens, api_key_id, cache_hit,
-			tokens_estimated
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			tokens_estimated, recipient
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET
 			prompt_tokens         = excluded.prompt_tokens,
 			completion_tokens     = excluded.completion_tokens,
@@ -91,12 +91,13 @@ func (r *TaskLLMUsageRepository) Upsert(ctx context.Context, u *persistence.Task
 			cache_read_tokens     = excluded.cache_read_tokens,
 			api_key_id            = excluded.api_key_id,
 			cache_hit             = excluded.cache_hit,
-			tokens_estimated      = excluded.tokens_estimated`,
+			tokens_estimated      = excluded.tokens_estimated,
+			recipient             = excluded.recipient`,
 		u.ID, u.ProjectID, u.TaskID, u.ExecutionID, u.StepID,
 		u.Role, u.Model, u.PromptTokens, u.CompletionTokens, u.Iterations,
 		u.CostUSD, source, u.SessionID, sqliteTime(u.RecordedAt),
 		u.CacheCreationTokens, u.CacheReadTokens, u.APIKeyID, u.CacheHit,
-		u.TokensEstimated,
+		u.TokensEstimated, u.Recipient,
 	)
 	return err
 }

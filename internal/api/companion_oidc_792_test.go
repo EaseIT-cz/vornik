@@ -161,6 +161,7 @@ func TestCompanionOIDC792_AcceptanceNegativesAreA401AtTheEndpoint(t *testing.T) 
 // limit applies to token requests under the bound key's id (design 27 §3).
 func TestCompanionOIDC792_LockoutAndPerKeyLimit(t *testing.T) {
 	o := newOIDC792(t)
+	freezeRateLimitClock(t) // #970: count a burst against one instant
 	o.f.srv.apiKeyLimiter = ratelimit.NewAPIKeyLimiter()
 	lock := newAuthFailureLimiter(3, time.Minute, time.Minute)
 	o.cfg.AuthFailures = lock

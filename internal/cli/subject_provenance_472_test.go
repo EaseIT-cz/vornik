@@ -57,3 +57,20 @@ func TestSubjectProvenance472_ExactlyOneSelector(t *testing.T) {
 	}
 	provenanceSubject, provenanceArtifact = "", ""
 }
+
+// GitHub #473 (GDPR design §4.24): provenance --subject also prints who
+// received calls built from the subject's rows.
+func TestSubjectProvenance473_PrintsTheRecipients(t *testing.T) {
+	var b bytes.Buffer
+	printReach(&b, datasubject.BuildReach([]datasubject.ReachCall{
+		{Recipient: "bedrock:aws/eu-central-1", Via: datasubject.ViaTask, At: time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC), Model: "m"},
+		{Recipient: "local", Via: datasubject.ViaTask, Model: "q"},
+		{Recipient: "", Via: datasubject.ViaTask, Model: "old"},
+	}))
+	out := b.String()
+	for _, want := range []string{"RECIPIENT", "bedrock:aws/eu-central-1", "task", "2026-11-20", "local calls: 1", "old", "upper bound"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+}

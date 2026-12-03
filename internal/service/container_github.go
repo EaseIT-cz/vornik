@@ -10,7 +10,6 @@ import (
 
 	"github.com/rs/zerolog"
 
-	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/forgeci"
 	"vornik.io/vornik/internal/forgereview"
 	"vornik.io/vornik/internal/github"
@@ -117,10 +116,13 @@ func buildGitHubChannelWithAllowedHosts(
 	return buildGitHubChannelRegistered(projects, taskCreatorFor, allowedHosts, logger, nil)
 }
 
-// githubRegisteredOpts makes the channel serve the instance's registered App
-// beside any hand-made projects (GitHub #800).
+// githubRegisteredOpts makes the channel serve the instance's registered
+// Apps beside any hand-made projects (GitHub #800, #975). apps is the App
+// set, App id to webhook secret; secret is one of them, which github.New
+// requires and the App set makes unused.
 type githubRegisteredOpts struct {
 	secret, apiBase string
+	apps            map[int64]string
 	onEvent         func(context.Context, github.InstallationEvent) error
 	onDrop          func(reason string)
 }
@@ -129,18 +131,68 @@ func (o *githubRegisteredOpts) apply(cfg *github.Config) error {
 	if o == nil {
 		return nil
 	}
-	if cfg.WebhookSecret != "" && cfg.WebhookSecret != o.secret {
-		return errors.New("a hand-made github_app project's webhook secret differs from the registered App's (" +
-			config.GitHubAppWebhookSecretCredential + "): one route serves one App; give the project the registered App or remove it")
-	}
 	if cfg.APIBaseURL != "" && strings.TrimRight(cfg.APIBaseURL, "/") != strings.TrimRight(o.apiBase, "/") && o.apiBase != "" {
 		return errors.New("a hand-made github_app project's api_base_url differs from the registered App's")
 	}
-	cfg.WebhookSecret, cfg.Registered, cfg.OnInstallationEvent, cfg.OnDrop = o.secret, true, o.onEvent, o.onDrop
+	if cfg.WebhookSecret == "" {
+		cfg.WebhookSecret = o.secret
+	}
+	cfg.Registered, cfg.OnInstallationEvent, cfg.OnDrop = true, o.onEvent, o.onDrop
 	if cfg.APIBaseURL == "" {
 		cfg.APIBaseURL = o.apiBase
 	}
 	return nil
+}
+
+// handMadeAppSet is the App set entries of hand-made github_app projects
+// served beside registered Apps (GitHub #975, review 2429 B1): each by its
+// own app_id with its own secret. A project with no app_id, or whose app_id
+// is a registered App's, is refused with the field named; two projects on
+// one App must share its secret.
+func handMadeAppSet(projects []*registry.Project, cfgs []github.Config, registered map[int64]string) (map[int64]string, error) {
+	out := map[int64]string{}
+	for i, p := range projects {
+		id, secret := cfgs[i].AppID, cfgs[i].WebhookSecret
+		if secret == "" {
+			return nil, fmt.Errorf("project %q github_app.webhook_secret_env: resolves to no secret", p.ID)
+		}
+		if id <= 0 {
+			return nil, fmt.Errorf("project %q github_app.app_id: required beside a registered GitHub App, so the webhook can tell the Apps apart", p.ID)
+		}
+		if _, ok := registered[id]; ok {
+			return nil, fmt.Errorf("project %q github_app.app_id: %d is a registered App; use use_registration: true instead of a hand-made block", p.ID, id)
+		}
+		if prev, ok := out[id]; ok && prev != secret {
+			return nil, fmt.Errorf("project %q github_app: webhook secret differs from another project on App %d; one App has one secret", p.ID, id)
+		}
+		out[id] = secret
+	}
+	return out, nil
+}
+
+// unionAppSets is the hand-made Apps' set with the registered Apps' laid
+// over it. A registered App wins an id a hand-made project also names (an
+// App registered after boot; review 0942 F2): its real deliveries verify, and
+// the hand-made project's are refused. collisions lists such ids so a reload
+// can say so.
+func unionAppSets(registered, handMade map[int64]string) map[int64]string {
+	out, _ := unionAppSetsReporting(registered, handMade)
+	return out
+}
+
+func unionAppSetsReporting(registered, handMade map[int64]string) (map[int64]string, []int64) {
+	out := make(map[int64]string, len(registered)+len(handMade))
+	for id, s := range handMade {
+		out[id] = s
+	}
+	var collisions []int64
+	for id, s := range registered {
+		if _, ok := handMade[id]; ok {
+			collisions = append(collisions, id)
+		}
+		out[id] = s
+	}
+	return out, collisions
 }
 
 // handMadeGitHubProjects are the projects whose own github_app block routes
@@ -165,7 +217,12 @@ func buildRegisteredOnly(reg *githubRegisteredOpts, allowedHosts []string, logge
 	if err := reg.apply(&cfg); err != nil {
 		return nil, err
 	}
-	return github.New(cfg)
+	ch, err := github.New(cfg)
+	if err != nil {
+		return nil, err
+	}
+	ch.SetAppSecrets(reg.apps)
+	return ch, nil
 }
 
 func buildGitHubChannelRegistered(
@@ -198,12 +255,22 @@ func buildGitHubChannelRegistered(
 			}
 		}
 		cfg.Logger = channelLogger(logger, "github-app", picked.ID)
+		var handMade map[int64]string
+		if reg != nil {
+			if handMade, err = handMadeAppSet([]*registry.Project{picked}, []github.Config{cfg}, reg.apps); err != nil {
+				return nil, []*registry.Project{picked}, err
+			}
+		}
 		if err := reg.apply(&cfg); err != nil {
 			return nil, []*registry.Project{picked}, fmt.Errorf("project %q github_app: %w", picked.ID, err)
 		}
 		ch, err := github.New(cfg)
 		if err != nil {
 			return nil, []*registry.Project{picked}, fmt.Errorf("project %q github_app: %w", picked.ID, err)
+		}
+		if reg != nil {
+			ch.SetHandMadeApps(handMade)
+			ch.SetAppSecrets(unionAppSets(reg.apps, handMade))
 		}
 		return ch, []*registry.Project{picked}, nil
 	}
@@ -221,13 +288,17 @@ func buildGitHubChannelRegistered(
 	baseCfg.HTTPClient = githubAPIClient(baseCfg.APIBaseURL, allowedHosts)
 	installs := make([]github.InstallationConfig, 0, len(enabled))
 	installs = append(installs, installationConfigFromConfigWithTaskCreator(first.ID, baseCfg, taskCreatorFor, first))
+	cfgs := []github.Config{baseCfg}
 
 	for _, p := range enabled[1:] {
 		cfg, err := resolveGitHubAppConfig(p)
 		if err != nil {
 			return nil, enabled, fmt.Errorf("project %q github_app: %w", p.ID, err)
 		}
-		if cfg.WebhookSecret != baseCfg.WebhookSecret {
+		cfgs = append(cfgs, cfg)
+		// Beside registered Apps the App set picks each project's App by id
+		// (#975), so projects on different Apps keep their own secrets.
+		if reg == nil && cfg.WebhookSecret != baseCfg.WebhookSecret {
 			return nil, enabled, fmt.Errorf("project %q github_app: WebhookSecret differs from project %q — every github-app project must share the same secret (one webhook URL on the GitHub App settings page)", p.ID, first.ID)
 		}
 		if cfg.APIBaseURL != baseCfg.APIBaseURL {
@@ -245,12 +316,22 @@ func buildGitHubChannelRegistered(
 		// carries no single project_id.
 		Logger: channelLogger(logger, "github-app", ""),
 	}
+	var handMade map[int64]string
+	if reg != nil {
+		if handMade, err = handMadeAppSet(enabled, cfgs, reg.apps); err != nil {
+			return nil, enabled, err
+		}
+	}
 	if err := reg.apply(&multiCfg); err != nil {
 		return nil, enabled, fmt.Errorf("github-app multi-installation channel: %w", err)
 	}
 	ch, err := github.New(multiCfg)
 	if err != nil {
 		return nil, enabled, fmt.Errorf("github-app multi-installation channel: %w", err)
+	}
+	if reg != nil {
+		ch.SetHandMadeApps(handMade)
+		ch.SetAppSecrets(unionAppSets(reg.apps, handMade))
 	}
 	fmt.Fprintf(os.Stderr, "vornik/service: github-app channel wired with %d installations: %s\n",
 		len(enabled), strings.Join(projectIDs(enabled), ","))

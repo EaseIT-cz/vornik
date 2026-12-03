@@ -18,12 +18,28 @@ import (
 // instance App key.
 var ErrInstanceKeyRefused = errors.New("github-app: this block's key is the instance's App key; a hand-made block may not use it (use use_registration)")
 
-var instanceKeyPath atomic.Value // string
+var instanceKeyPaths atomic.Pointer[func() []string]
 
-// SetInstanceAppKeyPath names the instance App key file the guard compares
-// against; "" turns the guard off. The service sets it at boot beside
-// registry.SetInstanceAppKeyPath.
-func SetInstanceAppKeyPath(path string) { instanceKeyPath.Store(path) }
+// SetInstanceAppKeyPath names one instance App key file the guard compares
+// against; "" turns the guard off.
+func SetInstanceAppKeyPath(path string) {
+	if path == "" {
+		instanceKeyPaths.Store(nil)
+		return
+	}
+	SetInstanceAppKeyPaths(func() []string { return []string{path} })
+}
+
+// SetInstanceAppKeyPaths sets the provider of every registered App's key path
+// (GitHub #975), read at every mint; nil turns the guard off. The service sets
+// it at boot beside registry.SetInstanceAppKeyPaths.
+func SetInstanceAppKeyPaths(fn func() []string) {
+	if fn == nil {
+		instanceKeyPaths.Store(nil)
+		return
+	}
+	instanceKeyPaths.Store(&fn)
+}
 
 // KeyHash is the SHA-256 of key bytes, hex.
 func KeyHash(b []byte) string {
@@ -39,16 +55,18 @@ func GuardKey(keyHash string, appBacked bool) error {
 	if appBacked || keyHash == "" {
 		return nil
 	}
-	path, _ := instanceKeyPath.Load().(string)
-	if path == "" {
+	fn := instanceKeyPaths.Load()
+	if fn == nil {
 		return nil
 	}
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return nil
-	}
-	if KeyHash(b) == keyHash {
-		return ErrInstanceKeyRefused
+	for _, path := range (*fn)() {
+		b, err := os.ReadFile(path) //nolint:gosec // the daemon's own key paths, set by the service
+		if err != nil || len(b) == 0 {
+			continue
+		}
+		if KeyHash(b) == keyHash {
+			return ErrInstanceKeyRefused
+		}
 	}
 	return nil
 }

@@ -79,3 +79,11 @@ type TelegramThreadRepository interface {
 	// Idempotent — calling on an already-closed row is a no-op.
 	MarkClosed(ctx context.Context, taskID string) error
 }
+
+// RestrictedMessageCounter counts a task's messages under an active Art 18
+// restriction (GitHub #989, GDPR design §4.27.2 item 1). Both drivers'
+// TaskMessageRepository implement it; a reader that withholds restricted
+// messages reports this count in their place.
+type RestrictedMessageCounter interface {
+	CountRestricted(ctx context.Context, taskID string) (int, error)
+}

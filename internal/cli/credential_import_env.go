@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"vornik.io/vornik/internal/version"
 
 	"github.com/spf13/cobra"
 
@@ -178,6 +179,16 @@ since it was read and the line's value is the stored one.`,
 			return err
 		}
 		out := cmd.OutOrStdout()
+		if edition != version.EditionEnterprise {
+			// GitHub #971: say so before planning anything; the daemon would
+			// refuse every name.
+			_, _ = fmt.Fprintln(out, "The operator credential store is an Enterprise Edition feature; on Community Edition "+
+				"secrets stay in the env files (vornikctl doctor's secrets_permissions checks that only you can read them).")
+			if credentialImportEnvApply {
+				return errors.New("nothing stored: the operator credential store is not part of this edition")
+			}
+			return nil
+		}
 		moves := plan.print(out)
 		if !credentialImportEnvApply {
 			_, _ = fmt.Fprintf(out, "\n%d name(s) would move. Nothing was written; run again with --apply.\n", moves)
@@ -195,12 +206,7 @@ since it was read and the line's value is the stored one.`,
 			}
 			return nil
 		})
-		_, _ = fmt.Fprintf(out, "\nstored %d credential(s): %s\n", len(stored), strings.Join(stored, ", "))
-		for _, r := range report {
-			_, _ = fmt.Fprintln(out, r)
-		}
-		_, _ = fmt.Fprintln(out, "The running daemon keeps the values it loaded, equal to the stored ones. "+
-			"A unit that lists these files as EnvironmentFile= reads them only at start; restart it to drop the old copies from its environment.")
+		printImportEnvResult(out, stored, report)
 		if len(report) > 0 {
 			return errors.New("some names were not moved; see above")
 		}
@@ -212,4 +218,20 @@ func init() {
 	credentialImportEnvCmd.Flags().BoolVar(&credentialImportEnvApply, "apply", false, "Store the credentials and remove the moved lines (default: print the plan only)")
 	credentialImportEnvCmd.Flags().StringVar(&credentialImportEnvConfig, "config", "", "Path to config.yaml (default: the daemon's search order)")
 	credentialCmd.AddCommand(credentialImportEnvCmd)
+}
+
+// printImportEnvResult prints what --apply stored and what it left. The
+// closing note about the running daemon prints only when a name was stored:
+// with none (every PUT refused, as on Community Edition) it was false
+// (GitHub #971).
+func printImportEnvResult(out io.Writer, stored, report []string) {
+	_, _ = fmt.Fprintf(out, "\nstored %d credential(s): %s\n", len(stored), strings.Join(stored, ", "))
+	for _, r := range report {
+		_, _ = fmt.Fprintln(out, r)
+	}
+	if len(stored) == 0 {
+		return
+	}
+	_, _ = fmt.Fprintln(out, "The running daemon keeps the values it loaded, equal to the stored ones. "+
+		"A unit that lists these files as EnvironmentFile= reads them only at start; restart it to drop the old copies from its environment.")
 }

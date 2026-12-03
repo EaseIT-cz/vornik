@@ -1,0 +1,17 @@
+{
+  "type": "function",
+  "function": {
+    "name": "forge_run_counts",
+    "description": "Count this run's own forge writes as the daemon recorded them: label writes and comments by operation and answer (ok, dry_run, refused, error), for one repository. Use these numbers for every write count you report; do not count your own calls. Reads Vornik's audit only: no GitHub call, no read budget.",
+    "parameters": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "repo": {
+          "type": "string",
+          "description": "Repository owner/name. Omit it to use the project's one forge repository."
+        }
+      }
+    }
+  }
+}

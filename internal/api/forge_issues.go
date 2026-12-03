@@ -48,7 +48,7 @@ type forgeIssueRequest struct {
 	Sha  string `json:"sha"`
 }
 
-var forgeIssueOperations = map[string]bool{"list_issues": false, "get_issue": false, "list_labels": false, "add_labels": true, "set_labels": true, "close_issue": true, "add_comment": true, "move_label": true}
+var forgeIssueOperations = map[string]bool{"list_issues": false, "get_issue": false, "list_labels": false, "add_labels": true, "set_labels": true, "close_issue": true, "add_comment": true, "move_label": true, forgeRunCountsOp: false}
 
 type forgeIssueAudit struct {
 	Operation       string   `json:"operation"`
@@ -79,6 +79,10 @@ func (s *Server) AgentForgeIssues(w http.ResponseWriter, r *http.Request) {
 	lock := s.forgeIssueTaskLock(actx.taskID)
 	lock.Lock()
 	defer lock.Unlock()
+	if req.Operation == forgeRunCountsOp {
+		s.serveForgeRunCounts(w, r, project, actx, req) // #986: no GitHub call
+		return
+	}
 	isWrite := forgeIssueOperations[req.Operation]
 	tool := "forge_" + req.Operation
 	audit := forgeIssueAudit{Operation: req.Operation, Repo: req.Repo, Number: req.Number, Labels: req.Labels, DuplicateOf: req.DuplicateOf}

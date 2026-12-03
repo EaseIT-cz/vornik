@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"net/http"
 
 	"vornik.io/vornik/internal/agentapi"
@@ -32,6 +33,21 @@ func (c *Container) agentAPIClient(projectID string, write bool, methods map[str
 			return c.agentServerClient(projectID, base, mcpOAuthHTTPTimeout)
 		}, // #560 M1c D5; #734; #740
 		Logger: c.Logger.With().Str("component", "agent-api").Str("project", projectID).Logger(),
+		// An API that signs in with OAuth 2.0 (GitHub #963, §6.14 item 8):
+		// the connector reads, refreshes and caches its token.
+		OAuthToken: func(ctx context.Context, pid, api string) (string, error) {
+			conn := c.mcpConnector()
+			ref, ok := c.mcpServerRef(pid, api)
+			if conn == nil || !ok {
+				return "", nil
+			}
+			return conn.CachedAccessToken(ctx, ref)
+		},
+		InvalidateOAuth: func(pid, api string) {
+			if conn := c.mcpConnector(); conn != nil {
+				conn.InvalidateToken(pid, api)
+			}
+		},
 	}
 }
 

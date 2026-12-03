@@ -289,18 +289,31 @@ func ReadSection(doc *persistence.ExtractedDocument, sectionID string) (string, 
 	if doc == nil {
 		return "", errors.New("document is nil")
 	}
-	if doc.StoragePath == "" {
-		return "", errors.New("document storage_path is empty")
-	}
-	path, err := safepath.JoinUnder(filepath.Join(doc.StoragePath, "sections"), sectionID+".md")
+	path, err := SectionPath(doc.StoragePath, sectionID)
 	if err != nil {
-		return "", fmt.Errorf("section %q: %w", sectionID, err)
+		return "", err
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return "", err
 	}
 	return string(data), nil
+}
+
+// SectionPath is the file of one section of a document stored at
+// storagePath: <storagePath>/sections/<sectionID>.md, refused when the id
+// traverses or the path resolves (through a symlink) outside the sections
+// directory. ReadSection and the GDPR document scan (GitHub #477) both use
+// it, so the on-disk layout and its guard are in one place.
+func SectionPath(storagePath, sectionID string) (string, error) {
+	if storagePath == "" {
+		return "", errors.New("document storage_path is empty")
+	}
+	path, err := safepath.JoinUnder(filepath.Join(storagePath, "sections"), sectionID+".md")
+	if err != nil {
+		return "", fmt.Errorf("section %q: %w", sectionID, err)
+	}
+	return path, nil
 }
 
 // writeProducedFiles persists extractor-emitted binaries (video keyframes)

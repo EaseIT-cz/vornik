@@ -24,6 +24,10 @@ import (
 // It states how many names it examined. Never a value.
 func (h *DoctorHandlers) checkCredentialsInEnvFiles(ctx context.Context) DoctorCheck {
 	const name = "credentials_in_env_files"
+	if h.credentialStoreAbsent {
+		return DoctorCheck{Name: name, Status: "SKIPPED", Message: credentialStoreEnterpriseOnly +
+			" On this edition secrets stay in the env files; secrets_permissions checks that only you can read them."}
+	}
 	path := h.configPath
 	if path == "" && h.configDir != "" {
 		path = filepath.Join(h.configDir, "config.yaml")
@@ -103,5 +107,19 @@ func (h *DoctorHandlers) storedCredentialReader() func(context.Context, string) 
 			return "", false
 		}
 		return string(v), true
+	}
+}
+
+// credentialStoreEnterpriseOnly is the one sentence Community operators are
+// told (GitHub #971, operator decision 2026-12-03).
+const credentialStoreEnterpriseOnly = "The operator credential store is an Enterprise Edition feature."
+
+// SetCredentialStoreAvailable records whether this edition has the operator
+// credential store (Enterprise). Without it the doctor neither advises
+// moving secrets into the store nor storing a credential to enable AI output
+// marking (GitHub #971). Not calling it keeps the Enterprise advice.
+func (h *DoctorHandlers) SetCredentialStoreAvailable(available bool) {
+	if h != nil {
+		h.credentialStoreAbsent = !available
 	}
 }

@@ -15,26 +15,37 @@
             <div class="bg-rose-900/30 border border-rose-700/50 rounded-xl p-3 text-rose-600 dark:text-rose-200 text-sm" role="alert">{{.Error}}</div>
             {{end}}
 
-            {{if .Registration.Registered}}
-            <section class="glass rounded-xl border border-dark-700 p-5 space-y-3" aria-labelledby="gh-app">
-                <h2 id="gh-app" class="text-base font-semibold text-gray-100">This instance's GitHub App</h2>
+            {{range .Apps}}
+            <section class="glass rounded-xl border border-dark-700 p-5 space-y-3" aria-label="GitHub App {{.Slug}}">
+                <h2 class="text-base font-semibold text-gray-100">GitHub App {{.Slug}}</h2>
                 <dl class="grid grid-cols-3 gap-2 text-sm">
-                    <dt class="text-gray-400">App</dt><dd class="col-span-2 font-mono">{{.Registration.Slug}} (id {{.Registration.AppID}})</dd>
-                    <dt class="text-gray-400">Owner</dt><dd class="col-span-2 font-mono">{{.Registration.Owner}}</dd>
-                    <dt class="text-gray-400">Key file</dt><dd class="col-span-2 font-mono break-all">{{.Registration.PrivateKeyPath}}</dd>
-                    <dt class="text-gray-400">Webhook secret</dt><dd class="col-span-2 font-mono">VORNIK_GITHUB_APP_WEBHOOK_SECRET <span class="text-gray-500 font-sans">(credential store)</span></dd>
+                    <dt class="text-gray-400">App</dt><dd class="col-span-2 font-mono">{{.Slug}} (id {{.AppID}})</dd>
+                    <dt class="text-gray-400">Owner</dt><dd class="col-span-2 font-mono">{{.Owner}}</dd>
+                    <dt class="text-gray-400">Key file</dt><dd class="col-span-2 font-mono break-all">{{.PrivateKeyPath}}</dd>
+                    <dt class="text-gray-400">Webhook secret</dt><dd class="col-span-2 font-mono">{{.WebhookSecretCredential}} <span class="text-gray-500 font-sans">(credential store)</span></dd>
+                    <dt class="text-gray-400">Accounts that may install it</dt><dd class="col-span-2 font-mono">{{if .AllowedAccounts}}{{range $i, $a := .AllowedAccounts}}{{if $i}}, {{end}}{{$a}}{{end}}{{else}}{{.Owner}} <span class="text-gray-500 font-sans">(the owner; set allowed_accounts in config.yaml to add others)</span>{{end}}</dd>
                 </dl>
                 {{if .InstallURL}}
                 <a href="{{.InstallURL}}" rel="noopener" class="v-btn v-btn--primary">Install on repositories</a>
                 {{end}}
-                {{if .Repos}}
+                <form method="post" action="/ui/github/forget" class="space-y-2 pt-2 border-t border-dark-700">
+                    <input type="hidden" name="app_id" value="{{.AppID}}">
+                    <label class="flex items-center gap-2 text-sm text-gray-300"><input type="checkbox" name="confirm" value="yes" required> Vornik stops using this App; its repositories stop being reviewed and their projects stay. The App stays on GitHub until I delete it there.</label>
+                    <button type="submit" class="v-btn v-btn--quiet">Forget this App</button>
+                </form>
+            </section>
+            {{end}}
+            {{if .Repos}}
+            <section class="glass rounded-xl border border-dark-700 p-5" aria-labelledby="gh-repos">
+                <h2 id="gh-repos" class="text-base font-semibold text-gray-100">Repositories</h2>
                 <table class="w-full text-sm mt-2">
-                    <caption class="text-left text-gray-400 pb-1">Repositories the App is installed on. To stop reviewing one, pause it here: deleting its project brings the project back within five minutes.</caption>
-                    <thead><tr class="text-left text-gray-400"><th class="py-1">Repository</th><th>Project</th><th>State</th><th></th></tr></thead>
+                    <caption class="text-left text-gray-400 pb-1">Repositories the Apps are installed on. To stop reviewing one, pause it here: deleting its project brings the project back within five minutes.</caption>
+                    <thead><tr class="text-left text-gray-400"><th class="py-1">Repository</th><th>App</th><th>Project</th><th>State</th><th></th></tr></thead>
                     <tbody>
                     {{range .Repos}}
                     <tr class="border-t border-dark-700">
                         <td class="py-1 font-mono">{{.Repo}}</td>
+                        <td class="font-mono">{{if .AppID}}{{.AppID}}{{else}}<span class="text-gray-500 font-sans">not yet confirmed</span>{{end}}</td>
                         <td class="font-mono">{{.ProjectID}}</td>
                         <td>{{.State}}</td>
                         <td class="text-right">
@@ -46,14 +57,14 @@
                     {{end}}
                     </tbody>
                 </table>
-                {{end}}
-                <form method="post" action="/ui/github/forget" class="space-y-2 pt-2 border-t border-dark-700">
-                    <label class="flex items-center gap-2 text-sm text-gray-300"><input type="checkbox" name="confirm" value="yes" required> Vornik stops using this App. It stays on GitHub until I delete it there.</label>
-                    <button type="submit" class="v-btn v-btn--quiet">Forget this App</button>
-                </form>
             </section>
+            {{end}}
+            {{if .Apps}}
+            <h2 class="text-base font-semibold text-gray-100">Create another GitHub App</h2>
+            <p class="text-sm text-gray-400">A private App installs only on its owner's account, so reviewing a personal account's repositories and an organisation's takes one App for each. Every App here must be on the same GitHub. GitHub asks for the new App's name: each App needs its own.</p>
             {{else}}
             <p class="text-sm text-gray-400">Create the GitHub App Vornik uses to review pull requests and answer issues. GitHub creates it with the right permissions and events; Vornik keeps its key and webhook secret. You then choose the repositories to install it on.</p>
+            {{end}}
             {{if .Problem}}
             <div class="bg-amber-900/30 border border-amber-700/50 rounded-xl p-3 text-amber-700 dark:text-amber-200 text-sm" role="alert">{{.Problem}}</div>
             {{else}}
@@ -68,7 +79,6 @@
                     <input type="url" name="enterprise_url" placeholder="https://github.example.com" autocomplete="off" class="mt-1 w-full px-2 py-1 rounded-md bg-dark-700 border border-control text-gray-200 font-mono text-sm"></label>
                 <button type="submit" class="v-btn v-btn--primary">Create GitHub App</button>
             </form>
-            {{end}}
             {{end}}
         </div>
     </main>

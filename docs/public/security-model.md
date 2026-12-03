@@ -609,7 +609,7 @@ flowchart TB
 - Credentials an assistant provides are sealed at rest with a key file the
   operator must back up; the doctor checks that the key opens them.
 - Operator credentials (values the configuration references as
-  `secret://NAME`) are sealed the same way. They are written from the
+  `secret://NAME`, Enterprise Edition only) are sealed the same way. They are written from the
   console's Credentials page, the MCP form, or `vornikctl credential` through
   the admin API, which takes an admin-class API key only and refuses when API
   authentication is off. The value is read once and never logged, echoed or

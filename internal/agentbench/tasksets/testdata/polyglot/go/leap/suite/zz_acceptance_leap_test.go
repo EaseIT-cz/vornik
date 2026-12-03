@@ -1,0 +1,23 @@
+package leap
+
+import "testing"
+
+func TestAcceptance_LeapYears(t *testing.T) {
+	for _, tc := range testCases {
+		t.Run(tc.description, func(t *testing.T) {
+			actual := IsLeapYear(tc.year)
+			if actual != tc.expected {
+				t.Fatalf("IsLeapYear(%d) = %t, want %t", tc.year, actual, tc.expected)
+			}
+		})
+	}
+}
+
+// Benchmark 400 years interval to get fair weighting of different years.
+func Benchmark400(b *testing.B) {
+	for b.Loop() {
+		for y := 1600; y < 2000; y++ {
+			IsLeapYear(y)
+		}
+	}
+}

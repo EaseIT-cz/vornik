@@ -106,7 +106,7 @@ func connectionsOf(p *ProjectState) []connection {
 		out = append(out, connection{project: p.ID, name: s.Name, url: s.URL, authRef: s.AuthRef, label: agentns.AccountOf(s.Account), oauth: s.OAuth})
 	}
 	for _, a := range p.APIs {
-		out = append(out, connection{project: p.ID, name: a.Name, url: a.BaseURL, authRef: a.AuthRef, label: agentns.AccountOf(a.Account)})
+		out = append(out, connection{project: p.ID, name: a.Name, url: a.BaseURL, authRef: a.AuthRef, label: agentns.AccountOf(a.Account), oauth: a.OAuth != nil})
 	}
 	return out
 }

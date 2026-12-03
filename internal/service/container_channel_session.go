@@ -6,7 +6,9 @@ package service
 // wiring blocks in container.go stay one-liners.
 
 import (
+	"context"
 	"sync"
+	"vornik.io/vornik/internal/persistence"
 
 	"github.com/prometheus/client_golang/prometheus"
 
@@ -61,5 +63,16 @@ func (c *Container) channelSessionPersister(kind string) *sessionstore.Persister
 	)
 	errs := c.channelSessionFence.counter()
 	p.OnFenceError = errs.Inc
+	// GitHub #990: a session under an Art 18 restriction goes to no model.
+	// Always wired: without a database the check fails, which withholds
+	// (fail closed; review 433a F1).
+	screen := &persistence.SQLRestrictionScreen{}
+	if c.DB != nil {
+		screen = persistence.NewSQLRestrictionScreen(c.DB)
+	}
+	p.Restricted = func(ctx context.Context, rowID string) (bool, error) {
+		got, err := screen.RestrictedLinkedRows(ctx, persistence.LinkedTableChannelSessions, []string{rowID})
+		return got[rowID], err
+	}
 	return p
 }

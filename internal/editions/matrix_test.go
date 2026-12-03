@@ -112,3 +112,25 @@ func TestCrossCheckRows_CleanEEFeatureWithEERow(t *testing.T) {
 		t.Errorf("consistent EE feature/row should be clean; got: %v", ms)
 	}
 }
+
+// GitHub #971 (operator decision 2026-12-03): the operator credential store
+// is Enterprise only. AI output marking is not: it is on in both editions
+// (Art 50 design §14.11, §14.12).
+func TestCredentialStoreIsEnterprise971(t *testing.T) {
+	want := map[string]bool{"Operator credential store": false}
+	for _, r := range Matrix() {
+		for k := range want {
+			if strings.HasPrefix(r.Capability, k) {
+				want[k] = true
+				if r.Community || !r.Enterprise {
+					t.Errorf("%q: community=%v enterprise=%v", r.Capability, r.Community, r.Enterprise)
+				}
+			}
+		}
+	}
+	for k, found := range want {
+		if !found {
+			t.Errorf("no matrix row for %q", k)
+		}
+	}
+}

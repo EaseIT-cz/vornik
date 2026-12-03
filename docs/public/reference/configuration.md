@@ -629,6 +629,8 @@ vornik reads its configuration from `config.yaml`. The keys below are the custom
 | `github_app_registration.html_url` | string | The App's page on GitHub; installing starts at <html_url>/installations/new. | — |
 | `github_app_registration.api_base_url` | string | GitHub's REST base for the App (empty: api.github.com; GitHub Enterprise: https://<host>/api/v3). | — |
 | `github_app_registration.private_key_path` | string | The App's private key file, written 0600 by the console. | — |
+| `github_app_registration.webhook_secret_credential` | string | The operator credential holding this App's webhook secret (default VORNIK_GITHUB_APP_WEBHOOK_SECRET for the single block, VORNIK_GITHUB_APP_WEBHOOK_SECRET_<app_id> for a list item). | — |
+| `github_app_registration.allowed_accounts` | list | GitHub logins (users or organisations) whose installations of this App are onboarded; empty means the App's owner only. | — |
 
 ## gateway
 

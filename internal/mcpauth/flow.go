@@ -230,13 +230,20 @@ func AuthorizationURL(md Metadata, creds ClientCredentials, redirectURI string, 
 		return "", err
 	}
 	q := u.Query()
+	for k, v := range md.AuthorizeParams {
+		q.Set(k, v)
+	}
 	q.Set("response_type", "code")
 	q.Set("client_id", creds.ID)
 	q.Set("redirect_uri", redirectURI)
 	q.Set("state", state)
 	q.Set("code_challenge", pkce.Challenge)
 	q.Set("code_challenge_method", "S256")
-	q.Set("resource", md.Resource)
+	if md.OmitResource {
+		q.Del("resource")
+	} else {
+		q.Set("resource", md.Resource)
+	}
 	if len(scopes) > 0 {
 		q.Set("scope", strings.Join(scopes, " "))
 	}
@@ -269,7 +276,7 @@ func ExchangeCode(ctx context.Context, client *http.Client, md Metadata, creds C
 		"code_verifier": {pkce.Verifier},
 		"resource":      {md.Resource},
 	}
-	return postToken(ctx, client, md.TokenEndpoint, creds, form)
+	return postToken(ctx, client, md, creds, withTokenParams(md, form), false)
 }
 
 // Refresh exchanges a refresh token for a new access token.
@@ -284,14 +291,29 @@ func Refresh(ctx context.Context, client *http.Client, md Metadata, creds Client
 		"client_id":     {creds.ID},
 		"resource":      {md.Resource},
 	}
-	return postToken(ctx, client, md.TokenEndpoint, creds, form)
+	return postToken(ctx, client, md, creds, withTokenParams(md, form), true)
+}
+
+// withTokenParams adds a provider's token parameters under the flow's own
+// (which win) and drops resource when the provider refuses it (GitHub #963).
+func withTokenParams(md Metadata, form url.Values) url.Values {
+	for k, v := range md.TokenParams {
+		if !form.Has(k) {
+			form.Set(k, v)
+		}
+	}
+	if md.OmitResource {
+		form.Del("resource")
+	}
+	return form
 }
 
 // postToken performs a token-endpoint request.
 //
 // Client authentication is client_secret_post rather than HTTP Basic: Slack's authorization
 // server accepts only the former (F1), and every server that takes Basic also takes post.
-func postToken(ctx context.Context, client *http.Client, endpoint string, creds ClientCredentials, form url.Values) (TokenResponse, error) {
+func postToken(ctx context.Context, client *http.Client, md Metadata, creds ClientCredentials, form url.Values, refresh bool) (TokenResponse, error) {
+	endpoint := md.TokenEndpoint
 	if client == nil {
 		client = http.DefaultClient
 	}
@@ -334,6 +356,10 @@ func postToken(ctx context.Context, client *http.Client, endpoint string, creds 
 			ErrAuthorizationServer, resp.StatusCode, oauthErrorSummary(redactRequest(raw, form)))
 	}
 
+	raw, err = unwrapTokenResponse(md, raw, refresh)
+	if err != nil {
+		return TokenResponse{}, err
+	}
 	var out struct {
 		AccessToken  string `json:"access_token"`
 		RefreshToken string `json:"refresh_token"`
@@ -359,6 +385,37 @@ func postToken(ctx context.Context, client *http.Client, endpoint string, creds 
 		tr.ExpiresAt = &exp
 	}
 	return tr, nil
+}
+
+// unwrapTokenResponse returns the object under md.TokenResponsePath, for a
+// provider that wraps its token response and answers errors with HTTP 200
+// and a non-zero status (Withings; GitHub #963). A non-zero status ends the
+// grant on a refresh (ErrInvalidGrant, so it is not retried) and fails the
+// sign-in on a code exchange. Only the status number is reported, never the
+// body, which can echo request parameters.
+func unwrapTokenResponse(md Metadata, raw []byte, refresh bool) ([]byte, error) {
+	if md.TokenResponsePath == "" {
+		return raw, nil
+	}
+	var outer map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &outer); err != nil {
+		return nil, fmt.Errorf("mcpauth: parse token response: %w", err)
+	}
+	var status json.Number
+	if s, ok := outer["status"]; ok {
+		_ = json.Unmarshal(s, &status)
+	}
+	if status != "" && status != "0" {
+		if refresh {
+			return nil, fmt.Errorf("%w: the provider answered status %s", ErrInvalidGrant, status)
+		}
+		return nil, fmt.Errorf("%w: the provider answered status %s", ErrAuthorizationServer, status)
+	}
+	inner, ok := outer[md.TokenResponsePath]
+	if !ok {
+		return nil, fmt.Errorf("%w: the token response has no %q object", ErrAuthorizationServer, md.TokenResponsePath)
+	}
+	return inner, nil
 }
 
 // oauthErrorCode extracts the RFC 6749 `error` field, or "" when the body is not an OAuth error.

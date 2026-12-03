@@ -97,8 +97,22 @@ func (f *fakeTextSearch) FindMentions(_ context.Context, q persistence.SubjectTe
 	}
 	f.queries = append(f.queries, q)
 	var out []persistence.SubjectTextMention
+	want, wantRow := q.Table, q.RowID
+	if want == "" {
+		want = persistence.TextTableMemoryChunks
+	}
+	if wantRow == "" {
+		wantRow = q.ChunkID
+	}
 	for _, m := range f.rows {
-		if q.ChunkID != "" && m.ChunkID != q.ChunkID {
+		// A row without a table is a memory chunk, as before #477.
+		if m.Table == "" {
+			m.Table = persistence.TextTableMemoryChunks
+		}
+		if m.RowID == "" {
+			m.RowID = m.ChunkID
+		}
+		if m.Table != want || (wantRow != "" && m.RowID != wantRow) {
 			continue
 		}
 		if !strings.Contains(strings.ToLower(m.Content), strings.ToLower(q.Term)) {
@@ -542,7 +556,7 @@ func TestSubjectResolve_Snippet(t *testing.T) {
 	if _, _, _, ok := snippet("nothing here", []string{"jane"}, 10); ok {
 		t.Error("an unlocatable match must withhold the snippet")
 	}
-	if row := textRow(persistence.SubjectTextMention{ChunkID: "c", Content: "nothing here"}, []string{"jane"}); !row.SnippetWithheld || row.CanConfirm {
+	if row := textRow("chunk", persistence.SubjectTextMention{ChunkID: "c", RowID: "c", Content: "nothing here"}, []string{"jane"}); !row.SnippetWithheld || row.CanConfirm {
 		t.Error("a candidate whose snippet is withheld must not be confirmable")
 	}
 	if l := newSearchLimiter(2, time.Minute); !l.allow("a", time.Unix(0, 0)) || !l.allow("a", time.Unix(1, 0)) ||

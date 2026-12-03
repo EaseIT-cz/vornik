@@ -1,0 +1,9 @@
+{
+ "pg-go-grade-school": "#956 stub rule: the stub does not build against its suite (invalid receiver type School)",
+ "pg-go-triangle": "#956 stub rule: the stub does not build against its suite (missing init expr for NaT)",
+ "pg-python-high-scores": "#956 stub rule: the suite uses latest, personal_best and personal_top_three, named in neither the seed nor the prompt",
+ "pg-python-kindergarten-garden": "#956 stub rule: the stub's Garden.__init__ takes fewer arguments than the suite passes",
+ "pg-python-two-fer": "#956 stub rule: the stub's two_fer takes a required argument the suite omits",
+ "pg-python-ledger": "#650: a refactoring exercise, the stub already passes its suite",
+ "pg-python-markdown": "#650: a refactoring exercise, the stub already passes its suite"
+}

@@ -29,7 +29,7 @@ func stubAppAPI973(t *testing.T, failRepos bool) *httptest.Server {
 				return
 			}
 			if r.URL.Query().Get("page") == "2" {
-				_, _ = w.Write([]byte(`[{"id":22}]`))
+				_, _ = w.Write([]byte(`[{"id":22,"account":{"login":"Org-B"}}]`))
 				return
 			}
 			// A full first page: the lister must ask for page 2.
@@ -37,7 +37,7 @@ func stubAppAPI973(t *testing.T, failRepos bool) *httptest.Server {
 			for i := range ids {
 				ids[i] = fmt.Sprintf(`{"id":%d}`, 1000+i)
 			}
-			ids[0] = `{"id":11}`
+			ids[0] = `{"id":11,"account":{"login":"me"}}`
 			_, _ = w.Write([]byte("[" + strings.Join(ids, ",") + "]"))
 		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/app/installations/"):
 			id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/app/installations/"), "/access_tokens")
@@ -69,6 +69,14 @@ func TestListAppInstallations973_ListsEveryPageAndRepository(t *testing.T) {
 	got, err := ListAppInstallations(context.Background(), srv.Client(), srv.URL, 7, key)
 	if err != nil {
 		t.Fatal(err)
+	}
+	// #972: each installation's account is read with it; one listed with
+	// none (here every id from 1000 on) has no entry.
+	if got.Accounts[11] != "me" || got.Accounts[22] != "Org-B" {
+		t.Fatalf("accounts = %v", got.Accounts)
+	}
+	if _, ok := got.Accounts[1000]; ok {
+		t.Fatal("an installation listed with no account got one")
 	}
 	if !got.Complete {
 		t.Fatalf("a listing with every call answered is not complete: %+v", got.Failed)

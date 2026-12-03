@@ -40,7 +40,7 @@
                             {{range .Rows}}
                             <tr class="hover:bg-dark-700/40 transition-colors">
                                 <td class="px-4 py-2 text-xs font-mono whitespace-nowrap">
-                                    <a class="text-brand-400 hover:text-brand-300" href="/ui/memory/operators/{{.OperatorID}}">{{.OperatorID}}</a>
+                                    <a class="text-brand-400 hover:text-brand-300" href="/ui/memory/operators/{{.OperatorID}}">{{.OperatorID}}</a>{{if .Restricted}} <span class="pill pill-nodot pill-danger ml-1" title="Linked to a data subject under an active Art 18 restriction: the assistant does not read or change it. Do not act on it.">restricted (Art 18)</span>{{end}}
                                 </td>
                                 <td class="px-4 py-2 text-xs text-gray-300 font-mono whitespace-nowrap">{{.Channel}}</td>
                                 <td class="px-4 py-2 text-xs text-gray-300">

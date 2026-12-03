@@ -3,7 +3,7 @@ sources:
     - path: internal/cli/agent_connect.go
       sha256: 82cc1f6af6734b6f1eadb94e2532b8016976c2a2af8b29f8fa7756ff126668fe
     - path: internal/agentadmin/admin_guidance.md
-      sha256: 4473a9ff001346afb7e3e381c602ebcec32e52586335d2fae393f1be7594dc02
+      sha256: 38c224d51edbcb552a4220e44cc46d22ed218fac9179faa820398659b98d2cf2
 ---
 # Acceptance check: an assistant sets up Vornik
 

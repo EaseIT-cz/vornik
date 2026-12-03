@@ -581,21 +581,46 @@ const leadThreadWindow = 50
 // loadLeadThread returns the task's newest leadThreadWindow messages, oldest
 // first, or nil when no repository is wired or the read fails (the lead then
 // plans from the step prompt alone, as before the conversational lifecycle).
-func (e *Executor) loadLeadThread(ctx context.Context, taskID string) []*persistence.TaskMessage {
+//
+// Messages under an active Art 18 restriction are left out in the SQL, and
+// the second return value counts them (GitHub #989, GDPR design §4.27.2
+// item 1): the count is the thread's, not the window's.
+func (e *Executor) loadLeadThread(ctx context.Context, taskID string) ([]*persistence.TaskMessage, int) {
 	if e.taskMessageRepo == nil {
-		return nil
+		return nil, 0
 	}
 	msgs, err := e.taskMessageRepo.List(ctx, persistence.TaskMessageFilter{
 		TaskID: taskID,
 		Limit:  leadThreadWindow,
 		// The newest, not the oldest (GitHub #464): the operator's latest
 		// directive must reach the lead on a thread longer than the window.
-		Newest: true,
+		Newest:             true,
+		WithholdRestricted: true,
 	})
 	if err != nil {
-		return nil
+		return nil, 0
 	}
-	return msgs
+	withheld := 0
+	if c, ok := e.taskMessageRepo.(persistence.RestrictedMessageCounter); ok {
+		if n, cerr := c.CountRestricted(ctx, taskID); cerr == nil {
+			withheld = n
+		}
+	}
+	if withheld > 0 {
+		e.logger.Info().Str("task_id", taskID).Int("withheld", withheld).
+			Msg("lead thread: messages under an Art 18 restriction withheld from the lead's prompt")
+	}
+	return msgs, withheld
+}
+
+// leadPromptWithWithheld appends the one withheld line when restricted
+// messages were left out of the lead's thread (GitHub #989), so the lead
+// knows its context is incomplete. The line carries no text and no id.
+func leadPromptWithWithheld(prompt string, withheld int) string {
+	if line := persistence.WithheldLine(withheld, "message(s)"); line != "" {
+		return prompt + "\n\n" + line + "\n"
+	}
+	return prompt
 }
 
 func (e *Executor) runLeadPlanning(
@@ -615,7 +640,7 @@ func (e *Executor) runLeadPlanning(
 	// when the conversational lifecycle is wired. Without it (legacy
 	// deployments) the lead sees only the original step prompt, same
 	// as before.
-	convoMsgs := e.loadLeadThread(ctx, task.ID)
+	convoMsgs, withheldMsgs := e.loadLeadThread(ctx, task.ID)
 	var scratchpad *persistence.TaskScratchpad
 	if e.taskScratchpadRepo != nil {
 		if sp, spErr := e.taskScratchpadRepo.Get(ctx, task.ID); spErr == nil {
@@ -655,7 +680,7 @@ func (e *Executor) runLeadPlanning(
 		e.attachLearnedRemediations(ctx, task, execution, recoveryContext)
 	}
 
-	leadPrompt := buildPlanningPromptWithContext(step.Prompt, plan.swarm, scratchpad, convoMsgs, recoveryContext)
+	leadPrompt := leadPromptWithWithheld(buildPlanningPromptWithContext(step.Prompt, plan.swarm, scratchpad, convoMsgs, recoveryContext), withheldMsgs)
 	if hintPrefix != "" {
 		// Prepend the operator-hint blocks consumed at the plan-step
 		// boundary so the lead sees them as instruction-shaped context

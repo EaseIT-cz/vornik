@@ -1,7 +1,7 @@
 ---
 sources:
     - path: internal/config/config.go
-      sha256: 5cd718a96a2209fa70231c7cfc9e983af58cca1e8b96e7f64c3a1ee4c532e02d
+      sha256: 033d6cadee4182a85d2403683c992dec0a91b733056982593bce5f1c7adfb7d7
     - path: internal/executor/executor.go
       sha256: b2b9d7128718147dba16e64e50f74ea7288f22ce5b569457735a8675776b2ae3
 ---
@@ -38,12 +38,17 @@ Write a `${NAME}` placeholder instead of the value. When the configuration
 loads, each placeholder resolves from the first of:
 
 1. the daemon's environment, when it holds a non-empty value;
-2. the **credential store**: the operator credential named `NAME`, stored
-   encrypted with the store key (`secrets/store.key`);
+2. the **credential store** (Enterprise Edition): the operator credential
+   named `NAME`, stored encrypted with the store key (`secrets/store.key`);
 3. nothing: the value is empty.
 
-Store a value in the credential store from a shell (the value is read from
-standard input, never an argument), or on the console's Credentials page:
+The credential store is an Enterprise Edition feature. On Community Edition a
+placeholder resolves from the environment and the env files below, and
+`vornikctl doctor` checks that only you can read those files (check
+`secrets_permissions`).
+
+On Enterprise, store a value from a shell (the value is read from standard
+input, never an argument), or on the console's Credentials page:
 
 ```bash
 printf '%s' "$WEATHER_KEY" | vornikctl credential set WEATHER_API_KEY
@@ -76,12 +81,13 @@ A variable already present and non-empty in the real environment always wins,
 so an explicit `export` or a systemd `EnvironmentFile` still overrides these
 files. Earlier entries in the list win over later ones.
 
-These files are plaintext. To move the secrets your configuration uses into
-the store, run `vornikctl credential import-env`: it lists each name it would
+These files are plaintext. On Enterprise, to move the secrets your
+configuration uses into the store, run `vornikctl credential import-env`: it lists each name it would
 move and each it leaves, with the reason, and never prints a value. Run it
 again with `--apply` to store them and remove their lines. Names the
 `database:` block uses stay on disk. `vornikctl doctor` reports the secrets
-still in a file (check `credentials_in_env_files`).
+still in a file (check `credentials_in_env_files`). On Community, the command
+says the store is not part of the edition and changes nothing.
 
 If a required setting comes out empty because its placeholder had nothing to
 resolve to, the error names the variables involved:

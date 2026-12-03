@@ -32,16 +32,22 @@ const (
 // A caller may bind from a partial listing but unbind only from a complete
 // one (review 0559 F1).
 type AppListing struct {
+	// AppID is the listed App (GitHub #975): the reconciler's caught-up
+	// events carry it, and it judges only that App's bindings.
+	AppID         int64
 	Installations map[int64][]string
-	Failed        map[int64]bool
-	Complete      bool
+	// Accounts is each installation's account login (GitHub #972); an
+	// installation missing here was listed with no account.
+	Accounts map[int64]string
+	Failed   map[int64]bool
+	Complete bool
 }
 
 // ListAppInstallations lists the App's installations (App JWT) and each
 // one's repositories (an installation token minted for the listing). An
 // error means the App-level listing failed and nothing may be concluded.
 func ListAppInstallations(ctx context.Context, httpClient *http.Client, apiBaseURL string, appID int64, key *rsa.PrivateKey) (AppListing, error) {
-	out := AppListing{Installations: map[int64][]string{}, Failed: map[int64]bool{}}
+	out := AppListing{AppID: appID, Installations: map[int64][]string{}, Failed: map[int64]bool{}, Accounts: map[int64]string{}}
 	if apiBaseURL == "" {
 		apiBaseURL = defaultAPIBaseURL
 	}
@@ -55,13 +61,19 @@ func ListAppInstallations(ctx context.Context, httpClient *http.Client, apiBaseU
 			return out, fmt.Errorf("github-app: installations listing exceeds %d pages", maxListPages)
 		}
 		var items []struct {
-			ID int64 `json:"id"`
+			ID      int64 `json:"id"`
+			Account struct {
+				Login string `json:"login"`
+			} `json:"account"`
 		}
 		if err := getJSON(ctx, httpClient, fmt.Sprintf("%s/app/installations?per_page=%d&page=%d", apiBaseURL, listPerPage, page), "Bearer "+jwt, &items); err != nil {
 			return out, fmt.Errorf("github-app: list installations: %w", err)
 		}
 		for _, it := range items {
 			ids = append(ids, it.ID)
+			if it.Account.Login != "" {
+				out.Accounts[it.ID] = it.Account.Login
+			}
 		}
 		if len(items) < listPerPage {
 			break

@@ -52,6 +52,8 @@ func Matrix() []Row {
 		{Capability: "Learning / “Instinct” layer (learned budgets)", Enterprise: true, FeatureID: "instinct"},
 		{Capability: "Clustering / horizontal scale", Enterprise: true, FeatureID: "cluster"},
 		{Capability: "Admin suite", Enterprise: true},
+		// GitHub #971 (operator decision 2026-12-03).
+		{Capability: "Operator credential store (`vornikctl credential`, the console's Credentials page)", Enterprise: true},
 		{Capability: "Memory firewall", Community: true, Enterprise: true /* FeatureID OMITTED — CrossCheck-exempt; gated at runtime, not via featuredoctor (see TestMemoryFirewallIsCommunity) */},
 		{Capability: "OIDC / SSO", Enterprise: true},
 		{Capability: "Log shipping (Logship)", Enterprise: true},

@@ -35,15 +35,28 @@ func buildAIMarker(ctx context.Context, st *secretstore.Store, ledger aimark.Led
 	return aimark.NewMarker(signer, ledger, release, logger, prometheus.DefaultRegisterer)
 }
 
-// aiMarker builds the container's marker once, from the secret store loaded
-// at start. A store created later (the first credential entry) takes effect
-// at the next start.
+// aiMarker builds the container's marker once, at start. It takes the store
+// through secretStoreForWrite, so a missing master key is created then, on
+// both editions (Art 50 design §14.12, GitHub #971): Community has no
+// operator credential store to create it. The same refusal holds: agent
+// credential rows with an unusable key create nothing and marking stays off.
 func (c *Container) aiMarker() *aimark.Marker {
 	c.aiMarkerOnce.Do(func() {
-		c.ensureSecretStore()
-		c.secretStoreMu.Lock()
-		st := c.secretStore
-		c.secretStoreMu.Unlock()
+		var st *secretstore.Store
+		if c.ConfigPath == "" {
+			// No config path, no secrets dir to create the key in (a test
+			// container): load only, never write a key into the working
+			// directory.
+			c.ensureSecretStore()
+			c.secretStoreMu.Lock()
+			st = c.secretStore
+			c.secretStoreMu.Unlock()
+		} else {
+			var err error
+			if st, err = c.secretStoreForWrite(); err != nil {
+				c.Logger.Warn().Err(err).Msg("AI output marking: the secret store key could not be loaded or created")
+			}
+		}
 		var ledger aimark.Ledger
 		if c.repos != nil && c.repos.AIOutputMarks != nil {
 			ledger = c.repos.AIOutputMarks
@@ -52,7 +65,7 @@ func (c *Container) aiMarker() *aimark.Marker {
 		defer cancel()
 		c.aiMarkerVal = buildAIMarker(ctx, st, ledger, c.Version, &c.Logger)
 		if c.aiMarkerVal == nil {
-			c.Logger.Warn().Msg("AI output marking (EU AI Act Art 50(2)) is off: no secret store key; generated output is sent unmarked until one exists and the daemon restarts")
+			c.Logger.Warn().Msg("AI output marking (EU AI Act Art 50(2)) is off: the secret store key could not be loaded or created (see the doctor's secret_store_key); generated output is sent unmarked")
 		}
 	})
 	return c.aiMarkerVal

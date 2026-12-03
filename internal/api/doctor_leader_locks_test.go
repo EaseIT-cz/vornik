@@ -324,3 +324,26 @@ func TestDaemonLeaderLockDoubles_StateTheMissContract(t *testing.T) {
 			return stubLeaderLocks{}.DeleteExpired(ctx, "absent", time.Now())
 		})
 }
+
+// GitHub #909 item 7 (found 2026-12-03 at e2e-lane: managed-upgrade on a real
+// RPM and systemd rolled back because the held new version's doctor reported
+// this check ERROR). The previous process's leader locks expire while the new
+// version is held, since a held daemon starts no elector (deploy idle gate
+// design §13.15): WARNING while held, ERROR once released.
+func TestCheckLeaderLocksHealth_HeldExpiredRowWarns(t *testing.T) {
+	now := time.Now()
+	rows := []*persistence.DaemonLeaderLock{
+		{WorkerID: "scheduler", HolderID: "host-old:1:abc", RenewedAt: now.Add(-2 * time.Minute), ExpiresAt: now.Add(-time.Minute)},
+	}
+	rig := &holdRig{rel: &fakeReleaser{}, audit: &holdAuditRepo{}, timers: &fakeTimers{}, now: hold586Since.Add(time.Minute)}
+	held := newHoldServer(rig, holdInfo586())
+	h := &DoctorHandlers{leaderLockRepo: &stubLockRepo{rows: rows}, server: held}
+	got := h.checkLeaderLocksHealth()
+	if got.Status != "WARNING" || !strings.Contains(got.Message, "held") {
+		t.Errorf("held: status %q message %q, want WARNING naming the hold", got.Status, got.Message)
+	}
+	unheld := &DoctorHandlers{leaderLockRepo: &stubLockRepo{rows: rows}}
+	if got := unheld.checkLeaderLocksHealth(); got.Status != "ERROR" {
+		t.Errorf("unheld: status %q, want ERROR", got.Status)
+	}
+}

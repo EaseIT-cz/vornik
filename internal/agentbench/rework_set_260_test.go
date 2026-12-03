@@ -1,9 +1,10 @@
 package agentbench
 
 // GitHub #260, #790 (agent benchmark design, amendment "the first unreleased
-// set is a rework tier"): the first unreleased task set loads, and every task
-// is a dev-pipeline exploratory task with one target and an acceptance suite.
-// Absent in a Community checkout, where the export removes the directory.
+// set is a rework tier"): the rework set loads, and every task is a
+// dev-pipeline exploratory task with one target and an acceptance suite.
+// Published since GitHub #998 (public agent benchmark design §2.2): it ships
+// in the Community checkout too.
 
 import (
 	"encoding/json"
@@ -12,11 +13,8 @@ import (
 )
 
 func TestReworkSet260_LoadsAndIsWellFormed(t *testing.T) {
-	const path = "tasksets/unreleased/dev-swarm-rework-2026.json"
+	const path = "tasksets/dev-swarm-rework-2026.json"
 	raw, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		t.Skip("no unreleased set in this checkout")
-	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -27,8 +25,8 @@ func TestReworkSet260_LoadsAndIsWellFormed(t *testing.T) {
 	if err := ValidateTaskTargets(tasks, true); err != nil {
 		t.Fatalf("targets: %v", err)
 	}
-	if !IsUnreleasedTaskSet(path) {
-		t.Fatal("the set is not recognised as unreleased (#790)")
+	if IsUnreleasedTaskSet(path) {
+		t.Fatal("the rework set is published since #998")
 	}
 	if len(tasks) < 6 {
 		t.Fatalf("%d tasks, want at least 6", len(tasks))

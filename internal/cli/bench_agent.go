@@ -241,7 +241,7 @@ func init() {
 		"where to write the run journal")
 	benchAgentRunCmd.Flags().StringVar(&benchAgentRunID, "run-id", "", "identifier for this run")
 	benchAgentRunCmd.Flags().BoolVar(&benchAgentPublishedTaskSet, "published-task-set", false,
-		"run a release gate on a published task set (outside tasksets/unreleased/); the journal records it")
+		"deprecated, does nothing: every task set is published, and a gate run records that itself")
 	benchAgentRunCmd.Flags().StringVar(&benchAgentPhase, "phase", "",
 		"\"warmup\" for a learning study's warm-up pass: journaled, and refused by every scoring reader "+
 			"unless --include-warmup")
@@ -702,7 +702,7 @@ func runBenchAgentRun(cmd *cobra.Command, _ []string) error {
 	}
 	journal, err := r.Run(cmd.Context(), agentbench.RunConfig{
 		Phase:            benchAgentPhase,
-		TaskSetPublished: benchAgentPublishedTaskSet && preReg.ReleaseGateEnabled(),
+		TaskSetPublished: preReg.ReleaseGateEnabled() && (benchAgentPublishedTaskSet || releaseTaskSetPublished(benchAgentTaskSetPath, benchAgentTaskSetFull)),
 		RunID:            benchAgentRunID,
 		Arm:              arm,
 		Scope:            agentRunScope(),
@@ -1674,9 +1674,6 @@ func validateReleaseRunInputs(pre agentbench.PreRegistration, arm agentbench.Arm
 	if benchAgentCalibrationPath == "" || benchAgentNoiseFloorPath == "" || benchAgentGatePolicyPath == "" {
 		return fmt.Errorf("release pre-registration requires --calibration, --noise-floor, and --gate-policy")
 	}
-	if err := releaseTaskSetsUnreleased(benchAgentPublishedTaskSet, benchAgentTaskSetPath, benchAgentTaskSetFull); err != nil {
-		return err
-	}
 	calibration, noise, policy, err := loadReleaseArtifacts()
 	if err != nil {
 		return err
@@ -2085,19 +2082,17 @@ func verifyModelWindow(ctx context.Context, cmd *cobra.Command) error {
 // releaseTaskSetsUnreleased refuses a release-gate run whose task files are
 // published, that is outside tasksets/unreleased/ (GitHub #790), unless
 // --published-task-set, which stamps the journal instead.
-func releaseTaskSetsUnreleased(publishedOK bool, paths ...string) error {
-	if publishedOK {
-		return nil
-	}
+// releaseTaskSetPublished reports whether any of the run's task sets is
+// published (outside tasksets/unreleased/). Every set is published at cut
+// since GitHub #998 (public agent benchmark design §2.2), so a gate run is no
+// longer refused on one; the journal records it (TaskSetPublished) instead.
+func releaseTaskSetPublished(paths ...string) bool {
 	for _, p := range paths {
-		if strings.TrimSpace(p) == "" || agentbench.IsUnreleasedTaskSet(p) {
-			continue
+		if strings.TrimSpace(p) != "" && !agentbench.IsUnreleasedTaskSet(p) {
+			return true
 		}
-		return fmt.Errorf("release gate refused: %s is a published task set (outside tasksets/unreleased/), "+
-			"and a model trained after it was published may have seen it; run on an unreleased set, "+
-			"or pass --published-task-set to run anyway and record that in the journal", p)
 	}
-	return nil
+	return false
 }
 
 // resolvableLine is the report's resolvable-delta row, naming the α the run

@@ -154,6 +154,10 @@ type RedactDeps struct {
 	// chat_audit_log and task_messages REDACTs deferred, as before 5d-1.
 	// Transcripts need no Rewriter: they are masked deterministically (O-5d-1).
 	Transcripts TranscriptRedactor
+	// Profiles is the operator-profile store for the masking redaction of a
+	// shared link (GitHub #990, §4.28.7). Nil leaves operator_profile REDACTs
+	// deferred with reasonNoRedactionPath.
+	Profiles ProfileRedactor
 	// Now dates the tombstone; nil is time.Now.
 	Now func() time.Time
 }

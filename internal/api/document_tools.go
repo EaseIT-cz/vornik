@@ -46,6 +46,10 @@ var documentToolNames = []string{
 type DocumentToolDeps struct {
 	Repo         persistence.ExtractedDocumentRepository
 	ArtifactRepo persistence.ArtifactRepository
+	// Restrictions is the database the Art 18 check reads (GitHub #989):
+	// a document linked to a restricted subject is refused to the agent.
+	// Nil refuses every read: the check fails closed.
+	Restrictions persistence.DBTX
 }
 
 // DocumentToolProvider implements the built-in MCP tool catalog.
@@ -408,6 +412,20 @@ func (p *DocumentToolProvider) lookupDoc(ctx context.Context, projectID, artifac
 		// project-scope check above, but the artifact row could in
 		// principle be repointed across projects via a migration bug.
 		return nil, fmt.Errorf("extracted document %q is scoped to a different project", doc.ID)
+	}
+	// GitHub #989 (GDPR design §4.27.2 item 2): the tools hand the document
+	// to a model, so a document under an Art 18 restriction is refused
+	// whole (its outline and metadata are personal data too). No database
+	// to check, or a failed check, refuses as well (review ca91 F5).
+	if p.deps.Restrictions == nil {
+		return nil, errors.New("restriction check unavailable: document not read")
+	}
+	restricted, err := persistence.LinkedRowRestricted(ctx, p.deps.Restrictions, persistence.TextTableExtractedDocuments, doc.ID)
+	if err != nil {
+		return nil, fmt.Errorf("restriction check: %w", err)
+	}
+	if restricted {
+		return nil, errors.New("this document is restricted under Art 18 and cannot be read")
 	}
 	return doc, nil
 }

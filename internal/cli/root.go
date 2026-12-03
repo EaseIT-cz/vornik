@@ -68,9 +68,15 @@ func quietExitsEverywhere(c *cobra.Command) {
 	if run := c.RunE; run != nil {
 		cmd := c
 		c.RunE = func(cc *cobra.Command, args []string) error {
+			// #969: RunE runs only after cobra parsed the flags and checked the
+			// arguments, so any error from here is a runtime error (a daemon
+			// that cannot be reached, an HTTP error): it prints "Error:" and
+			// its message, never the usage text, which reads as a mistyped
+			// command. A usage error comes from cobra before RunE and keeps it.
+			cmd.SilenceUsage = true
 			err := run(cc, args)
 			if err != nil && err.Error() == "" {
-				cmd.SilenceErrors, cmd.SilenceUsage = true, true
+				cmd.SilenceErrors = true
 			}
 			return err
 		}

@@ -133,17 +133,37 @@ func (s *Server) ListTaskMessages(w http.ResponseWriter, r *http.Request) {
 	if v := q.Get("kind"); v != "" {
 		filter.MessageKinds = strings.Split(v, ",")
 	}
+	// GitHub #989 (GDPR design §4.27.2 item 1): an agent's task key hands
+	// the thread to a model, so messages under an Art 18 restriction are
+	// withheld in the SQL and counted; an operator key still reads them.
+	filter.WithholdRestricted = isTaskScopedKey(r)
 	msgs, err := s.taskMessageRepo.List(r.Context(), filter)
 	if err != nil {
 		s.logger.Error().Err(err).Str("taskId", taskID).Msg("ListTaskMessages: List failed")
 		respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to list messages")
 		return
 	}
-	respondJSON(w, http.StatusOK, map[string]any{
+	body := map[string]any{
 		"taskId":   taskID,
 		"messages": msgs,
 		"count":    len(msgs),
-	})
+	}
+	if !filter.WithholdRestricted {
+		if ids := s.restrictedMessageIDs(r.Context(), msgs); len(ids) > 0 {
+			body["restrictedIds"] = ids
+		}
+	}
+	if filter.WithholdRestricted {
+		if c, ok := s.taskMessageRepo.(persistence.RestrictedMessageCounter); ok {
+			if n, cerr := c.CountRestricted(r.Context(), taskID); cerr == nil && n > 0 {
+				body["withheld"] = n
+				body["withheldNote"] = persistence.WithheldLine(n, "message(s)")
+				s.logger.Info().Str("task_id", taskID).Int("withheld", n).
+					Msg("task messages: messages under an Art 18 restriction withheld from an agent's read")
+			}
+		}
+	}
+	respondJSON(w, http.StatusOK, body)
 }
 
 // ----------------------------------------------------------------

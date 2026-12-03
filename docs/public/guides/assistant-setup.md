@@ -7,7 +7,7 @@ sources:
     - path: internal/agentadmin/harness.go
       sha256: 769bbb380005cce2f52c94afeeedb369483a8ba2575c1d38298f4150c3f2fdc5
     - path: internal/agentadmin/admin_guidance.md
-      sha256: 4473a9ff001346afb7e3e381c602ebcec32e52586335d2fae393f1be7594dc02
+      sha256: 38c224d51edbcb552a4220e44cc46d22ed218fac9179faa820398659b98d2cf2
 ---
 # Let your assistant set up Vornik
 
@@ -16,6 +16,7 @@ You can let an AI assistant (Hermes, Claude Desktop, Claude Code or Codex) build
 Vornik is the safety harness around it:
 
 - **The assistant never sees a credential.** When a service needs a password, token or sign-in, the assistant asks Vornik for it. You enter the value, or sign in, **on your own phone**, and Vornik stores it where the assistant cannot read it.
+- **A REST API whose sign-in expires works too.** Services such as Withings and Google's health APIs issue OAuth 2.0 tokens that expire within hours. You register an app with the provider and give the assistant its client id. The approval names every host involved: the API, the page where you sign in, and the host the app's client secret is sent to. You enter the client secret and then sign in, both on your phone. Vornik stores the token and renews it before it expires; the assistant never sees either.
 - **A stored credential is checked, not assumed.** After you enter one, the assistant can ask Vornik to test that connection. Vornik makes one read-only request with the credential and tells the assistant only whether the service answered and accepted it, never what the service sent back.
 - **Nothing that widens its reach happens without you.** Each of these is an approval request on your phone, worded plainly:
   - connecting a service;

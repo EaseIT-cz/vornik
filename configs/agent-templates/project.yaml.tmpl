@@ -77,6 +77,39 @@ apis:
 {{- if .Prefix}}
       prefix: {{q .Prefix}}
 {{- end}}
+{{- else if .OAuth}}
+    auth:
+      oauth:
+        authorization_endpoint: {{q .OAuth.AuthorizationEndpoint}}
+        token_endpoint: {{q .OAuth.TokenEndpoint}}
+{{- if .OAuth.Scopes}}
+        scopes:
+{{- range .OAuth.Scopes}}
+          - {{q .}}
+{{- end}}
+{{- end}}
+        client_id: {{q .OAuth.ClientID}}
+{{- if .OAuth.ClientSecretFrom}}
+        client_secret_from: {{q .OAuth.ClientSecretFrom}}
+{{- end}}
+{{- if .OAuth.SendResource}}
+        send_resource: true
+{{- end}}
+{{- if .OAuth.AuthorizeParams}}
+        authorize_params:
+{{- range $k, $v := .OAuth.AuthorizeParams}}
+          {{q $k}}: {{q $v}}
+{{- end}}
+{{- end}}
+{{- if .OAuth.TokenParams}}
+        token_params:
+{{- range $k, $v := .OAuth.TokenParams}}
+          {{q $k}}: {{q $v}}
+{{- end}}
+{{- end}}
+{{- if .OAuth.TokenResponsePath}}
+        token_response_path: {{q .OAuth.TokenResponsePath}}
+{{- end}}
 {{- end}}
     methods:
 {{- range .Methods}}

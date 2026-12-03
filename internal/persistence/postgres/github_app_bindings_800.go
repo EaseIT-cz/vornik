@@ -36,11 +36,13 @@ func (s ghTx) PruneDeliveries(ctx context.Context, before time.Time) error {
 	return mapDBError(err)
 }
 
-const ghRepoCols = `repo, installation_id, project_id, state, created_at, updated_at`
+const ghRepoCols = `repo, installation_id, project_id, state, created_at, updated_at, app_id`
 
 func scanGHRepo(sc interface{ Scan(...any) error }) (persistence.GitHubAppRepo, error) {
 	var r persistence.GitHubAppRepo
-	err := sc.Scan(&r.Repo, &r.InstallationID, &r.ProjectID, &r.State, &r.CreatedAt, &r.UpdatedAt)
+	var app sql.NullInt64
+	err := sc.Scan(&r.Repo, &r.InstallationID, &r.ProjectID, &r.State, &r.CreatedAt, &r.UpdatedAt, &app)
+	r.AppID = app.Int64
 	return r, err
 }
 
@@ -77,16 +79,16 @@ func (s ghTx) ReposOfInstallation(ctx context.Context, id int64) ([]persistence.
 }
 
 func (s ghTx) UpsertRepo(ctx context.Context, r persistence.GitHubAppRepo) error {
-	_, err := s.x.ExecContext(ctx, `INSERT INTO github_app_repositories (`+ghRepoCols+`) VALUES ($1, $2, $3, $4, $5, $6)
+	_, err := s.x.ExecContext(ctx, `INSERT INTO github_app_repositories (`+ghRepoCols+`) VALUES ($1, $2, $3, $4, $5, $6, $7)
 		ON CONFLICT (repo) DO UPDATE SET installation_id = EXCLUDED.installation_id, project_id = EXCLUDED.project_id,
-		state = EXCLUDED.state, updated_at = EXCLUDED.updated_at`,
-		r.Repo, r.InstallationID, r.ProjectID, r.State, r.CreatedAt, r.UpdatedAt)
+		state = EXCLUDED.state, updated_at = EXCLUDED.updated_at, app_id = EXCLUDED.app_id`,
+		r.Repo, r.InstallationID, r.ProjectID, r.State, r.CreatedAt, r.UpdatedAt, persistence.GitHubAppNullableID(r.AppID))
 	return mapDBError(err)
 }
 
 func (s ghTx) InsertRepo(ctx context.Context, r persistence.GitHubAppRepo) (bool, error) {
-	res, err := s.x.ExecContext(ctx, `INSERT INTO github_app_repositories (`+ghRepoCols+`) VALUES ($1, $2, $3, $4, $5, $6)
-		ON CONFLICT (repo) DO NOTHING`, r.Repo, r.InstallationID, r.ProjectID, r.State, r.CreatedAt, r.UpdatedAt)
+	res, err := s.x.ExecContext(ctx, `INSERT INTO github_app_repositories (`+ghRepoCols+`) VALUES ($1, $2, $3, $4, $5, $6, $7)
+		ON CONFLICT (repo) DO NOTHING`, r.Repo, r.InstallationID, r.ProjectID, r.State, r.CreatedAt, r.UpdatedAt, persistence.GitHubAppNullableID(r.AppID))
 	if err != nil {
 		return false, mapDBError(err)
 	}
@@ -94,9 +96,14 @@ func (s ghTx) InsertRepo(ctx context.Context, r persistence.GitHubAppRepo) (bool
 	return n == 1, err
 }
 
-func (s ghTx) SetSuspended(ctx context.Context, id int64, suspended bool, now time.Time) error {
-	_, err := s.x.ExecContext(ctx, `INSERT INTO github_app_installations (installation_id, suspended, updated_at) VALUES ($1, $2, $3)
-		ON CONFLICT (installation_id) DO UPDATE SET suspended = EXCLUDED.suspended, updated_at = EXCLUDED.updated_at`, id, suspended, now)
+func (s ghTx) SetSuspended(ctx context.Context, id, appID int64, suspended bool, now time.Time) error {
+	// #975: another App's event changes nothing; a row with no App takes
+	// the event's.
+	_, err := s.x.ExecContext(ctx, `INSERT INTO github_app_installations (installation_id, suspended, updated_at, app_id) VALUES ($1, $2, $3, $4)
+		ON CONFLICT (installation_id) DO UPDATE SET suspended = EXCLUDED.suspended, updated_at = EXCLUDED.updated_at,
+		app_id = COALESCE(github_app_installations.app_id, EXCLUDED.app_id)
+		WHERE github_app_installations.app_id IS NULL OR EXCLUDED.app_id IS NULL OR github_app_installations.app_id = EXCLUDED.app_id`,
+		id, suspended, now, persistence.GitHubAppNullableID(appID))
 	return mapDBError(err)
 }
 

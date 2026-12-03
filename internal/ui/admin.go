@@ -532,8 +532,11 @@ func (s *Server) AdminAudit(w http.ResponseWriter, r *http.Request) {
 // AdminChatAuditData backs /ui/admin/chat-audit.
 type AdminChatAuditData struct {
 	adminCommonData
-	Available      bool
-	Entries        []*persistence.ChatAuditEntry
+	Available bool
+	Entries   []*persistence.ChatAuditEntry
+	// Restricted marks the turns under an active Art 18 restriction
+	// (GitHub #989, GDPR design §4.27.2 item 3).
+	Restricted     map[string]bool
 	Limit          int
 	LimitOptions   []int
 	FilterChat     string
@@ -599,6 +602,11 @@ func (s *Server) AdminChatAudit(w http.ResponseWriter, r *http.Request) {
 		s.logger.Warn().Err(err).Msg("admin chat-audit list failed")
 	} else {
 		data.Entries = entries
+		ids := make([]string, 0, len(entries))
+		for _, e := range entries {
+			ids = append(ids, e.ID)
+		}
+		data.Restricted = s.restrictionMarks(ctx, persistence.TextTableChatAuditLog, ids)
 	}
 	// Drill-down panel: when ?id=<row-id> is set, find the matching
 	// row in the page and resolve its system prompt body.

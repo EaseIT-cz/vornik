@@ -42,14 +42,26 @@ func registerApp973(t *testing.T, f *slackReloadFixture, appID, secret string) {
 	}
 }
 
+// pingStatus973 posts a ping signed with secret. GitHub names the delivering
+// App in X-GitHub-Hook-Installation-Target-ID; since #975 the channel picks
+// the secret by it, so the helper sends the App id the secret belongs to.
 func pingStatus973(f *slackReloadFixture, secret string) int {
+	return pingAs975(f, secret, appOfSecret973[secret])
+}
+
+var appOfSecret973 = map[string]string{"secret-of-the-first-app": "5983297", "secret-of-the-second-app": "6006749"}
+
+func pingAs975(f *slackReloadFixture, secret, appID string) int {
 	body := `{"zen":"hi","hook_id":1}`
 	mac := hmac.New(sha256.New, []byte(secret))
 	_, _ = mac.Write([]byte(body))
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/github-app/webhook", strings.NewReader(body))
 	req.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
 	req.Header.Set("X-GitHub-Event", "ping")
-	req.Header.Set("X-GitHub-Delivery", "d-"+secret)
+	req.Header.Set("X-GitHub-Delivery", "d-"+secret+"-"+appID)
+	if appID != "" {
+		req.Header.Set("X-GitHub-Hook-Installation-Target-ID", appID)
+	}
 	w := httptest.NewRecorder()
 	f.c.serveGitHubWebhook(w, req)
 	return w.Code

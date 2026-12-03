@@ -59,7 +59,7 @@ func layout879(t *testing.T) *daemon879 {
 	}
 	port := freePort()
 	d.base = fmt.Sprintf("http://127.0.0.1:%d", port)
-	if err := layoutConfigTree(d.configsTree, d.cfgFile, d.dbFile, work, port); err != nil {
+	if err := layoutConfigTreeIn(d.configsTree, d.cfgFile, d.dbFile, work, port, filepath.Join(work, "workspaces")); err != nil {
 		t.Fatal(err)
 	}
 	return d

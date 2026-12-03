@@ -377,13 +377,21 @@ func TestRegistry_PlaceholdersAreNotStampedAsChecked(t *testing.T) {
 		"a never-probed placeholder must not claim a check time")
 
 	// Same contract on the reload path, which builds its own placeholders.
+	// Read the stored entries, not Snapshot: Snapshot starts a probe of the
+	// stale entry, and a fast DNS failure for example.invalid stamped
+	// LastCheckedAt before the read on a loaded host (found at the VM gate's
+	// Community export lane, 2026-12-02), which made this test flaky.
+	reg = NewRegistry(nil, time.Hour, zerolog.Nop())
 	reg.SetServers([]ServerConfig{
 		{Name: "atlassian", Transport: "streamable-http", URL: "http://example.invalid"},
 		{Name: "added-by-reload", Transport: "streamable-http", URL: "http://example.invalid"},
 	})
-	for _, s := range reg.Snapshot(context.Background()) {
+	reg.mu.RLock()
+	defer reg.mu.RUnlock()
+	require.Len(t, reg.catalog, 2)
+	for name, s := range reg.catalog {
 		require.True(t, s.LastCheckedAt.IsZero(),
-			"%s: a placeholder written by SetServers must not claim a check time", s.Name)
+			"%s: a placeholder written by SetServers must not claim a check time", name)
 	}
 }
 

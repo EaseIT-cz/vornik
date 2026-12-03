@@ -47,6 +47,10 @@ type OperatorEntryJSON struct {
 	Notes      string `json:"notes,omitempty"`
 	CreatedAt  string `json:"created_at"`
 	UpdatedAt  string `json:"updated_at"`
+	// Restricted marks a profile linked to a subject under an active Art 18
+	// restriction (GitHub #990): the dispatcher leaves it out; the operator
+	// still reads it.
+	Restricted bool `json:"restricted,omitempty"`
 }
 
 // OperatorListResponse wraps the list result.
@@ -106,6 +110,7 @@ func (s *Server) ListOperators(w http.ResponseWriter, r *http.Request) {
 		}
 		out.Entries = append(out.Entries, operatorRowToJSON(row))
 	}
+	s.markRestrictedProfiles(ctx, out.Entries)
 	respondJSON(w, http.StatusOK, out)
 }
 
@@ -134,7 +139,30 @@ func (s *Server) ShowOperator(w http.ResponseWriter, r *http.Request, id string)
 		respondError(w, http.StatusInternalServerError, "INTERNAL", "lookup failed: "+err.Error())
 		return
 	}
-	respondJSON(w, http.StatusOK, OperatorShowResponse{Entry: operatorRowToJSON(row)})
+	entry := []OperatorEntryJSON{operatorRowToJSON(row)}
+	s.markRestrictedProfiles(ctx, entry)
+	respondJSON(w, http.StatusOK, OperatorShowResponse{Entry: entry[0]})
+}
+
+// markRestrictedProfiles sets Restricted on entries under an active Art 18
+// restriction (GitHub #990). A failed lookup leaves them unmarked and logs:
+// the operator still reads the rows.
+func (s *Server) markRestrictedProfiles(ctx context.Context, entries []OperatorEntryJSON) {
+	if s.restrictionMarker == nil || len(entries) == 0 {
+		return
+	}
+	ids := make([]string, 0, len(entries))
+	for _, e := range entries {
+		ids = append(ids, e.OperatorID)
+	}
+	got, err := s.restrictionMarker.RestrictedLinkedRows(ctx, persistence.LinkedTableOperatorProfile, ids)
+	if err != nil {
+		s.logger.Warn().Err(err).Msg("operators: restriction marks lookup failed; profiles shown unmarked")
+		return
+	}
+	for i := range entries {
+		entries[i].Restricted = got[entries[i].OperatorID]
+	}
 }
 
 // SetOperatorKey handles POST /api/v1/operators/{id}. Same key

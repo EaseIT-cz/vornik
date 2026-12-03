@@ -2,6 +2,7 @@ package executor
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -81,6 +82,10 @@ Do NOT wrap the JSON in markdown code fences. Do NOT include any text outside th
 type GateEvalTrace struct {
 	// RawPreview is a truncated view of the producer's raw output.
 	RawPreview string
+	// EscapeRepairs counts the undefined JSON escapes (\[) in the whole
+	// result, which the normalization repaired to read it (GitHub #995); zero
+	// when the result was valid JSON.
+	EscapeRepairs int
 	// Entries holds per-gate diagnostic lines.
 	Entries []GateEvalEntry
 }
@@ -121,9 +126,12 @@ func evaluateGateStepTraced(step registry.WorkflowStep, lastResult json.RawMessa
 		// the agent harness pass-3 extraction failed on multi-object
 		// output — observed on risk-officer 2026-05-07,
 		// exec_20260507164414_31fc381f97738812).
+		if !json.Valid(lastResult) {
+			_, trace.EscapeRepairs = repairJSONEscapes(lastResult)
+		}
 		obj, err := normalizedResultPayload(lastResult)
 		if err != nil {
-			return "", trace, fmt.Errorf("failed to parse gate input as JSON: %w — agent response was: %s", err, trace.RawPreview)
+			return "", trace, fmt.Errorf("failed to parse gate input as JSON: %w — agent response near the error: %s", err, previewAtError(lastResult, err))
 		}
 		payload = obj
 	}
@@ -168,6 +176,28 @@ func evaluateGateStepTraced(step registry.WorkflowStep, lastResult json.RawMessa
 // previewJSON returns a short, safe preview of a raw JSON body for
 // error messages and trace entries. Truncates at 300 chars with an
 // ellipsis so the surrounding error line stays readable.
+// previewAtError shows the bytes around a parse error's offset, 120 either
+// side, so the error names what broke the parse (GitHub #995); without an
+// offset it falls back to previewJSON's first 300 bytes.
+func previewAtError(raw json.RawMessage, err error) string {
+	var se *json.SyntaxError
+	if !errors.As(err, &se) || se.Offset <= 0 {
+		return previewJSON(raw)
+	}
+	off := int(se.Offset)
+	if off > len(raw) {
+		off = len(raw)
+	}
+	lo, hi := off-120, off+120
+	if lo < 0 {
+		lo = 0
+	}
+	if hi > len(raw) {
+		hi = len(raw)
+	}
+	return fmt.Sprintf("…%s… (offset %d)", raw[lo:hi], se.Offset)
+}
+
 func previewJSON(raw json.RawMessage) string {
 	s := string(raw)
 	if len(s) > 300 {

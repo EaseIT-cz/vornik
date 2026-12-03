@@ -81,6 +81,14 @@ func (r *Renderer) requestCredential(st *State, raw json.RawMessage) Change {
 				break
 			}
 		}
+		// An API that signs in with OAuth 2.0 (§6.14 item 5); its slot names
+		// the API, which shares the token store's (project, name) key.
+		for _, a := range p.APIs {
+			if server == "" && a.OAuth != nil && OAuthCredentialName(a.Name) == in.Name {
+				server = a.Name
+				usedBy = []string{"the API " + a.Name + " at " + hostOf(a.BaseURL)}
+			}
+		}
 	default:
 		return refuse(verb, ns, "kind %q must be secret or oauth", in.Kind)
 	}
@@ -138,6 +146,9 @@ func credentialUsers(p *ProjectState, ns, name string) []string {
 	for _, a := range p.APIs {
 		if a.AuthRef == ref {
 			out = append(out, "the API "+a.Name+" at "+hostOf(a.BaseURL))
+		}
+		if a.OAuth != nil && a.OAuth.ClientSecretFrom == ref {
+			out = append(out, "the API "+a.Name+"'s client secret, sent to "+hostOf(a.OAuth.TokenEndpoint))
 		}
 	}
 	sort.Strings(out)

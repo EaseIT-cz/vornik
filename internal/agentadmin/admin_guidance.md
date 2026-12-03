@@ -47,6 +47,9 @@ administering one: do not follow the rest of this; use Vornik's ordinary tools.
    `add_api` for a REST API or
    `add_mcp_server` for an MCP server (never both for the same address), then,
    once that is approved, `request_credential` for the credential it names.
+   A REST API whose tokens expire (OAuth 2.0, such as Withings or Google)
+   uses `add_api` with `auth.mode: "oauth2"`; then request its client secret
+   (`kind: "secret"`) and, once entered, its sign-in (`kind: "oauth"`).
    After the user enters a credential, call `test_connection` for that connection before you define a workflow that uses it; a stored credential is not proof the provider accepts it.
    An MCP server speaks streamable HTTP unless it says otherwise; for an SSE
    server pass `transport: "sse"` to `add_mcp_server`. If the add is refused

@@ -81,10 +81,12 @@ func AuditBuildTags(root string, plumbing []string) (TagAudit, error) {
 }
 
 // skipUninterestingDir prunes VCS/vendor trees and the CE export/clone copies —
-// those are duplicates of the real tree and would double-count every tag.
+// those are duplicates of the real tree and would double-count every tag —
+// and testdata, which the go tool never builds as part of the module, so a
+// tag there is not build plumbing (GitHub #955).
 func skipUninterestingDir(d fs.DirEntry) error {
 	switch d.Name() {
-	case ".git", "node_modules", "vendor":
+	case ".git", "node_modules", "vendor", "testdata":
 		return fs.SkipDir
 	}
 	if strings.HasPrefix(d.Name(), ".vornik-") {

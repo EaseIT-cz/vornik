@@ -115,6 +115,37 @@ func TestClassFromStop_ExecuteAgentStepCarriesTheStop(t *testing.T) {
 		require.Error(t, err)
 		assert.Equal(t, persistence.TaskFailureClassOutputCap, classifyAsHandleFailure(err), err.Error())
 	})
+	// GitHub #980. Found at production (task explain on
+	// task_20261201170122_b818d98762b9e82c said "the project budget cap"),
+	// observable there. The agent records the output-cap stop in
+	// diagnostics.error, not agentOutcome (the case above is a shape the
+	// agent never writes), so the stop never reached the class: the
+	// executor left UNKNOWN and the scheduler stamped BUDGET_BLOCKED from a
+	// log line. This is the recorded result.json's shape, end to end through
+	// the workflow attempt. Lower because: the e2e lane adds a container
+	// writing the same file.
+	t.Run("agent FAILED with output_cap in diagnostics.error (#980)", func(t *testing.T) {
+		rt := NewMockRuntime()
+		rt.outputJSON = `{"status":"FAILED","message":"Output cap: the model's response was cut off at its output token limit 3 times in this step","diagnostics":{"exitCode":1,"durationSeconds":260,"error":"output_cap"}}`
+		err := runStopPlan(t, rt, stopPlan(""))
+		require.Error(t, err)
+		assert.Equal(t, persistence.TaskFailureClassOutputCap, classifyAsHandleFailure(err), err.Error())
+		assert.Equal(t, persistence.TaskFailureClassOutputCap, ClassifyExecutionFailure(fmt.Errorf("Issue triage failed (last step: triage, reason: x): %w", err), ""))
+	})
+	t.Run("agent FAILED with another diagnostics.error is not a stop", func(t *testing.T) {
+		rt := NewMockRuntime()
+		rt.outputJSON = `{"status":"FAILED","message":"Output cap: cut off 3 times","diagnostics":{"error":"llm_error"}}`
+		err := runStopPlan(t, rt, stopPlan(""))
+		require.Error(t, err)
+		assert.Equal(t, persistence.TaskFailureClassUnknown, ClassifyExecutionFailure(err, ""), "no stop, and text cannot produce OUTPUT_CAP")
+	})
+	t.Run("agentOutcome wins over diagnostics.error (review 97b7)", func(t *testing.T) {
+		rt := NewMockRuntime()
+		rt.outputJSON = `{"status":"FAILED","message":"stopped","agentOutcome":"prompt_token_budget","diagnostics":{"error":"output_cap"}}`
+		err := runStopPlan(t, rt, stopPlan(""))
+		require.Error(t, err)
+		assert.Equal(t, persistence.TaskFailureClassPromptTokenBudget, ClassifyExecutionFailure(err, ""))
+	})
 	t.Run("agent FAILED with no recorded stop", func(t *testing.T) {
 		rt := NewMockRuntime()
 		rt.outputJSON = `{"status":"FAILED","message":"Output cap: cut off 3 times"}`

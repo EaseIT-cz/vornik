@@ -97,3 +97,27 @@ func (r *Repository) SaveRestrictionLift(ctx context.Context, res datasubject.Re
 	}
 	return nil
 }
+
+// LiftedRestrictions lists every lifted restriction: subject and the two
+// instants, for the stale-search rule (GitHub #991, GDPR design §4.26). The
+// rule compares in Go, so the drivers' stored time formats never meet in
+// SQL. The table holds one row per restriction ever made, so it is small.
+func (r *Repository) LiftedRestrictions(ctx context.Context) ([]datasubject.Restriction, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT id, subject_id, restricted_at, lifted_at
+		  FROM data_subject_restrictions
+		 WHERE lifted_at IS NOT NULL`)
+	if err != nil {
+		return nil, fmt.Errorf("subjectstore: list lifted restrictions: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []datasubject.Restriction
+	for rows.Next() {
+		var res datasubject.Restriction
+		if err := rows.Scan(&res.ID, &res.SubjectID, r.d.scanTime(&res.RestrictedAt), r.d.scanTime(&res.LiftedAt)); err != nil {
+			return nil, fmt.Errorf("subjectstore: scan lifted restriction: %w", err)
+		}
+		out = append(out, res)
+	}
+	return out, rows.Err()
+}

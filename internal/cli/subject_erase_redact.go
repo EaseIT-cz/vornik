@@ -67,6 +67,7 @@ func (s identifierSource) Identifiers(ctx context.Context, subjectID string) ([]
 func newRedactDeps(cfg *config.Config, d *erasureDeps) (deps *datasubject.RedactDeps, rewriter bool, err error) {
 	deps = &datasubject.RedactDeps{
 		Transcripts:        d.Repo,
+		Profiles:           d.Repo,
 		Identifiers:        identifierSource{repo: d.Repo},
 		ApplyWithoutReview: subjectEraseApply,
 	}

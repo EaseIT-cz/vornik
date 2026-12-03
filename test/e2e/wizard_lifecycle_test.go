@@ -495,6 +495,15 @@ func repoRoot() string {
 }
 
 func layoutConfigTree(configsTree, configFile, dbFile, work string, port int) error {
+	return layoutConfigTreeIn(configsTree, configFile, dbFile, work, port, workspaceRoot)
+}
+
+// layoutConfigTreeIn is layoutConfigTree with its own workspace root. A
+// second daemon started by a test uses it so its tasks never touch the
+// suite's shared workspaces: the held-start test's task in the static
+// project left the shared e2e-static workspace in a state that failed
+// TestS3_UIArtifactDeleteMakesNoCommit on the VM gate (2026-12-03, #909).
+func layoutConfigTreeIn(configsTree, configFile, dbFile, work string, port int, workspaces string) error {
 	for _, sub := range []string{"projects", "swarms", "workflows", filepath.Join("project-templates", e2eTemplateSlug)} {
 		if err := os.MkdirAll(filepath.Join(configsTree, sub), 0o755); err != nil {
 			return err
@@ -513,7 +522,7 @@ func layoutConfigTree(configsTree, configFile, dbFile, work string, port int) er
 		filepath.Join(configsTree, "projects", e2eStaticProject+".yaml"):   static(e2eProjectTmpl),
 		filepath.Join(configsTree, "swarms", e2eStaticProject+"-swarm.md"): static(e2eSwarmTmpl),
 		filepath.Join(configsTree, "workflows", e2eStaticProject+"-wf.md"): static(e2eWorkflowTmpl),
-		configFile: fmt.Sprintf(e2eDaemonConfig, port, dbFile, filepath.Join(work, "artifacts"), filepath.Join(work, "artifacts"), workspaceRoot),
+		configFile: fmt.Sprintf(e2eDaemonConfig, port, dbFile, filepath.Join(work, "artifacts"), filepath.Join(work, "artifacts"), workspaces),
 	}
 	for path, body := range files {
 		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {

@@ -91,6 +91,15 @@ type Auth struct {
 	// flows at <router>/oauth/start?provider=<this>.
 	RouterProvider string `yaml:"router_provider,omitempty" json:"router_provider,omitempty"`
 
+	// Provider options of a REST API connected with OAuth 2.0 (GitHub #963,
+	// agent-administered design part 6, §6.14), copied to the flow's
+	// Metadata. Set only from an API's `auth.oauth` block, never from YAML
+	// here, so an MCP server's configuration surface does not grow.
+	OmitResource      bool              `yaml:"-" json:"-"`
+	AuthorizeParams   map[string]string `yaml:"-" json:"-"`
+	TokenParams       map[string]string `yaml:"-" json:"-"`
+	TokenResponsePath string            `yaml:"-" json:"-"`
+
 	// --- mode: static ---
 
 	// Header is the header to carry the credential. Empty means

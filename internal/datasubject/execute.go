@@ -257,6 +257,15 @@ func (e *Executor) Execute(ctx context.Context, plan *ErasurePlan) (*ErasureResu
 		case DispositionDelete:
 			e.applyDelete(ctx, a, res)
 		case DispositionRedact:
+			if e.profileRedactable(a.Table) {
+				if idErr != nil {
+					e.deferRedaction(a, res, fmt.Sprintf("the subject's identifiers could not be read (%v), so no "+
+						"masking could be verified; this row has NOT been changed", idErr))
+					break
+				}
+				e.applyProfileRedact(ctx, a, ids, res)
+				break
+			}
 			if e.transcriptRedactable(a.Table) {
 				if idErr != nil {
 					e.deferRedaction(a, res, fmt.Sprintf("the subject's identifiers could not be read (%v), so no "+
@@ -356,7 +365,7 @@ func (e *Executor) deferredStoreReason(a Action) string {
 		}
 		return "" // 5d-2 handles both dispositions (applySessionErase)
 	}
-	if a.Disposition == DispositionRedact && !redactableTable(a.Table) && !e.transcriptRedactable(a.Table) {
+	if a.Disposition == DispositionRedact && !redactableTable(a.Table) && !e.transcriptRedactable(a.Table) && !e.profileRedactable(a.Table) {
 		return reasonNoRedactionPath
 	}
 	return ""

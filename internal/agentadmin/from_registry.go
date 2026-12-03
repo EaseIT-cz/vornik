@@ -26,7 +26,7 @@ func ProjectStateFrom(p *registry.Project, sw *registry.Swarm) *ProjectState {
 			Methods: append([]string(nil), a.Methods...), Writes: a.Writes,
 			// Loaded back so a verb that re-renders the project keeps it
 			// (design §22.2.1).
-			Account: a.Account})
+			Account: a.Account, OAuth: copyOAuth(a.Auth.OAuth)})
 	}
 	for _, s := range p.MCP.Servers {
 		ps.Servers = append(ps.Servers, ServerState{
@@ -71,3 +71,15 @@ func roleToolIterations(r registry.SwarmRole) int {
 // toolIterationsEnv is the agent's tool-iteration limit, read by its
 // entrypoint (default 30).
 const toolIterationsEnv = "VORNIK_MAX_TOOL_ITERATIONS"
+
+// copyOAuth copies an API's OAuth block, so a state edit never reaches the
+// loaded registry (§6.14).
+func copyOAuth(o *registry.ProjectAPIOAuth) *registry.ProjectAPIOAuth {
+	if o == nil {
+		return nil
+	}
+	c := *o
+	c.Scopes = append([]string(nil), o.Scopes...)
+	c.AuthorizeParams, c.TokenParams = copyParams(o.AuthorizeParams), copyParams(o.TokenParams)
+	return &c
+}

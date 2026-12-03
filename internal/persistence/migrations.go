@@ -10179,4 +10179,20 @@ ALTER TABLE chat_audit_log DROP COLUMN IF EXISTS recipient;
 ALTER TABLE task_llm_usage DROP COLUMN IF EXISTS recipient;
 `,
 	},
+	{
+		Version: 268,
+		Name:    "github_app_binding_app_id",
+		// GitHub #975 (github-app-channel design, "Several Apps per install",
+		// item 3): a binding and an installation record the App whose event
+		// wrote them. NULL for rows written before this; the reconciler fills
+		// them from each App's installation listing.
+		Up: `
+ALTER TABLE github_app_repositories ADD COLUMN IF NOT EXISTS app_id BIGINT;
+ALTER TABLE github_app_installations ADD COLUMN IF NOT EXISTS app_id BIGINT;
+`,
+		Down: `
+ALTER TABLE github_app_installations DROP COLUMN IF EXISTS app_id;
+ALTER TABLE github_app_repositories DROP COLUMN IF EXISTS app_id;
+`,
+	},
 }

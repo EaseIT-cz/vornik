@@ -77,6 +77,23 @@ type Metadata struct {
 	// RevocationEndpoint is RFC 7009's, used to revoke a grant the daemon
 	// refuses (design §16.5 C3). Empty when none is advertised.
 	RevocationEndpoint string
+
+	// Provider options of a REST API connected with OAuth 2.0 (GitHub #963,
+	// agent-administered design part 6, §6.14). The zero value is the MCP
+	// flow: resource is sent and nothing is added.
+	//
+	// OmitResource leaves the RFC 8707 resource parameter off every request
+	// (Google refuses it). Resource is still the grant's stored audience.
+	OmitResource bool
+	// AuthorizeParams are added to the authorize request (Google:
+	// access_type=offline, prompt=consent); TokenParams to the code exchange
+	// and the refresh (Withings: action=requesttoken). The flow's own
+	// parameters are set after them, so they always win.
+	AuthorizeParams map[string]string
+	TokenParams     map[string]string
+	// TokenResponsePath names the object a token response is wrapped in
+	// (Withings: body). The outer object's status must then be 0 or absent.
+	TokenResponsePath string
 }
 
 // ErrIssuerMismatch is a refused issuer: a metadata document naming another

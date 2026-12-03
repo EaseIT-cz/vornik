@@ -1572,6 +1572,9 @@ type Server struct {
 	// checkpoints' findings (secret-leak Phase 3 design, "the remaining
 	// sinks"). Nil records nothing.
 	secretRedactionAudit secretRedactionRecorder
+	// restrictionMarker marks task messages under an Art 18 restriction in
+	// an operator's read (GitHub #989).
+	restrictionMarker restrictionMarker
 
 	// backlogStore backs POST /api/v1/internal/backlog-deposit (Task 5,
 	// autonomous-development-loop design). nil → the endpoint returns 503.

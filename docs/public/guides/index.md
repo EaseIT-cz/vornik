@@ -36,6 +36,9 @@ already have a project up and running — if you don't, start with
   separate OS users on one machine.
 - **[Acceptance check: an assistant sets up Vornik](assistant-setup-acceptance.md)**:
   the per-release manual check for Claude Desktop and Claude Code.
+- **[Use Vornik as the model endpoint for Claude Code or Codex](model-endpoint.md)**:
+  Claude Code and Codex run on your install's models through the Anthropic
+  Messages and OpenAI Responses APIs, with no translator in between.
 - **[Recovering failed work](recovery.md)** — retry a task, rerun from a step,
   or apply a structured recovery action.
 - **[Cost and caching](cost-and-caching.md)** — keep model spend predictable

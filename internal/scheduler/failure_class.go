@@ -68,7 +68,9 @@ func classifySchedulerFailure(task *persistence.Task, errorMsg string) string {
 // inventing a new class without also writing its playbook entry would just relocate the
 // dead end this fix removes.
 func classifyByMessage(errorMsg string) string {
-	msg := strings.ToLower(errorMsg)
+	// Only the daemon's own message, never the container log appended to it
+	// (GitHub #980: "budget warning" in an agent's log stamped BUDGET_BLOCKED).
+	msg := strings.ToLower(persistence.ErrorBeforeLogTail(errorMsg))
 	switch {
 	case msg == "":
 		return ""
@@ -77,8 +79,9 @@ func classifyByMessage(errorMsg string) string {
 	case strings.Contains(msg, "context deadline exceeded"),
 		strings.Contains(msg, "timed out"):
 		return persistence.TaskFailureClassTimeout
-	case strings.Contains(msg, "budget"):
-		return persistence.TaskFailureClassBudgetBlocked
+	// No "budget" rule: the scheduler writes no budget message, so the word
+	// could only come from someone else's text; a real budget refusal is
+	// classed by the executor before the release (GitHub #980).
 	case strings.Contains(msg, "cancel"):
 		return persistence.TaskFailureClassCancelled
 	}

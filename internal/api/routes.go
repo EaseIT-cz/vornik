@@ -665,14 +665,22 @@ func NewRouter(server *Server, cfg *config.Config) *Router {
 		// configured with base_url = https://vornik.example/v1 reach
 		// the same handlers, with the same Bearer-token auth and the
 		// same OpenAI-shaped ChatRequest/ChatResponse envelopes the
-		// agent containers already use. Streaming (stream:true) is
-		// still out of scope for this slice — handler 400s the request.
+		// agent containers already use, buffered or streamed (§8, #959).
 		// The four long chat routes are counted while in flight and refused
 		// with 503 DRAINING once a drain starts, for the deploy idle gate
 		// (GitHub #97). see LLD § https://docs.vornik.io §8
 		if server.chatProvider != nil {
 			mux.HandleFunc("/api/v1/chat/completions", server.trackLongRequest(server.ChatCompletions))
 			mux.HandleFunc("/v1/chat/completions", server.trackLongRequest(server.ChatCompletions))
+			// The Anthropic Messages API (Claude Code) and the OpenAI
+			// Responses API (Codex) over the same request path (GitHub
+			// #964, OpenAI chat proxy design §9). Not on the agent socket.
+			mux.HandleFunc("/api/v1/messages", server.trackLongRequest(server.AnthropicMessages))
+			mux.HandleFunc("/v1/messages", server.trackLongRequest(server.AnthropicMessages))
+			mux.HandleFunc("/api/v1/messages/count_tokens", server.AnthropicCountTokens)
+			mux.HandleFunc("/v1/messages/count_tokens", server.AnthropicCountTokens)
+			mux.HandleFunc("/api/v1/responses", server.trackLongRequest(server.OpenAIResponses))
+			mux.HandleFunc("/v1/responses", server.trackLongRequest(server.OpenAIResponses))
 			// Model discovery: aggregates ListModels across every chat
 			// sub-provider that supports it. Lives next to the proxy so
 			// "is this provider wired" is the same gate for both.

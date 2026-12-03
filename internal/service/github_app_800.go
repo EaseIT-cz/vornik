@@ -8,9 +8,9 @@ package service
 
 import (
 	"context"
+	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -43,7 +43,7 @@ var (
 	}, []string{"action", "outcome"})
 	githubAppRepositories = promauto.NewGaugeVec(prometheus.GaugeOpts{
 		Namespace: "vornik", Name: "github_app_repositories",
-		Help: "Repositories the registered GitHub App is bound to, by state (GitHub #800): active, paused, held, removed, suspended.",
+		Help: "Repositories the registered GitHub Apps are bound to, by state (GitHub #800, #975): active, paused, held, removed, suspended, app_unregistered, app_pending.",
 	}, []string{"state"})
 	githubAppDeliveriesDropped = promauto.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "vornik", Name: "github_app_deliveries_dropped_total",
@@ -51,7 +51,7 @@ var (
 	}, []string{"state"})
 	githubAppReconcile = promauto.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "vornik", Name: "github_app_reconcile_total",
-		Help: "Reconciler passes over the App's listing on GitHub, by outcome (GitHub #973): unchanged, listing_failed, caught_up_added, caught_up_removed, caught_up_deleted.",
+		Help: "Reconciler passes over the App's listing on GitHub, by outcome (GitHub #973, #972): unchanged, listing_failed, no_account (an installation listed without its account), caught_up_added, caught_up_removed, caught_up_deleted.",
 	}, []string{"outcome"})
 )
 
@@ -81,10 +81,55 @@ type githubAppBindings struct {
 	all       atomic.Pointer[[]persistence.GitHubAppRepo]
 	suspended atomic.Pointer[map[int64]bool]
 	kick      chan struct{}
-	// list reads the registered App's installations and repositories on
-	// GitHub (#973); nil when no App is registered or in tests that do not
-	// set one.
-	list func(context.Context) (github.AppListing, error)
+	// list reads every registered App's installations and repositories on
+	// GitHub (#973, #975): one entry per App, its error when that App's
+	// listing failed. nil in tests that do not set one.
+	list func(context.Context) []appListing
+}
+
+// appListing is one App's listing, or why it failed (GitHub #975). AppID is
+// always the registration's id, also when err is set (listRegisteredApps
+// sets it), so a failure is logged against its App.
+type appListing struct {
+	github.AppListing
+	err error
+}
+
+// registeredApps is every registered App (id and key path set), read from
+// the config file as it is now.
+func registeredApps(configPath string) []config.GitHubAppRegistration {
+	var out []config.GitHubAppRegistration
+	for _, a := range integrations.ReadGitHubAppRegistrations(configPath) {
+		if a.Registered() {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// appForRow is the registered App a binding routes and mints through
+// (GitHub #975, item 4), or why it has none: "app_unregistered" when its App
+// is not registered (a forgotten App); "app_pending" when it records no App
+// yet (a row from before migration 268) and several Apps are registered, so
+// the reconciler must say which; "" with no App registered at all. A binding
+// with no App on an install with one App routes through that App, as before
+// migration 268.
+func appForRow(r persistence.GitHubAppRepo, apps []config.GitHubAppRegistration) (config.GitHubAppRegistration, string) {
+	if len(apps) == 0 {
+		return config.GitHubAppRegistration{}, "no_app"
+	}
+	if r.AppID == 0 {
+		if len(apps) == 1 {
+			return apps[0], ""
+		}
+		return config.GitHubAppRegistration{}, "app_pending"
+	}
+	for _, a := range apps {
+		if a.AppID == r.AppID {
+			return a, ""
+		}
+	}
+	return config.GitHubAppRegistration{}, "app_unregistered"
 }
 
 func newGitHubAppBindings(repo persistence.GitHubAppBindingRepository, configPath, configsDir string, cat *templates.Catalog,
@@ -99,6 +144,18 @@ func newGitHubAppBindings(repo persistence.GitHubAppBindingRepository, configPat
 type boundCreds struct {
 	registry.GitHubAppCreds
 	repo string
+	// rowApp is the binding's recorded App (0: none), so a lookup can check
+	// the credentials against the registrations as they are now (#975).
+	rowApp int64
+}
+
+// current reports whether c's App is still the App its binding routes
+// through, read from the config file now (GitHub #975, review 3190 F1): a
+// forgotten App, or a second App that makes a binding with no App pending,
+// resolves nothing even before the next refresh.
+func (b *githubAppBindings) current(c boundCreds) bool {
+	app, why := appForRow(persistence.GitHubAppRepo{AppID: c.rowApp}, registeredApps(b.configPath))
+	return why == "" && app.AppID == c.AppID
 }
 
 // InstallationFor is the one resolver: the App-backed project's App from
@@ -106,7 +163,7 @@ type boundCreds struct {
 // and only when the block names that row's repository.
 func (b *githubAppBindings) InstallationFor(projectID, repo string) (registry.GitHubAppCreds, bool) {
 	c, ok := (*b.creds.Load())[projectID]
-	if !ok || c.repo != persistence.NormaliseGitHubRepo(repo) {
+	if !ok || c.repo != persistence.NormaliseGitHubRepo(repo) || !b.current(c) {
 		return registry.GitHubAppCreds{}, false
 	}
 	return c.GitHubAppCreds, true
@@ -130,6 +187,9 @@ func (b *githubAppBindings) IssuesInstallationFor(projectID, repo string) (regis
 	}
 	for _, c := range *b.creds.Load() {
 		if c.repo == want {
+			if !b.current(c) {
+				return registry.GitHubAppCreds{}, false
+			}
 			return c.GitHubAppCreds, true
 		}
 	}
@@ -138,7 +198,7 @@ func (b *githubAppBindings) IssuesInstallationFor(projectID, repo string) (regis
 
 // refresh reloads the routable rows and the resolver's map.
 func (b *githubAppBindings) refresh(ctx context.Context) error {
-	regn := integrations.ReadGitHubAppRegistration(b.configPath)
+	apps := registeredApps(b.configPath)
 	rows, err := b.repo.ListGitHubAppRepos(ctx)
 	if err != nil {
 		return err
@@ -155,15 +215,22 @@ func (b *githubAppBindings) refresh(ctx context.Context) error {
 		if state == persistence.GitHubAppRepoActive && susp[r.InstallationID] {
 			state = "suspended"
 		}
+		app, why := appForRow(r, apps)
+		switch {
+		case state == persistence.GitHubAppRepoActive && why == "no_app":
+			state = "app_unregistered" // no App is registered at all (review 3190 F3)
+		case state == persistence.GitHubAppRepoActive && why != "":
+			state = why
+		}
 		counts[state]++
-		if regn.Registered() && state == persistence.GitHubAppRepoActive {
+		if why == "" && state == persistence.GitHubAppRepoActive {
 			active = append(active, r)
-			m[r.ProjectID] = boundCreds{GitHubAppCreds: registry.GitHubAppCreds{AppID: regn.AppID, InstallationID: r.InstallationID,
-				PrivateKeyPath: regn.PrivateKeyPath, APIBaseURL: regn.APIBaseURL}, repo: r.Repo}
+			m[r.ProjectID] = boundCreds{GitHubAppCreds: registry.GitHubAppCreds{AppID: app.AppID, InstallationID: r.InstallationID,
+				PrivateKeyPath: app.PrivateKeyPath, APIBaseURL: app.APIBaseURL}, repo: r.Repo, rowApp: r.AppID}
 		}
 	}
 	for _, st := range []string{persistence.GitHubAppRepoActive, persistence.GitHubAppRepoPaused, persistence.GitHubAppRepoHeld,
-		persistence.GitHubAppRepoRemoved, "suspended"} {
+		persistence.GitHubAppRepoRemoved, "suspended", "app_unregistered", "app_pending"} {
 		githubAppRepositories.WithLabelValues(st).Set(float64(counts[st]))
 	}
 	b.creds.Store(&m)
@@ -199,10 +266,73 @@ func isAppBackedFor(p *registry.Project, repo string) bool {
 	return p.Forge.GitHub.UseRegistration && persistence.NormaliseGitHubRepo(p.Forge.GitHub.Repo) == repo
 }
 
+// allowedListing is l with its installations judged by account (GitHub
+// #972), as new maps: the caller's listing is not changed. An installation
+// listed with no account is marked failed, so it is neither bound nor
+// unbound; one whose account the App does not allow is dropped, so the
+// reconciler treats it as no longer listed.
+func allowedListing(l github.AppListing, apps []config.GitHubAppRegistration) github.AppListing {
+	app, _ := eventApp(l.AppID, apps)
+	out := l
+	out.Installations = map[int64][]string{}
+	out.Failed = map[int64]bool{}
+	for inst, f := range l.Failed {
+		out.Failed[inst] = f
+	}
+	for inst, repos := range l.Installations {
+		account, named := l.Accounts[inst]
+		switch {
+		case !named:
+			// Only this installation is skipped: the App-level listing is
+			// still complete, so other installations' removals stand.
+			out.Failed[inst] = true
+			githubAppReconcile.WithLabelValues("no_account").Inc() // review d8a4 F3
+		case app.AccountAllowed(account):
+			out.Installations[inst] = repos
+		}
+	}
+	return out
+}
+
+// eventApp is the registered App an installation event belongs to: its
+// verified App, or the only registered App for an event with none.
+func eventApp(appID int64, apps []config.GitHubAppRegistration) (config.GitHubAppRegistration, bool) {
+	for _, a := range apps {
+		if a.AppID == appID || (appID == 0 && len(apps) == 1) {
+			return a, true
+		}
+	}
+	return config.GitHubAppRegistration{}, false
+}
+
+// refusedAccount reports, logs and counts an event that would bind or resume
+// an account its App does not allow (GitHub #972): created, added and
+// unsuspend from an unlisted or missing account, or of an App not registered.
+// Removals, deletions and suspensions always apply: they only reduce what is
+// bound.
+func (b *githubAppBindings) refusedAccount(ev github.InstallationEvent) bool {
+	switch ev.Action {
+	case "created", "added", "unsuspend":
+	default:
+		return false
+	}
+	app, ok := eventApp(ev.AppID, registeredApps(b.configPath))
+	if ok && app.AccountAllowed(ev.Account) {
+		return false
+	}
+	b.logger.Warn().Int64("app_id", ev.AppID).Str("account", ev.Account).Int64("installation_id", ev.InstallationID).
+		Str("action", ev.Action).Msg("github app: an installation by an account the App does not allow binds nothing (allowed_accounts)")
+	githubAppInstallEvents.WithLabelValues(ev.Action, "refused_account").Inc()
+	return true
+}
+
 // onInstallationEvent stores a signed event (the channel's
 // OnInstallationEvent), then refreshes and wakes the reconciler.
 func (b *githubAppBindings) onInstallationEvent(ctx context.Context, ev github.InstallationEvent) error {
-	pev := persistence.GitHubAppInstallationEvent{DeliveryID: ev.DeliveryID, InstallationID: ev.InstallationID,
+	if b.refusedAccount(ev) {
+		return nil
+	}
+	pev := persistence.GitHubAppInstallationEvent{DeliveryID: ev.DeliveryID, AppID: ev.AppID, InstallationID: ev.InstallationID,
 		Action: ev.Action, Removed: ev.Removed}
 	// An id is taken when a row of another repository, an earlier
 	// repository of this event, or a project that is not this repository's
@@ -310,19 +440,51 @@ func (b *githubAppBindings) catchUp(ctx context.Context) {
 		return
 	}
 	lctx, cancel := context.WithTimeout(ctx, catchUpTimeout)
-	l, err := b.list(lctx)
+	listings := b.list(lctx)
 	cancel()
+	// #975: each App's listing is applied on its own; one App's failure
+	// changes nothing of that App and stops no other.
+	for _, l := range listings {
+		b.catchUpApp(ctx, l)
+	}
+}
+
+// catchUpApp applies one App's listing (catchUp's rules).
+func (b *githubAppBindings) catchUpApp(ctx context.Context, la appListing) {
+	l, err := la.AppListing, la.err
 	if err != nil {
 		githubAppReconcile.WithLabelValues("listing_failed").Inc()
-		b.logger.Warn().Err(err).Msg("github app: listing the App's installations failed; nothing is changed")
+		b.logger.Warn().Err(err).Int64("app_id", l.AppID).Msg("github app: listing an App's installations failed; nothing of that App is changed")
 		return
 	}
 	if !l.Complete {
 		githubAppReconcile.WithLabelValues("listing_failed").Inc()
 		b.logger.Warn().Interface("failed_installations", l.Failed).Msg("github app: some installations could not be listed; their bindings are not unbound")
 	}
+	// #975: a listing judges only its own App's bindings and those with no
+	// App yet (rows from before migration 268); another App's installations
+	// are not in this listing and are not deleted by it.
+	// #972: an installation the listing returns with no account changes
+	// nothing (failing closed would unbind the whole App if the field went
+	// missing); one whose account the App does not allow is treated as one
+	// the App no longer lists.
+	apps := registeredApps(b.configPath)
+	if _, ok := eventApp(l.AppID, apps); !ok {
+		// The listing's App is not registered now (forgotten meanwhile, or the
+		// config could not be read): change nothing (review d8a4 F1). Its
+		// bindings already route nothing (app_unregistered).
+		b.logger.Warn().Int64("app_id", l.AppID).Msg("github app: the listed App is not registered now; nothing of it is changed")
+		return
+	}
+	l = allowedListing(l, apps)
 	byInst := map[int64]map[string]persistence.GitHubAppRepo{}
 	for _, r := range *b.all.Load() {
+		if r.AppID != 0 && l.AppID != 0 && r.AppID != l.AppID {
+			continue
+		}
+		if l.Failed[r.InstallationID] {
+			continue // listed with no account: neither bound nor unbound
+		}
 		if byInst[r.InstallationID] == nil {
 			byInst[r.InstallationID] = map[string]persistence.GitHubAppRepo{}
 		}
@@ -338,6 +500,8 @@ func (b *githubAppBindings) catchUp(ctx context.Context) {
 	stamp := time.Now().UTC().UnixNano()
 	for _, ev := range events {
 		ev.DeliveryID = fmt.Sprintf("reconcile-%d-%s-%d", ev.InstallationID, ev.Action, stamp)
+		ev.AppID = l.AppID
+		ev.Account = l.Accounts[ev.InstallationID]
 		if err := b.onInstallationEvent(ctx, ev); err != nil {
 			b.logger.Warn().Err(err).Str("action", ev.Action).Int64("installation_id", ev.InstallationID).Msg("github app: catching up failed")
 			continue
@@ -362,7 +526,9 @@ func installationCatchUp(inst int64, repos []string, bound map[string]persistenc
 	for _, repo := range repos {
 		norm := persistence.NormaliseGitHubRepo(repo)
 		listed[norm] = true
-		if r, ok := bound[norm]; !ok || r.State == persistence.GitHubAppRepoRemoved {
+		// #975: a live binding with no App (written before migration 268) is
+		// sent again; the redelivery fills in the listing's App.
+		if r, ok := bound[norm]; !ok || r.State == persistence.GitHubAppRepoRemoved || r.AppID == 0 {
 			added = append(added, repo)
 		}
 	}
@@ -438,48 +604,70 @@ func (b *githubAppBindings) writeProject(m templates.Manifest, row persistence.G
 // routes is the channel's table for the active rows whose project this
 // node has loaded.
 func (b *githubAppBindings) routes(taskCreatorFor func(*registry.Project) github.TaskCreator) []github.RegisteredRoute {
-	regn := integrations.ReadGitHubAppRegistration(b.configPath)
-	if !regn.Registered() {
+	apps := registeredApps(b.configPath)
+	if len(apps) == 0 {
 		return nil
 	}
-	raw, err := os.ReadFile(regn.PrivateKeyPath)
-	if err != nil {
-		b.logger.Warn().Err(err).Msg("github app: the registered App's key cannot be read; no repository is routed")
-		return nil
-	}
-	key, err := github.LoadPrivateKeyPEM(raw)
-	if err != nil {
-		b.logger.Warn().Err(err).Msg("github app: the registered App's key does not parse; no repository is routed")
-		return nil
+	// Each App's key, read once per call; an App whose key cannot be read
+	// or parsed routes none of its bindings (GitHub #975: the others still
+	// route).
+	keys := map[int64]*rsa.PrivateKey{}
+	for _, a := range apps {
+		raw, err := os.ReadFile(a.PrivateKeyPath)
+		if err != nil {
+			b.logger.Warn().Err(err).Int64("app_id", a.AppID).Msg("github app: an App's key cannot be read; its repositories are not routed")
+			continue
+		}
+		key, err := github.LoadPrivateKeyPEM(raw)
+		if err != nil {
+			b.logger.Warn().Err(err).Int64("app_id", a.AppID).Msg("github app: an App's key does not parse; its repositories are not routed")
+			continue
+		}
+		keys[a.AppID] = key
 	}
 	var out []github.RegisteredRoute
 	susp := map[int64]bool{}
 	if sp := b.suspended.Load(); sp != nil {
 		susp = *sp
 	}
+	drop := func(row persistence.GitHubAppRepo, reason string) {
+		// Bound but not routable: acked and counted, never handed to a
+		// hand-made route.
+		out = append(out, github.RegisteredRoute{Repo: row.Repo, DropReason: reason,
+			InstallationConfig: github.InstallationConfig{InstallationID: row.InstallationID}})
+	}
 	if all := b.all.Load(); all != nil {
 		for _, row := range *all {
-			reason := row.State
-			if row.State == persistence.GitHubAppRepoActive {
-				if !susp[row.InstallationID] {
-					continue // routed below, or not_provisioned
-				}
-				reason = "suspended"
+			if row.State != persistence.GitHubAppRepoActive {
+				drop(row, row.State)
+				continue
 			}
-			// Bound but not routable: acked and counted, never handed to a
-			// hand-made route.
-			out = append(out, github.RegisteredRoute{Repo: row.Repo, DropReason: reason,
-				InstallationConfig: github.InstallationConfig{InstallationID: row.InstallationID}})
+			if susp[row.InstallationID] {
+				drop(row, "suspended")
+				continue
+			}
+			if _, why := appForRow(row, apps); why != "" {
+				drop(row, why)
+			}
+			// otherwise routed below, or not_provisioned
 		}
 	}
 	for _, row := range *b.active.Load() {
-		p := b.reg.GetProject(row.ProjectID)
-		if p == nil || !p.GitHubApp.UseRegistration {
-			out = append(out, github.RegisteredRoute{Repo: row.Repo, DropReason: "not_provisioned",
-				InstallationConfig: github.InstallationConfig{InstallationID: row.InstallationID}})
+		app, why := appForRow(row, apps)
+		if why != "" {
+			continue // dropped above; the registration changed since refresh
+		}
+		key, ok := keys[app.AppID]
+		if !ok {
+			drop(row, "app_key_unreadable")
 			continue
 		}
-		ic := github.InstallationConfig{ProjectID: p.ID, InstallationID: row.InstallationID, AppID: regn.AppID, PrivateKey: key,
+		p := b.reg.GetProject(row.ProjectID)
+		if p == nil || !p.GitHubApp.UseRegistration {
+			drop(row, "not_provisioned")
+			continue
+		}
+		ic := github.InstallationConfig{ProjectID: p.ID, InstallationID: row.InstallationID, AppID: app.AppID, PrivateKey: key,
 			RepoAllowlist: []string{row.Repo}, PRReviewLabels: p.GitHubApp.PRReviewLabels, MentionHandle: p.MentionHandle()}
 		if taskCreatorFor != nil {
 			ic.TaskCreator = taskCreatorFor(p)
@@ -489,15 +677,33 @@ func (b *githubAppBindings) routes(taskCreatorFor func(*registry.Project) github
 	return out
 }
 
-// registeredChannelConfig is the channel config a registration gives, or
-// false when there is none (or its secret cannot be read).
+// registeredChannelConfig is the channel config the registrations give: the
+// first registered App whose secret resolves, its secret, and the App set
+// (App id to webhook secret) of every registered App whose secret resolves
+// (GitHub #975). false when no App is registered with a readable secret.
 func registeredChannelConfig(configPath string) (config.GitHubAppRegistration, string, bool) {
-	regn := integrations.ReadGitHubAppRegistration(configPath)
-	if !regn.Registered() {
-		return regn, "", false
+	regn, secret, _, ok := registeredAppSet(configPath)
+	return regn, secret, ok
+}
+
+func registeredAppSet(configPath string) (config.GitHubAppRegistration, string, map[int64]string, bool) {
+	var first config.GitHubAppRegistration
+	var firstSecret string
+	set := map[int64]string{}
+	for _, a := range integrations.ReadGitHubAppRegistrations(configPath) {
+		if !a.Registered() {
+			continue
+		}
+		s := secretstore.Value(a.WebhookSecretCredential)
+		if s == "" {
+			continue
+		}
+		if len(set) == 0 {
+			first, firstSecret = a, s
+		}
+		set[a.AppID] = s
 	}
-	secret := secretstore.Value(config.GitHubAppWebhookSecretCredential)
-	return regn, secret, secret != ""
+	return first, firstSecret, set, len(set) > 0
 }
 
 // setupGitHubAppBindings builds the bindings and installs their resolver
@@ -527,7 +733,7 @@ func (c *Container) setupGitHubAppBindings() *githubRegisteredOpts {
 			}
 			return c.ConfigReloader.Reload()
 		}, c.Logger.With().Str("component", "github_app").Logger())
-	c.githubApps.list = c.listRegisteredApp
+	c.githubApps.list = c.listRegisteredApps
 	if err := c.githubApps.refresh(context.Background()); err != nil {
 		c.Logger.Warn().Err(err).Msg("github app: reading the bindings at boot failed")
 	}
@@ -537,26 +743,33 @@ func (c *Container) setupGitHubAppBindings() *githubRegisteredOpts {
 }
 
 func (c *Container) githubRegisteredOpts() *githubRegisteredOpts {
-	regn, secret, ok := registeredChannelConfig(c.ConfigPath)
+	regn, secret, apps, ok := registeredAppSet(c.ConfigPath)
 	if !ok || c.githubApps == nil {
 		return nil
 	}
-	return &githubRegisteredOpts{secret: secret, apiBase: regn.APIBaseURL, onEvent: c.githubApps.onInstallationEvent,
+	return &githubRegisteredOpts{secret: secret, apiBase: regn.APIBaseURL, apps: apps, onEvent: c.githubApps.onInstallationEvent,
 		onDrop: func(reason string) { githubAppDeliveriesDropped.WithLabelValues(reason).Inc() }}
 }
 
 // githubListTimeout bounds each listing request (§8: an explicit timeout).
 const githubListTimeout = 30 * time.Second
 
-// listRegisteredApp lists the registered App on GitHub for the reconciler
-// (#973). The registration is read on every pass, so a re-registered App is
-// listed with its own id and key; with none registered the error makes the
-// pass change nothing.
-func (c *Container) listRegisteredApp(ctx context.Context) (github.AppListing, error) {
-	regn := integrations.ReadGitHubAppRegistration(c.ConfigPath)
-	if !regn.Registered() {
-		return github.AppListing{}, errors.New("no GitHub App is registered")
+// listRegisteredApps lists every registered App on GitHub for the reconciler
+// (#973, #975). The registrations are read on every pass, so a re-registered
+// or new App is listed with its own id and key; with none registered the
+// pass lists nothing.
+func (c *Container) listRegisteredApps(ctx context.Context) []appListing {
+	var out []appListing
+	for _, regn := range registeredApps(c.ConfigPath) {
+		l, err := c.listRegisteredApp(ctx, regn)
+		l.AppID = regn.AppID
+		out = append(out, appListing{AppListing: l, err: err})
 	}
+	return out
+}
+
+// listRegisteredApp lists one registered App on GitHub.
+func (c *Container) listRegisteredApp(ctx context.Context, regn config.GitHubAppRegistration) (github.AppListing, error) {
 	pemBytes, err := os.ReadFile(regn.PrivateKeyPath)
 	if err != nil {
 		return github.AppListing{}, fmt.Errorf("read the App key: %w", err)
@@ -574,15 +787,15 @@ func (c *Container) listRegisteredApp(ctx context.Context) (github.AppListing, e
 	return github.ListAppInstallations(ctx, client, base, regn.AppID, key)
 }
 
-// registeredChannelKey identifies the registration a registered channel was
-// built from: the App, its API base and a hash of its webhook secret (never
-// the secret itself). "" when nothing is registered.
-func registeredChannelKey(regn config.GitHubAppRegistration, secret string, ok bool) string {
+// registeredChannelKey identifies what a registered channel must be rebuilt
+// for: the registered Apps' API base (GitHub #975: every App shares one; the
+// channel's REST client dials it). Secrets and Apps swap through the App set
+// without a rebuild. "" when nothing is registered.
+func registeredChannelKey(regn config.GitHubAppRegistration, _ string, ok bool) string {
 	if !ok {
 		return ""
 	}
-	sum := sha256.Sum256([]byte(secret))
-	return fmt.Sprintf("%d|%s|%x", regn.AppID, strings.TrimRight(regn.APIBaseURL, "/"), sum[:8])
+	return "api:" + strings.TrimRight(regn.APIBaseURL, "/")
 }
 
 func (c *Container) githubChannelKey() string {
@@ -617,14 +830,27 @@ func (c *Container) applyGitHubHotConfig(reloader *config.ConfigReloader) {
 		return
 	}
 	ch := c.githubChannel.Load()
-	// #973: a channel built for an earlier registration keeps that App's
-	// webhook secret, so a re-registered App is rebuilt here; a forgotten
-	// one stops being served. A channel shared with hand-made projects is
-	// boot-built and needs a restart, as before.
+	// #975 (#973): every registered App's secret is in the channel's App set,
+	// swapped here on every reload, so a new, re-registered or forgotten App
+	// applies at once, also on a channel shared with hand-made projects. Only
+	// a changed API base rebuilds the channel; with no App left a
+	// registered-only channel stops being served.
+	if ch != nil && ch.Registered() {
+		_, _, apps, _ := registeredAppSet(c.ConfigPath)
+		if c.githubChannelHandMade.Load() {
+			set, collisions := unionAppSetsReporting(apps, ch.HandMadeApps())
+			ch.SetAppSecrets(set)
+			if len(collisions) > 0 && reloader != nil {
+				reloader.RecordReloadWarning(fmt.Sprintf("github app: App %v is registered and also named by a hand-made github_app project; the registered App is served and the hand-made project's deliveries are refused; remove the project's block and restart", collisions))
+			}
+		} else {
+			ch.SetAppSecrets(apps)
+		}
+	}
 	if ch != nil && c.githubChannelHandMade.Load() && ch.Registered() {
 		regn, secret, ok := registeredChannelConfig(c.ConfigPath)
-		if registeredChannelKey(regn, secret, ok) != c.githubChannelKey() && reloader != nil {
-			reloader.RecordReloadWarning("github app: the registered App changed while hand-made github_app projects share its channel; restart to serve the new App")
+		if ok && registeredChannelKey(regn, secret, ok) != c.githubChannelKey() && reloader != nil {
+			reloader.RecordReloadWarning("github app: the registered Apps' API base changed while hand-made github_app projects share the channel; restart to serve it")
 		}
 	}
 	if ch != nil && !c.githubChannelHandMade.Load() {

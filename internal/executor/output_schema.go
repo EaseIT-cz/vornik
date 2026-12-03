@@ -1,7 +1,6 @@
 package executor
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 )
@@ -83,13 +82,17 @@ func validateRequiredOutputKeys(resultBytes []byte, required []string) []string 
 // envelope.
 func normalizedResultPayload(resultBytes []byte) (map[string]any, error) {
 	var envelope map[string]any
-	if err := json.Unmarshal(resultBytes, &envelope); err != nil {
+	// Each layer retries once with undefined escapes repaired (\[ kept as a
+	// literal backslash) after its parse fails (GitHub #995).
+	if err := unmarshalRepaired(resultBytes, &envelope); err != nil {
 		// Layer 2: raw bytes aren't a valid envelope but might contain
 		// a trailing JSON object (model wrote prose + JSON without the
-		// agent harness wrapping it).
+		// agent harness wrapping it). Extracted from the RAW bytes: the
+		// scanner tolerates undefined escapes, so they cannot shift the
+		// object's boundaries.
 		if extracted := extractLastJSONObject(resultBytes); extracted != nil {
 			var inner map[string]any
-			if err2 := json.Unmarshal(extracted, &inner); err2 == nil {
+			if err2 := unmarshalRepaired(extracted, &inner); err2 == nil {
 				return inner, nil
 			}
 		}
@@ -101,7 +104,7 @@ func normalizedResultPayload(resultBytes []byte) (map[string]any, error) {
 	if msg, ok := envelope["message"].(string); ok && msg != "" {
 		if inner := extractLastJSONObject([]byte(msg)); inner != nil {
 			var innerObj map[string]any
-			if err := json.Unmarshal(inner, &innerObj); err == nil {
+			if err := unmarshalRepaired(inner, &innerObj); err == nil {
 				for k, v := range innerObj {
 					if _, exists := envelope[k]; !exists {
 						envelope[k] = v

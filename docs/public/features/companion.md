@@ -5,9 +5,9 @@ sources:
     - path: internal/api/companion_mcp.go
       sha256: 4012de992ccc0a5856cc39f879ad5249230d44ddd48a2ed1daf5fbf1fa94cdb8
     - path: contrib/claude-code-companion/.claude-plugin/plugin.json
-      sha256: 33e9b0166409a588c5d90cc9ba2aa3a0c12eb3fcb6584fb6f869f8eb7fd3cd5a
+      sha256: a57af669cffaf968386baafebb9729bb9fc1260258cdac61753d81cfdd5183c7
     - path: contrib/codex-companion/.codex-plugin/plugin.json
-      sha256: 58a56bd43db636dbacadfd08fe954853e9cd0196cca1c96330230d80fcb49423
+      sha256: 99decda6364699ce7a2a9439d1e622f077c12ccd6f17b9e722087f56f5c34932
 ---
 # Companion plugin
 

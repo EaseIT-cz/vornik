@@ -526,14 +526,26 @@ func (b *Builder) collectMessages(ctx context.Context, req Request, res *Result,
 	if b.Repos.Messages == nil {
 		return
 	}
-	rows, err := b.Repos.Messages.List(ctx, persistence.TaskMessageFilter{TaskID: tid, Limit: defaultMessageCap + 1})
+	// A bundle leaves the host: messages under an Art 18 restriction are
+	// withheld in the SQL and only counted (GitHub #989, GDPR design
+	// §4.27.2 item 1).
+	rows, err := b.Repos.Messages.List(ctx, persistence.TaskMessageFilter{TaskID: tid, Limit: defaultMessageCap + 1, WithholdRestricted: true})
 	if err != nil {
 		res.SectionErrs["task/messages.json"] = err.Error()
 		return
 	}
+	var notes []string
 	if len(rows) > defaultMessageCap {
-		res.Truncations["task/messages.json"] = fmt.Sprintf("%d of %d+ rows", defaultMessageCap, len(rows))
+		notes = append(notes, fmt.Sprintf("%d of %d+ rows", defaultMessageCap, len(rows)))
 		rows = rows[:defaultMessageCap]
+	}
+	if c, ok := b.Repos.Messages.(persistence.RestrictedMessageCounter); ok {
+		if n, cerr := c.CountRestricted(ctx, tid); cerr == nil && n > 0 {
+			notes = append(notes, persistence.WithheldLine(n, "message(s)"))
+		}
+	}
+	if len(notes) > 0 {
+		res.Truncations["task/messages.json"] = strings.Join(notes, "; ")
 	}
 	b.writeJSON(req, res, "task/messages.json", rows)
 }

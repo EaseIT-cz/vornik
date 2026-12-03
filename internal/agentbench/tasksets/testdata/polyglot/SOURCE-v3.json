@@ -1,0 +1,115 @@
+{
+ "go": {
+  "repository": "github.com/exercism/go",
+  "commit": "d11f38cadd7c6a6eb74774901b4a93d626bc6e08"
+ },
+ "python": {
+  "repository": "github.com/exercism/python",
+  "commit": "479f11b44b02337b0413e805b948491c2179615a"
+ },
+ "go_directive": "1.26",
+ "excluded": {
+  "go/markdown": "a refactoring exercise: the stub already passes its suite, so the suite cannot tell a solution from the start",
+  "go/ledger": "a refactoring exercise: the stub already passes its suite, so the suite cannot tell a solution from the start",
+  "go/counter": "the solution is a test suite that must catch buggy implementations; the hidden-suite grader cannot judge it",
+  "go/robot-simulator": "its later steps are behind step2/step3 build tags the grader does not set, so most of the suite would never run"
+ },
+ "excluded_by_admission": {
+  "pg-go-grade-school": "#956 stub rule: the stub does not build against its suite (invalid receiver type School)",
+  "pg-go-triangle": "#956 stub rule: the stub does not build against its suite (missing init expr for NaT)",
+  "pg-python-high-scores": "#956 stub rule: the suite uses latest, personal_best and personal_top_three, named in neither the seed nor the prompt",
+  "pg-python-kindergarten-garden": "#956 stub rule: the stub's Garden.__init__ takes fewer arguments than the suite passes",
+  "pg-python-ledger": "#650: a refactoring exercise, the stub already passes its suite",
+  "pg-python-markdown": "#650: a refactoring exercise, the stub already passes its suite",
+  "pg-python-two-fer": "#956 stub rule: the stub's two_fer takes a required argument the suite omits"
+ },
+ "excluded_unmatched": [],
+ "counts": {
+  "examined": 291,
+  "deprecated": 23,
+  "excluded_by_hand": 3,
+  "excluded_by_admission": 7,
+  "admitted": 258
+ },
+ "split": {
+  "seed": 955,
+  "warmup": 40,
+  "strata": {
+   "go/1-3": {
+    "n": 52,
+    "quota": 8,
+    "warmup": [
+     "pg-go-clock",
+     "pg-go-grains",
+     "pg-go-hamming",
+     "pg-go-largest-series-product",
+     "pg-go-line-up",
+     "pg-go-nucleotide-count",
+     "pg-go-raindrops",
+     "pg-go-sieve"
+    ]
+   },
+   "go/4-7": {
+    "n": 71,
+    "quota": 11,
+    "warmup": [
+     "pg-go-allergies",
+     "pg-go-diamond",
+     "pg-go-game-of-life",
+     "pg-go-intergalactic-transmission",
+     "pg-go-matrix",
+     "pg-go-parallel-letter-frequency",
+     "pg-go-pascals-triangle",
+     "pg-go-pig-latin",
+     "pg-go-pythagorean-triplet",
+     "pg-go-variable-length-quantity",
+     "pg-go-zipper"
+    ]
+   },
+   "go/8-10": {
+    "n": 11,
+    "quota": 2,
+    "warmup": [
+     "pg-go-two-bucket",
+     "pg-go-zebra-puzzle"
+    ]
+   },
+   "python/1-3": {
+    "n": 80,
+    "quota": 12,
+    "warmup": [
+     "pg-python-bob",
+     "pg-python-collatz-conjecture",
+     "pg-python-darts",
+     "pg-python-diamond",
+     "pg-python-etl",
+     "pg-python-pangram",
+     "pg-python-pig-latin",
+     "pg-python-poker",
+     "pg-python-robot-simulator",
+     "pg-python-say",
+     "pg-python-twelve-days",
+     "pg-python-word-count"
+    ]
+   },
+   "python/4-7": {
+    "n": 42,
+    "quota": 7,
+    "warmup": [
+     "pg-python-all-your-base",
+     "pg-python-bowling",
+     "pg-python-hangman",
+     "pg-python-linked-list",
+     "pg-python-rational-numbers",
+     "pg-python-satellite",
+     "pg-python-spiral-matrix"
+    ]
+   },
+   "python/8-10": {
+    "n": 2,
+    "quota": 0,
+    "warmup": []
+   }
+  }
+ }
+}

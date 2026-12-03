@@ -2,6 +2,7 @@ package service
 
 import (
 	"strconv"
+	"vornik.io/vornik/internal/persistence"
 
 	"vornik.io/vornik/internal/steering"
 )
@@ -72,7 +73,10 @@ func (c *Container) steeringNotifier() *steering.Notifier {
 	enabled := c.Config != nil && c.Config.SteeringNotificationsEnabled
 	var checkpoints steering.CheckpointReader
 	if c.repos.Messages != nil {
-		checkpoints = c.repos.Messages // enables decision-option buttons on steering prompts
+		// Enables decision-option buttons on steering prompts. Wrapped so a
+		// checkpoint under an Art 18 restriction reaches no channel
+		// (GitHub #994).
+		checkpoints = persistence.NewRestrictedCheckpoints(c.repos.Messages, c.DB)
 	}
 	n := steering.New(
 		c.repos.ChatAudit,

@@ -27,7 +27,7 @@ func (h *DoctorHandlers) checkAIOutputMarking() DoctorCheck {
 		return DoctorCheck{Name: name, Status: "SKIPPED", Message: "AI output marking is not wired into the doctor"}
 	case h.aiMarker == nil:
 		return DoctorCheck{Name: name, Status: "WARNING",
-			Message: "AI output marking (EU AI Act Art 50(2)) is off: the daemon has no secret-store key to sign with, so generated output is sent unmarked. Store any credential (which creates the key) and restart."}
+			Message: "AI output marking (EU AI Act Art 50(2)) is off: the daemon could not load or create its secret-store key, so generated output is sent unmarked. See secret_store_key, then restart."}
 	}
 	if n := h.aiMarker.LedgerErrors(); n > 0 {
 		return DoctorCheck{Name: name, Status: "WARNING",

@@ -124,7 +124,7 @@ func TestGitHubApp802_RegisterStoresKeySecretAndBlock(t *testing.T) {
 		t.Fatalf("a second register = %v, want ErrGitHubAppExists", err)
 	}
 	// Forget removes all three.
-	if err := ForgetGitHubApp(context.Background(), d, who); err != nil {
+	if err := ForgetGitHubApp(context.Background(), d, 42, who); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(key); !os.IsNotExist(err) {
@@ -184,7 +184,7 @@ func TestGitHubApp802_ForgetWithoutAStoreIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.Credentials = nil
-	if err := ForgetGitHubApp(context.Background(), d, persistence.AdminAuditEntry{}); err == nil {
+	if err := ForgetGitHubApp(context.Background(), d, 42, persistence.AdminAuditEntry{}); err == nil {
 		t.Fatal("forget with no credential store succeeded")
 	}
 	if !loadReg802(t, d.ConfigPath).Registered() {

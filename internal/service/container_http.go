@@ -1178,6 +1178,7 @@ func (c *Container) initHTTPServer() error {
 		docProvider = api.NewDocumentToolProvider(api.DocumentToolDeps{
 			Repo:         c.repos.ExtractedDocuments,
 			ArtifactRepo: c.repos.Artifacts,
+			Restrictions: c.DB,
 		})
 	}
 	consultProvider := c.buildConsultProvider()
@@ -1759,6 +1760,11 @@ func (c *Container) initHTTPServer() error {
 	if c.repos != nil && c.repos.SecretRedaction != nil {
 		apiServer.SetSecretRedactionAudit(c.repos.SecretRedaction)
 	}
+	if c.DB != nil {
+		// GitHub #989: an operator's read of a task thread marks restricted
+		// messages.
+		apiServer.SetRestrictionMarks(persistence.NewSQLRestrictionScreen(c.DB))
+	}
 
 	// Gate the post-task skill distiller against near-duplicates (LLD §12.2).
 	// Wired HERE rather than as an executor Option because the checker is
@@ -1822,6 +1828,7 @@ func (c *Container) initHTTPServer() error {
 		}
 		dh.SetServerConfig(c.Config)
 		dh.SetAIMarker(c.aiMarker())
+		dh.SetCredentialStoreAvailable(c.operatorCredentialStoreAvailable())
 		// model_route_coverage asks the live router, never a copy of its
 		// route table (model-route-coverage design, 2026-09-24; issue #61(b)).
 		// Requires initChat to have run: Container.Init calls initChat before
@@ -2335,6 +2342,10 @@ func (c *Container) initHTTPServer() error {
 			regDisclosures = c.repos.ChannelDisclosure
 		}
 		uiOpts = append(uiOpts, ui.WithRegulatoryLedgers(regRequests, regIncidents, regDisclosures, c.repos.AdminAudit))
+		if c.DB != nil {
+			// GitHub #989: mark restricted transcript rows (both drivers).
+			uiOpts = append(uiOpts, ui.WithRestrictionMarks(persistence.NewSQLRestrictionScreen(c.DB)))
+		}
 	}
 	if acc := c.accountsService(); acc != nil {
 		uiOpts = append(uiOpts, ui.WithAccountsService(acc))

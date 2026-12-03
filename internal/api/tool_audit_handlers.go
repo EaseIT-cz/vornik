@@ -21,22 +21,32 @@ import (
 // An empty reqTaskID under a task-scoped key is also a mismatch: a
 // per-task key must always identify its own task on the ingest body.
 func mismatchedTaskScopedKey(r *http.Request, reqTaskID string) bool {
+	boundTaskID, isTaskKey := taskScopedKeyBinding(r)
+	return isTaskKey && reqTaskID != boundTaskID
+}
+
+// isTaskScopedKey reports whether the request carries an agent's per-task
+// key (GitHub #989: such a read hands what it gets to a model).
+func isTaskScopedKey(r *http.Request) bool {
+	_, ok := taskScopedKeyBinding(r)
+	return ok
+}
+
+// taskScopedKeyBinding returns the task a per-task key is bound to, and
+// whether the request carries one.
+func taskScopedKeyBinding(r *http.Request) (string, bool) {
 	if r == nil {
-		return false
+		return "", false
 	}
 	id := IdentityFromContext(r.Context())
 	if id == nil {
-		return false
+		return "", false
 	}
 	row, ok := id.Extra[auth.ExtraDBKeyRow].(*persistence.APIKey)
 	if !ok || row == nil {
-		return false
+		return "", false
 	}
-	boundTaskID, isTaskKey := persistence.TaskIDFromKeyName(row.Name)
-	if !isTaskKey {
-		return false
-	}
-	return reqTaskID != boundTaskID
+	return persistence.TaskIDFromKeyName(row.Name)
 }
 
 // toolAuditStreamRequest is the wire shape for

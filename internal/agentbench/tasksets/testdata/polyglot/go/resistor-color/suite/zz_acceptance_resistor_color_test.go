@@ -1,0 +1,74 @@
+package resistorcolor
+
+import "testing"
+
+func TestAcceptance_ColorCode(t *testing.T) {
+	for _, tc := range colorCodeTestCases {
+		t.Run(tc.description, func(t *testing.T) {
+			actual := ColorCode(tc.input)
+
+			if actual != tc.expected {
+				t.Fatalf("ColorCode(%q) = %d, want %d", tc.input, actual, tc.expected)
+			}
+		})
+	}
+}
+
+func TestAcceptance_Colors(t *testing.T) {
+	for _, tc := range colorsTestCases {
+		t.Run(tc.description, func(t *testing.T) {
+			actual := Colors()
+
+			if len(actual) != len(tc.expected) {
+				t.Fatalf("Colors() = %q, want %q", actual, tc.expected)
+			}
+
+			expectedMap := makeMap(tc.expected)
+			actualMap := makeMap(actual)
+
+			if !mapsEqual(expectedMap, actualMap) {
+				t.Fatalf("Colors() = %q, want %q", actual, tc.expected)
+			}
+		})
+	}
+}
+
+// colorCodeBench is intended to be used in BenchmarkColorCode to avoid compiler optimizations.
+var colorCodeBench int
+
+func BenchmarkColorCode(b *testing.B) {
+	for b.Loop() {
+		for _, tc := range colorCodeTestCases {
+			colorCodeBench = ColorCode(tc.input)
+		}
+	}
+}
+
+// colorsBench is intended to be used in BenchmarkColors to avoid compiler optimizations.
+var colorsBench []string
+
+func BenchmarkColors(b *testing.B) {
+	for b.Loop() {
+		colorsBench = Colors()
+	}
+}
+
+func makeMap(s []string) map[string]bool {
+	m := make(map[string]bool)
+	for _, v := range s {
+		m[v] = true
+	}
+	return m
+}
+
+func mapsEqual(a, b map[string]bool) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k := range a {
+		if _, ok := b[k]; !ok {
+			return false
+		}
+	}
+	return true
+}

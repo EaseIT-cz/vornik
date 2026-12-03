@@ -53,6 +53,8 @@ type chatProxyCall struct {
 	projectID      string
 	executionID    string
 	recordExchange bool
+	// dialect is the wire format the client speaks (GitHub #964, §9.1).
+	dialect chatDialect
 }
 
 // prepareChatProxyCall runs the request path both the buffered and the
@@ -60,8 +62,8 @@ type chatProxyCall struct {
 // §8.1, GitHub #959): the checks, the authorization, the model override and
 // every option on the context. It returns false when it has already replied.
 // One function for both, so the two paths cannot drift.
-func (s *Server) prepareChatProxyCall(w http.ResponseWriter, r *http.Request) (*chatProxyCall, bool) {
-	req, ok := s.decodeChatProxyRequest(w, r)
+func (s *Server) prepareChatProxyCall(w http.ResponseWriter, r *http.Request, d chatDialect) (*chatProxyCall, bool) {
+	req, ok := s.decodeChatProxyRequest(w, r, d)
 	if !ok {
 		return nil, false
 	}
@@ -100,19 +102,19 @@ func (s *Server) prepareChatProxyCall(w http.ResponseWriter, r *http.Request) (*
 
 	ctx = s.chatProxyOptions(ctx, r, &req, projectID)
 	return &chatProxyCall{req: req, ctx: ctx, provider: provider, projectID: projectID,
-		executionID: executionID, recordExchange: recordExchange}, true
+		executionID: executionID, recordExchange: recordExchange, dialect: d}, true
 }
 
 // decodeChatProxyRequest is §3 step 1: the method, the provider, the body
 // cap, the JSON and a non-empty messages list. False when it has replied.
-func (s *Server) decodeChatProxyRequest(w http.ResponseWriter, r *http.Request) (chat.ChatRequest, bool) {
+func (s *Server) decodeChatProxyRequest(w http.ResponseWriter, r *http.Request, d chatDialect) (chat.ChatRequest, bool) {
 	var req chat.ChatRequest
 	if r.Method != http.MethodPost {
-		respondError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "use POST")
+		d.errorReply(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "use POST")
 		return req, false
 	}
 	if s.chatProvider == nil {
-		respondError(w, http.StatusServiceUnavailable, "CHAT_NOT_CONFIGURED",
+		d.errorReply(w, http.StatusServiceUnavailable, "CHAT_NOT_CONFIGURED",
 			"chat provider not wired; set chat.enabled + provider in config.yaml")
 		return req, false
 	}
@@ -121,15 +123,20 @@ func (s *Server) decodeChatProxyRequest(w http.ResponseWriter, r *http.Request) 
 	// shipping a 10GB payload should hit EOF mid-read, not OOM the pod.
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxChatProxyBodyBytes+1))
 	if err != nil {
-		respondError(w, http.StatusBadRequest, "READ_FAILED", err.Error())
+		d.errorReply(w, http.StatusBadRequest, "READ_FAILED", err.Error())
 		return req, false
 	}
 	if int64(len(body)) > maxChatProxyBodyBytes {
-		respondError(w, http.StatusRequestEntityTooLarge, "BODY_TOO_LARGE",
+		d.errorReply(w, http.StatusRequestEntityTooLarge, "BODY_TOO_LARGE",
 			fmt.Sprintf("request body exceeds %d bytes", maxChatProxyBodyBytes))
 		return req, false
 	}
+	return d.decode(w, body)
+}
 
+// decodeOpenAIChatBody decodes a chat completions body (§3 step 1).
+func (s *Server) decodeOpenAIChatBody(w http.ResponseWriter, body []byte) (chat.ChatRequest, bool) {
+	var req chat.ChatRequest
 	if err := json.Unmarshal(body, &req); err != nil {
 		respondError(w, http.StatusBadRequest, "INVALID_JSON",
 			"request body is not valid JSON: "+err.Error())
@@ -358,7 +365,13 @@ func (s *Server) promptCacheKeyContext(ctx context.Context, r *http.Request, pro
 // server-sent events (§8, GitHub #959). A request's model routes through
 // chat.ModelOverridable when the provider has one.
 func (s *Server) ChatCompletions(w http.ResponseWriter, r *http.Request) {
-	call, ok := s.prepareChatProxyCall(w, r)
+	s.serveChatDialect(w, r, openAIChatDialect{s})
+}
+
+// serveChatDialect is one chat proxy request in dialect d (GitHub #964,
+// §9.1): the shared request path, then a buffered or a streamed reply.
+func (s *Server) serveChatDialect(w http.ResponseWriter, r *http.Request, d chatDialect) {
+	call, ok := s.prepareChatProxyCall(w, r, d)
 	if !ok {
 		return
 	}
@@ -398,7 +411,7 @@ func (s *Server) serveBufferedChat(w http.ResponseWriter, r *http.Request, call 
 			Int("message_count", len(req.Messages)).
 			Int("tool_count", len(req.Tools)).
 			Msg("chat proxy: provider returned nil response")
-		respondError(w, http.StatusBadGateway, "PROVIDER_ERROR", "provider returned nil response")
+		call.dialect.errorReply(w, http.StatusBadGateway, "PROVIDER_ERROR", "provider returned nil response")
 		return
 	}
 
@@ -450,14 +463,12 @@ func (s *Server) serveBufferedChat(w http.ResponseWriter, r *http.Request, call 
 	}
 
 	// Art 50(2): mark the reply text (aimark_mark.go; Art 50 design §14.8).
-	var out any = resp
+	var mark *aiGenerated
 	if compact := s.markOutput(ctx, r, chatResponseText(resp), "chat_api"); compact != "" {
 		setMarkHeaders(w, compact)
-		out = struct {
-			*chat.ChatResponse
-			AIGenerated aiGenerated `json:"ai_generated"`
-		}{resp, aiGenerated{Mark: compact}}
+		mark = &aiGenerated{Mark: compact}
 	}
+	out := call.dialect.bufferedBody(resp, mark)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	if err := json.NewEncoder(w).Encode(out); err != nil {
@@ -700,5 +711,5 @@ func (s *Server) replyChatProviderError(w http.ResponseWriter, r *http.Request, 
 	if code != "ROUTE_OVERFLOW" && code != "MODEL_UNHEALTHY" {
 		s.emitLLMCallFinishedErr(ctx, executionID, req.Model, err, time.Since(auditStart))
 	}
-	respondError(w, status, code, msg)
+	call.dialect.errorReply(w, status, code, msg)
 }

@@ -456,7 +456,7 @@ vornikctl bench agent run [flags]
 | `--phase` |  | "warmup" for a learning study's warm-up pass: journaled, and refused by every scoring reader unless --include-warmup |
 | `--preregistration` |  | REQUIRED: committed manifest stating the run kind, arms, metric, intended delta and computed n. A comparison (the default) names two or more arms; a calibration or noise_floor pass names one and declares no sigma. --arm must be a declared arm |
 | `--project` |  | project to run in |
-| `--published-task-set` | `false` | run a release gate on a published task set (outside tasksets/unreleased/); the journal records it |
+| `--published-task-set` | `false` | deprecated, does nothing: every task set is published, and a gate run records that itself |
 | `--repeat-offset` | `0` | shift the repeat index this invocation stamps, so a run split across several invocations produces globally unique (task, repeat) pairs. Pass chunk_index * repeat_batch. Without it every chunk numbers its repeats from 1, and calibration refuses the collision rather than counting one repeat many times |
 | `--repeats` | `1` | runs per task; repeats shrink a task's contribution to sigma_d but add no pairs |
 | `--run-id` |  | identifier for this run |
@@ -1096,12 +1096,14 @@ vornikctl control-plane show <proposal-id>
 
 ## vornikctl credential
 
-List, set and remove operator credentials (the console's Credentials page, from a shell)
+List, set and remove operator credentials (Enterprise Edition; the console's Credentials page, from a shell)
 
 Operator credentials are values stored encrypted in the daemon's credential
-store and referenced from config as secret://NAME. These verbs call the admin
-API with an admin-class key (VORNIK_API_KEY); every write is audited and never
-records the value. On a managed instance, use the operations address.
+store and referenced from config as secret://NAME. The credential store is an
+Enterprise Edition feature: a Community daemon refuses these verbs, and its
+secrets stay in the env files. These verbs call the admin API with an
+admin-class key (VORNIK_API_KEY); every write is audited and never records the
+value. On a managed instance, use the operations address.
 
 ## vornikctl credential import-env
 

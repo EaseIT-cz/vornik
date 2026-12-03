@@ -22,11 +22,13 @@ const credentialAPIPath = "/api/v1/admin/operator-credentials"
 
 var credentialCmd = &cobra.Command{
 	Use:   "credential",
-	Short: "List, set and remove operator credentials (the console's Credentials page, from a shell)",
+	Short: "List, set and remove operator credentials (Enterprise Edition; the console's Credentials page, from a shell)",
 	Long: `Operator credentials are values stored encrypted in the daemon's credential
-store and referenced from config as secret://NAME. These verbs call the admin
-API with an admin-class key (VORNIK_API_KEY); every write is audited and never
-records the value. On a managed instance, use the operations address.`,
+store and referenced from config as secret://NAME. The credential store is an
+Enterprise Edition feature: a Community daemon refuses these verbs, and its
+secrets stay in the env files. These verbs call the admin API with an
+admin-class key (VORNIK_API_KEY); every write is audited and never records the
+value. On a managed instance, use the operations address.`,
 }
 
 var credentialListCmd = &cobra.Command{

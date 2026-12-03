@@ -38,8 +38,12 @@ const uiInspectMaxBytes = 64 * 1024
 // TaskDetailData. Empty when conversational lifecycle isn't wired
 // or the task has no messages yet.
 type TaskConversationView struct {
-	Enabled        bool
-	Messages       []*persistence.TaskMessage
+	Enabled  bool
+	Messages []*persistence.TaskMessage
+	// Restricted marks the messages under an active Art 18 restriction
+	// (GitHub #989, GDPR design §4.27.2 item 3): the operator still reads
+	// them, marked, so no one acts on them.
+	Restricted     map[string]bool
 	OpenCheckpoint *persistence.TaskMessage
 	// CheckpointPayload is the parsed metadata of OpenCheckpoint
 	// so the template can render options/draft/task_for_human
@@ -97,6 +101,7 @@ func (s *Server) loadConversationView(ctx context.Context, task *persistence.Tas
 	})
 	if err == nil {
 		view.Messages = msgs
+		view.Restricted = s.restrictionMarks(ctx, persistence.TextTableTaskMessages, taskMessageIDs(msgs))
 	}
 
 	// Unified-timeline merge (2026-05-26): interleave task-scoped
@@ -975,4 +980,12 @@ func (s *Server) uiCloseTask(ctx context.Context, task *persistence.Task, r *htt
 		s.sseBus.Publish(task.ID, SSEEvent{Kind: "status", Data: "CLOSED"})
 	}
 	return "task-closed"
+}
+
+func taskMessageIDs(msgs []*persistence.TaskMessage) []string {
+	ids := make([]string, 0, len(msgs))
+	for _, m := range msgs {
+		ids = append(ids, m.ID)
+	}
+	return ids
 }

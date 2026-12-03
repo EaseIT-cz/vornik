@@ -131,3 +131,14 @@ func (m *TaskMessages) MarkCheckpointResolved(ctx context.Context, taskID, check
 }
 
 var _ persistence.TaskMessageRepository = (*TaskMessages)(nil)
+
+// CountRestricted passes the inner repository's count of messages under an
+// active Art 18 restriction through the decorator (GitHub #989), so a reader
+// holding the decorated repository can report what it withheld. Zero when
+// the inner repository cannot count.
+func (m *TaskMessages) CountRestricted(ctx context.Context, taskID string) (int, error) {
+	if c, ok := m.inner.(persistence.RestrictedMessageCounter); ok {
+		return c.CountRestricted(ctx, taskID)
+	}
+	return 0, nil
+}

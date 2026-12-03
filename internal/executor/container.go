@@ -1257,6 +1257,9 @@ func (e *Executor) executeAgentStep(ctx context.Context, task *persistence.Task,
 			if agentError == "" && resultStatus.Status == "FAILED" {
 				agentError = "agent reported FAILED status: " + resultStatus.Message
 				agentStop = agentOutcome
+				if agentStop == "" {
+					agentStop = agentDiagnosticStop(resultBytes)
+				}
 			}
 			// Agent-emitted outcome override. Clean exit
 			// (status=COMPLETED), but the agent chose to stop early for
@@ -2857,6 +2860,28 @@ func agentQualityOutcome(resultBytes []byte) (outcome, detail string) {
 	return "", ""
 }
 
+// agentDiagnosticStop returns the stop the agent recorded in result.json's
+// diagnostics.error, when that is a stop classFromAgentStop maps: today only
+// output_cap. The agent's output-cap failure writes it there and not in
+// agentOutcome (entrypoint.sh write_result's fifth argument), so before this
+// the recorded stop never reached the class (GitHub #980,
+// permanent-failure design amendment 2026-12-03). A structured field the
+// agent's runtime wrote, not message text.
+func agentDiagnosticStop(resultBytes []byte) string {
+	var parsed struct {
+		Diagnostics struct {
+			Error string `json:"error"`
+		} `json:"diagnostics"`
+	}
+	if json.Unmarshal(resultBytes, &parsed) != nil {
+		return ""
+	}
+	if parsed.Diagnostics.Error == stepoutcome.ClassOutputCap {
+		return stepoutcome.ClassOutputCap
+	}
+	return ""
+}
+
 // containerLogMaxBytes bounds the container-log tail appended to a step error.
 //
 // 16 KiB keeps the diagnostic value — the failure is in the last few lines, and
@@ -2945,7 +2970,7 @@ func truncateDetailPreservingEnds(s string, limit int) string {
 // by an agent — most easily by echoing the corrective hint the ladder itself
 // injected on the previous attempt. Classifiers therefore cut here first, via
 // errorBeforeLogTail, so diagnostics can never steer control flow.
-const containerLogDelimiter = "\n\n--- Container Log ("
+const containerLogDelimiter = persistence.ContainerLogDelimiter
 
 // containerExitError carries a container's exit status alongside the failure
 // message, so the step-outcome row can record the code instead of leaving the
@@ -3010,12 +3035,7 @@ func containerExitCodeFromError(err error) *int {
 
 // errorBeforeLogTail returns msg with any appended container-log section
 // removed, leaving only the daemon's own message.
-func errorBeforeLogTail(msg string) string {
-	if i := strings.Index(msg, containerLogDelimiter); i >= 0 {
-		return msg[:i]
-	}
-	return msg
-}
+func errorBeforeLogTail(msg string) string { return persistence.ErrorBeforeLogTail(msg) }
 
 // capContainerLog bounds the container-log tail by BYTES, keeping the end.
 //

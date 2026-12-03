@@ -103,6 +103,21 @@ func (h *DoctorHandlers) checkLeaderLocksHealth() DoctorCheck {
 	}
 	sort.Strings(items)
 
+	// A held daemon starts no elector, so the previous process's locks lapse
+	// until the release: expected, not "no current leader" (GitHub #909,
+	// deploy idle gate design §13.15). managed-upgrade's verification refuses
+	// any ERROR, and rolled back a healthy held upgrade on this.
+	if (expired > 0 || stale > 0) && h.server != nil && h.server.HoldStatusNow().Held {
+		return DoctorCheck{
+			Name:   name,
+			Status: "WARNING",
+			Message: fmt.Sprintf(
+				"held: no worker runs until the release; the previous leaders' locks lapse meanwhile (%d expired, %d stale, %d active)",
+				expired, stale, active),
+			Items: items,
+		}
+	}
+
 	switch {
 	case expired > 0:
 		return DoctorCheck{

@@ -1,0 +1,31 @@
+package differenceofsquares
+
+import "testing"
+
+func TestAcceptance_DifferenceOfSquares(t *testing.T) {
+	for _, tc := range testCases {
+		t.Run(tc.description, func(t *testing.T) {
+			if got := tc.fn(tc.input); got != tc.expected {
+				t.Fatalf("%s(%d) = %d, want: %d", tc.fnName, tc.input, got, tc.expected)
+			}
+		})
+	}
+}
+
+func BenchmarkSquareOfSum(b *testing.B) {
+	for b.Loop() {
+		SquareOfSum(100)
+	}
+}
+
+func BenchmarkSumOfSquares(b *testing.B) {
+	for b.Loop() {
+		SumOfSquares(100)
+	}
+}
+
+func BenchmarkDifference(b *testing.B) {
+	for b.Loop() {
+		Difference(100)
+	}
+}

@@ -83,6 +83,52 @@ func RestrictedChunkIDsSQL(placeholders string) string {
 		") AND EXISTS (" + restrictedChunkBy("rc.id") + ")"
 }
 
+// --- any other linked row (GitHub #477, design §4.25.2 item 1) --------------
+
+// LinkedRowNotRestrictedSQL returns a predicate true for a row of table NOT
+// under an active restriction: no subject with an active restriction is
+// linked to (table, idExpr). table must be a constant from the code, never
+// input; it panics on anything outside the backstop's transcript tables.
+//
+// An unqualified idExpr is qualified to table, for the reason
+// ChunkNotRestrictedSQL gives: inside the subquery a bare `id` resolves to
+// data_subject_restrictions.id, and the predicate would pass every row.
+func LinkedRowNotRestrictedSQL(table, idExpr string) string {
+	mustBeLinkedRowTable("LinkedRowNotRestrictedSQL", table)
+	idExpr = strings.TrimSpace(idExpr)
+	if idExpr == "" {
+		idExpr = "id"
+	}
+	if !strings.Contains(idExpr, ".") {
+		idExpr = table + "." + idExpr
+	}
+	return "NOT EXISTS (" + activeRestrictionLinks + `
+       AND dsl.table_name = '` + table + `' AND dsl.row_id = ` + idExpr + ")"
+}
+
+// The two further tables the linked-row rule covers (GitHub #990, GDPR
+// design §4.28.2): their rows go to the dispatcher's model.
+const (
+	LinkedTableOperatorProfile = "operator_profile"
+	LinkedTableChannelSessions = "channel_sessions"
+)
+
+// ErrRowRestricted is returned for a row under an active Art 18 restriction
+// that a model-facing reader must not read or overwrite (GitHub #990).
+var ErrRowRestricted = errors.New("restricted under Art 18")
+
+// mustBeLinkedRowTable panics unless table is one of the tables the
+// linked-row rule covers. Both SQL builders interpolate the table
+// name, so this whitelist is what keeps it a constant (review ca91 F4).
+func mustBeLinkedRowTable(caller, table string) {
+	switch table {
+	case TextTableChatAuditLog, TextTableTaskMessages, TextTableExtractedDocuments,
+		LinkedTableOperatorProfile, LinkedTableChannelSessions:
+		return
+	}
+	panic(caller + ": table " + table + " has no linked-row restriction rule")
+}
+
 // --- knowledge-graph entities (GitHub #350, design §4.16.7) -----------------
 
 // restrictedEntityBy returns the EXISTS body for the knowledge entity whose id is
@@ -251,6 +297,19 @@ func (s *SQLRestrictionScreen) RestrictedEntities(ctx context.Context, ids []str
 	return s.restricted(ctx, ids, RestrictedEntityIDsSQL, "entity")
 }
 
+// RestrictedLinkedRows answers, for ids of one of the backstop's transcript
+// tables (chat_audit_log, task_messages, extracted_documents), which are
+// linked to a subject under an active restriction (GitHub #989, GDPR design
+// §4.27.2). The operator console marks them; the model and agent readers
+// withhold them. table must be a constant from the code.
+func (s *SQLRestrictionScreen) RestrictedLinkedRows(ctx context.Context, table string, ids []string) (map[string]bool, error) {
+	mustBeLinkedRowTable("RestrictedLinkedRows", table)
+	return s.restricted(ctx, ids, func(ph string) string {
+		return "SELECT DISTINCT dsl.row_id " + activeRestrictionJoin +
+			" AND dsl.table_name = '" + table + "' AND dsl.row_id IN (" + ph + ")"
+	}, table)
+}
+
 // RestrictedChunks implements RestrictionScreen.
 func (s *SQLRestrictionScreen) RestrictedChunks(ctx context.Context, ids []string) (map[string]bool, error) {
 	return s.restricted(ctx, ids, RestrictedChunkIDsSQL, "chunk")
@@ -292,4 +351,23 @@ func (s *SQLRestrictionScreen) restricted(ctx context.Context, ids []string, que
 		}
 	}
 	return out, nil
+}
+
+// WithheldLine is the one line a model, an agent or an export reads in place
+// of n withheld rows (GitHub #989, GDPR design §4.27.2 item 1): rendered here
+// so its wording cannot drift between readers. It carries no row text and no
+// identifier. Empty for n <= 0.
+func WithheldLine(n int, what string) string {
+	if n <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d %s withheld: restricted under Art 18", n, what)
+}
+
+// LinkedRowRestricted reports whether the row id of table is linked to a
+// subject under an active Art 18 restriction (GitHub #989, GDPR design
+// §4.27.2 item 2). table must be a constant from the code.
+func LinkedRowRestricted(ctx context.Context, db DBTX, table, id string) (bool, error) {
+	got, err := NewSQLRestrictionScreen(db).RestrictedLinkedRows(ctx, table, []string{id})
+	return got[id], err
 }

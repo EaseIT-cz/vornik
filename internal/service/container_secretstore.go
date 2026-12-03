@@ -64,8 +64,10 @@ func (c *Container) setSecretStore(st *secretstore.Store) {
 	c.secretStore, c.secretStoreErr, c.secretStoreLoaded = st, nil, true
 }
 
-// secretStoreForWrite returns the store, creating the master key on the
-// first credential entry (plan P4.1). It is the only key-creating path.
+// secretStoreForWrite returns the store, creating the master key when there
+// is none (plan P4.1). Its two callers: the first credential entry, and the
+// AI output marker at start (Art 50 design §14.12), so every install has a
+// key from its first start.
 // LoadOrCreateKey is atomic across concurrent creators (O_EXCL temp file,
 // hard-linked into place), and the mutex makes one store of it. It refuses
 // when sealed rows exist but the key is unusable: a new key would open none
@@ -121,3 +123,11 @@ func (s containerSecretSource) Get(name string) (string, bool) {
 
 // secretSource is the resolver every mcpauth call uses.
 func (c *Container) secretSource() mcpauth.SecretSource { return containerSecretSource{c: c} }
+
+// operatorCredentialStoreAvailable reports whether this edition serves the
+// operator credential store: the admin-suite provider wires its API
+// (/api/v1/admin/operator-credentials), and only Enterprise has it (GitHub
+// #971, operator decision 2026-12-03). The doctor reads it.
+func (c *Container) operatorCredentialStoreAvailable() bool {
+	return c != nil && c.providers.Admin
+}

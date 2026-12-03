@@ -50,6 +50,7 @@ type DataSubjectStore interface {
 	CreateRestriction(ctx context.Context, res datasubject.Restriction) error
 	ActiveRestriction(ctx context.Context, subjectID string) (datasubject.Restriction, error)
 	SaveRestrictionLift(ctx context.Context, res datasubject.Restriction) error
+	LiftedRestrictions(ctx context.Context) ([]datasubject.Restriction, error)
 
 	CollectItems(ctx context.Context, subjectID string, links []datasubject.Link) ([]datasubject.Item, error)
 	DeleteRow(ctx context.Context, table datasubject.LinkableTable, rowID string) error
@@ -520,6 +521,27 @@ func RunDataSubjectRestrictionStoreSuite(t *testing.T, s DataSubjectStore) {
 	}
 	if _, err := s.ActiveRestriction(ctx, subj); !errors.Is(err, datasubject.ErrNoActiveRestriction) {
 		t.Fatalf("after lift: want ErrNoActiveRestriction, got %v", err)
+	}
+	// GitHub #991 (GDPR design §4.26): the lifted record is listed with both
+	// instants, for the stale-search rule.
+	all, err := s.LiftedRestrictions(ctx)
+	if err != nil {
+		t.Fatalf("LiftedRestrictions: %v", err)
+	}
+	found := false
+	for _, r := range all {
+		if r.ID == lifted.ID {
+			found = true
+			if r.SubjectID != subj || !sameInstant(r.RestrictedAt, at) || !sameInstant(r.LiftedAt, at.Add(time.Hour)) {
+				t.Errorf("lifted restriction listed as %+v", r)
+			}
+		}
+		if r.LiftedAt.IsZero() {
+			t.Errorf("an active restriction was listed as lifted: %+v", r)
+		}
+	}
+	if !found {
+		t.Error("the lifted restriction is not listed")
 	}
 	if err := s.CreateRestriction(ctx, second); err != nil {
 		t.Fatalf("a new restriction after a lift: %v", err)

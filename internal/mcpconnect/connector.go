@@ -837,6 +837,10 @@ func (c *Connector) resolveMetadata(ctx context.Context, ref ServerRef) (mcpauth
 			ScopesSupported:       ref.Auth.Scopes,
 			Issuer:                strings.TrimSuffix(ref.Auth.Issuer, "/"),
 			IssParameterSupported: ref.Auth.IssParameterSupported,
+			OmitResource:          ref.Auth.OmitResource,
+			AuthorizeParams:       ref.Auth.AuthorizeParams,
+			TokenParams:           ref.Auth.TokenParams,
+			TokenResponsePath:     ref.Auth.TokenResponsePath,
 		}, nil
 	}
 	md, err := mcpauth.Discover(ctx, c.httpFor(ref), ref.URL)

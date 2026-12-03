@@ -168,3 +168,9 @@ func TestDataSubjectReach_Contract(t *testing.T) {
 			return err
 		})
 }
+
+// GitHub #990: same suite as the Postgres lane.
+func TestProfileRedact_Contract(t *testing.T) {
+	db := newTestDB(t)
+	repotest.RunProfileRedactSuite(t, sqlite.NewDataSubjectRepository(db.DB), sqlite.NewOperatorProfileRepository(db.DB))
+}

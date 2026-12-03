@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	"vornik.io/vornik/internal/integrations/dialguard"
@@ -34,9 +35,46 @@ type ProjectAPIAuth struct {
 	QueryParam string `yaml:"query_param,omitempty"`
 	ValueFrom  string `yaml:"value_from,omitempty"`
 	Prefix     string `yaml:"prefix,omitempty"`
+	// OAuth signs the API in with OAuth 2.0 (GitHub #963); set, the static
+	// fields above are empty and the token goes in Authorization: Bearer.
+	OAuth *ProjectAPIOAuth `yaml:"oauth,omitempty"`
 }
 
 // APIReadMethods are the methods a role may call (plan P4.5).
+// ProjectAPIOAuth is an API's OAuth 2.0 sign-in (agent-administered design
+// part 6, §6.14): the authorization-code flow with PKCE, the user signing in
+// on the approver device, and four provider options.
+type ProjectAPIOAuth struct {
+	AuthorizationEndpoint string   `yaml:"authorization_endpoint"`
+	TokenEndpoint         string   `yaml:"token_endpoint"`
+	Scopes                []string `yaml:"scopes,omitempty"`
+	// ClientID is the app's public client id; ClientSecretFrom its client
+	// secret as a secret:// reference, empty for a public client.
+	ClientID         string `yaml:"client_id"`
+	ClientSecretFrom string `yaml:"client_secret_from,omitempty"`
+	// SendResource sends the RFC 8707 resource parameter; omitted means
+	// false (Google refuses it).
+	SendResource bool `yaml:"send_resource,omitempty"`
+	// AuthorizeParams ride the authorize request (Google: access_type,
+	// prompt); TokenParams the code exchange and the refresh (Withings:
+	// action); TokenResponsePath names the object the token response is
+	// wrapped in (Withings: body).
+	AuthorizeParams   map[string]string `yaml:"authorize_params,omitempty"`
+	TokenParams       map[string]string `yaml:"token_params,omitempty"`
+	TokenResponsePath string            `yaml:"token_response_path,omitempty"`
+}
+
+var (
+	oauthScopeRe = regexp.MustCompile(`^[A-Za-z0-9._:/+-]{1,128}$`)
+	oauthParamRe = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
+	oauthPathRe  = regexp.MustCompile(`^[a-z_]{1,32}$`)
+	// oauthFlowParams are the parameters the flow sets itself; a provider
+	// parameter may not name one.
+	oauthFlowParams = map[string]bool{"response_type": true, "client_id": true, "redirect_uri": true, "state": true,
+		"code_challenge": true, "code_challenge_method": true, "scope": true, "resource": true, "grant_type": true,
+		"code": true, "client_secret": true, "refresh_token": true, "code_verifier": true}
+)
+
 var APIReadMethods = map[string]bool{"GET": true, "HEAD": true}
 
 var (
@@ -97,6 +135,15 @@ func validateAPI(a ProjectAPI, granted []string) error {
 
 func validateAPIAuth(a ProjectAPI, granted []string) error {
 	au := a.Auth
+	if au.OAuth != nil {
+		if au.ValueFrom != "" || au.Header != "" || au.QueryParam != "" || au.Prefix != "" {
+			return fmt.Errorf("API %q: auth.oauth replaces value_from, header, query_param and prefix", a.Name)
+		}
+		if err := ValidateAPIOAuth(*au.OAuth, granted); err != nil {
+			return fmt.Errorf("API %q: auth.oauth: %w", a.Name, err)
+		}
+		return nil
+	}
 	if au.ValueFrom == "" {
 		if au.Header != "" || au.QueryParam != "" || au.Prefix != "" {
 			return fmt.Errorf("API %q: auth needs value_from", a.Name)
@@ -133,6 +180,55 @@ func validateAPIAuth(a ProjectAPI, granted []string) error {
 	}
 	if strings.ContainsAny(au.Prefix, "\r\n\x00") || len(au.Prefix) > 32 {
 		return fmt.Errorf("API %q: prefix is not usable", a.Name)
+	}
+	return nil
+}
+
+// ValidateAPIOAuth checks an API's OAuth 2.0 block (§6.14 items 1 and 2).
+// add_api calls it too, so the agent path and a hand-edited file meet one
+// check. granted is the project's permissions.secrets; nil skips the grant
+// check (add_api grants the secret in the same change).
+func ValidateAPIOAuth(o ProjectAPIOAuth, granted []string) error {
+	for _, e := range []struct{ field, raw string }{{"authorization_endpoint", o.AuthorizationEndpoint}, {"token_endpoint", o.TokenEndpoint}} {
+		if err := checkAPIBaseURL(e.raw); err != nil {
+			return fmt.Errorf("%s: %w", e.field, err)
+		}
+	}
+	if o.ClientID == "" || len(o.ClientID) > 256 || strings.ContainsAny(o.ClientID, "\r\n\x00") {
+		return fmt.Errorf("client_id must be one line of at most 256 bytes")
+	}
+	if o.ClientSecretFrom != "" {
+		name, ok := strings.CutPrefix(o.ClientSecretFrom, "secret://")
+		if !ok || name == "" {
+			return fmt.Errorf("client_secret_from must be a secret:// reference")
+		}
+		if granted != nil && !slices.Contains(granted, name) {
+			return fmt.Errorf("the secret %q is not in permissions.secrets", name)
+		}
+	}
+	if len(o.Scopes) > 20 {
+		return fmt.Errorf("at most 20 scopes")
+	}
+	for _, sc := range o.Scopes {
+		if !oauthScopeRe.MatchString(sc) {
+			return fmt.Errorf("scope %q is not usable", sc)
+		}
+	}
+	for field, params := range map[string]map[string]string{"authorize_params": o.AuthorizeParams, "token_params": o.TokenParams} {
+		if len(params) > 8 {
+			return fmt.Errorf("%s: at most 8 parameters", field)
+		}
+		for k, v := range params {
+			if !oauthParamRe.MatchString(k) || !oauthParamRe.MatchString(v) {
+				return fmt.Errorf("%s: %q=%q must be A-Z, a-z, 0-9, _, . or -, at most 64 each", field, k, v)
+			}
+			if oauthFlowParams[k] {
+				return fmt.Errorf("%s: %q is set by the sign-in flow itself", field, k)
+			}
+		}
+	}
+	if o.TokenResponsePath != "" && !oauthPathRe.MatchString(o.TokenResponsePath) {
+		return fmt.Errorf("token_response_path must be one key of a-z or _")
 	}
 	return nil
 }

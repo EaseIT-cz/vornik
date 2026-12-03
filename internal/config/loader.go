@@ -465,6 +465,9 @@ func (c *Config) Validate() error {
 	if err := c.validateHosting(); err != nil {
 		return err
 	}
+	if err := c.validateGitHubApps(); err != nil {
+		return err
+	}
 	if err := c.API.RateLimit.CompanionKey.Validate(); err != nil {
 		return err
 	}

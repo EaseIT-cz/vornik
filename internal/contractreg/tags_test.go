@@ -81,3 +81,27 @@ func TestAuditBuildTags_ToolchainConstraintsAreNotPlumbingTags(t *testing.T) {
 		t.Errorf("NeverSet = %v, want only [smoke_codex]", got)
 	}
 }
+
+// GitHub #955: the go tool never builds a testdata directory as part of the
+// module, so a build tag in vendored test data (the v3 polyglot set's
+// custom-set reference, //go:build !slice) is not build plumbing. Found at:
+// lint, 2026-11-29, on the v3 import.
+func TestAuditBuildTags_SkipsTestdata(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{"internal/pkg", "internal/pkg/testdata/vendored"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		src := "//go:build integration\n\npackage pkg\n"
+		if err := os.WriteFile(filepath.Join(root, dir, "x_test.go"), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	audit, err := AuditBuildTags(root, nil)
+	if err != nil {
+		t.Fatalf("audit: %v", err)
+	}
+	if got := len(audit.FilesByTag["integration"]); got != 1 {
+		t.Errorf("found %d files, want 1: a file under testdata was audited", got)
+	}
+}

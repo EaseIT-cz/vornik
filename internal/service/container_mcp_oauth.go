@@ -8,6 +8,7 @@ import (
 
 	"vornik.io/vornik/internal/agenttokens"
 	"vornik.io/vornik/internal/integrations/dialguard"
+	"vornik.io/vornik/internal/mcpauth"
 	"vornik.io/vornik/internal/mcpconnect"
 	"vornik.io/vornik/internal/registry"
 )
@@ -238,7 +239,26 @@ func (c *Container) mcpServerRef(projectID, serverName string) (mcpconnect.Serve
 		}
 		return ref, true
 	}
+	// A project API that signs in with OAuth 2.0 (GitHub #963, agent-
+	// administered design part 6, §6.14 item 6). An API and a server never
+	// share a name in one project, so the token store's key stays unique.
+	for _, a := range proj.APIs {
+		if a.Name == serverName && a.Auth.OAuth != nil {
+			return mcpconnect.ServerRef{ProjectID: proj.ID, ServerName: a.Name, URL: a.BaseURL,
+				Auth: apiOAuthAuth(*a.Auth.OAuth), GrantedSecrets: proj.Permissions.Secrets}, true
+		}
+	}
 	return mcpconnect.ServerRef{}, false
+}
+
+// apiOAuthAuth is an API's OAuth block as the connector's configuration.
+// OmitResource is always set from the API's own send_resource, so an API
+// never takes the MCP default of sending it (review 585f F5).
+func apiOAuthAuth(o registry.ProjectAPIOAuth) mcpauth.Auth {
+	return mcpauth.Auth{Mode: "oauth", Scopes: append([]string(nil), o.Scopes...), ClientID: o.ClientID,
+		ClientSecretFrom: o.ClientSecretFrom, AuthorizationEndpoint: o.AuthorizationEndpoint, TokenEndpoint: o.TokenEndpoint,
+		OmitResource: !o.SendResource, AuthorizeParams: o.AuthorizeParams, TokenParams: o.TokenParams,
+		TokenResponsePath: o.TokenResponsePath}
 }
 
 // mcpOAuthClients returns the connector's HTTP clients: the fallback, and the

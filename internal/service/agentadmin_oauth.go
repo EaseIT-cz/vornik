@@ -17,6 +17,7 @@ import (
 	"vornik.io/vornik/internal/agentadmin"
 	"vornik.io/vornik/internal/agentns"
 	"vornik.io/vornik/internal/approverdevice"
+	"vornik.io/vornik/internal/mcpauth"
 	"vornik.io/vornik/internal/mcpconnect"
 	"vornik.io/vornik/internal/persistence"
 )
@@ -70,6 +71,14 @@ func (a agentOAuthConnect) Start(ctx context.Context, d *approverdevice.Device, 
 	ref, ok := a.s.c.mcpServerRef(slot.Project, slot.Server)
 	if !ok {
 		return "", nil, errors.New("the server is not loaded")
+	}
+	// An API's app secret is entered before the sign-in, or the code
+	// exchange would fail after the person signed in (GitHub #963, §6.14
+	// item 5).
+	if name, ok := mcpauth.ParseSecretRef(ref.Auth.ClientSecretFrom); ok {
+		if v, set := a.s.c.secretSource().Get(name); !set || v == "" {
+			return "", nil, errors.New("add the client secret first: the sign-in needs the app's client secret, which is not stored yet")
+		}
 	}
 	nonce := make([]byte, 32)
 	if _, err := rand.Read(nonce); err != nil {

@@ -151,7 +151,7 @@ func (c *Container) initDispatcher() {
 		// per-operator profile + injects an <operator_profile>
 		// block in the system prompt on every turn. Nil-safe;
 		// SQLite stub returns ErrNotFound so the block is skipped.
-		opts = append(opts, dispatcher.WithOperatorProfileRepository(c.repos.OperatorProfiles))
+		opts = append(opts, dispatcher.WithOperatorProfileRepository(c.dispatcherOperatorProfiles()))
 	}
 	if c.repos != nil && c.repos.OperatorIdentityLinks != nil {
 		// Cross-channel identity walking. When wired, the
@@ -444,4 +444,13 @@ func (c *Container) buildChatMemoryNED() *ned.Gate {
 		Spend: c.llmSpend(
 			persistence.TaskLLMUsageSourceChatRememberNED, ned.RoleExtractor),
 	}
+}
+
+// dispatcherOperatorProfiles is the profile repository the dispatcher gets:
+// wrapped so a profile under an Art 18 restriction is neither read into the
+// model's prompt nor overwritten by the update tool (GitHub #990). The
+// profile repository exists only with a database; without one the wrap's
+// check fails, which refuses (fail closed).
+func (c *Container) dispatcherOperatorProfiles() persistence.OperatorProfileRepository {
+	return persistence.NewRestrictedOperatorProfiles(c.repos.OperatorProfiles, c.DB)
 }

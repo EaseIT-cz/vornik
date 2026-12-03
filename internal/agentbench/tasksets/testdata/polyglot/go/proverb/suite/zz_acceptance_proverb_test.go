@@ -1,0 +1,25 @@
+package proverb
+
+import (
+	"fmt"
+	"testing"
+)
+
+func TestAcceptance_Proverb(t *testing.T) {
+	for _, tc := range testCases {
+		t.Run(tc.description, func(t *testing.T) {
+			actual := Proverb(tc.input)
+			if fmt.Sprintf("%q", actual) != fmt.Sprintf("%q", tc.expected) {
+				t.Fatalf("Proverb(%#v)\ngot: %#v\nwant: %#v", tc.input, actual, tc.expected)
+			}
+		})
+	}
+}
+
+func BenchmarkProverb(b *testing.B) {
+	for b.Loop() {
+		for _, test := range testCases {
+			Proverb(test.input)
+		}
+	}
+}

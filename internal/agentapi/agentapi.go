@@ -56,6 +56,13 @@ type Client struct {
 	// HTTP returns the guarded client for a base URL.
 	HTTP   func(baseURL string) *http.Client
 	Logger zerolog.Logger
+	// OAuthToken returns an OAuth 2.0 API's current access token, refreshed
+	// when due ("" when it was never signed in); InvalidateOAuth drops the
+	// cached token after a 401. Both are keyed by (project, API name), the
+	// token store's key (GitHub #963, agent-administered design part 6,
+	// §6.14 item 8). Nil means OAuth APIs cannot be called.
+	OAuthToken      func(ctx context.Context, projectID, api string) (string, error)
+	InvalidateOAuth func(projectID, api string)
 }
 
 var (
@@ -233,7 +240,13 @@ func (c *Client) build(ctx context.Context, api registry.ProjectAPI, method stri
 		rdr = bytes.NewReader(raw)
 	}
 	secret := ""
-	if ref := strings.TrimSpace(api.Auth.ValueFrom); ref != "" {
+	if api.Auth.OAuth != nil {
+		tok, err := c.oauthToken(ctx, api.Name)
+		if err != nil {
+			return nil, "", err
+		}
+		secret = tok
+	} else if ref := strings.TrimSpace(api.Auth.ValueFrom); ref != "" {
 		v, ok := c.Secrets.Get(strings.TrimPrefix(ref, "secret://"))
 		if !ok || v == "" {
 			return nil, "", fmt.Errorf("%w: the API's credential is not set yet; ask the user to add it", apigateway.ErrGatewayAuth)
@@ -253,7 +266,9 @@ func (c *Client) build(ctx context.Context, api registry.ProjectAPI, method stri
 	if rdr != nil {
 		httpReq.Header.Set("Content-Type", "application/json")
 	}
-	if secret != "" && strings.TrimSpace(api.Auth.QueryParam) == "" {
+	if api.Auth.OAuth != nil {
+		httpReq.Header.Set("Authorization", "Bearer "+secret)
+	} else if secret != "" && strings.TrimSpace(api.Auth.QueryParam) == "" {
 		header := api.Auth.Header
 		if header == "" {
 			header = "Authorization"
@@ -284,7 +299,14 @@ func (c *Client) do(httpReq *http.Request, api registry.ProjectAPI, secret strin
 	if len(raw) > MaxBodyBytes {
 		raw = append(raw[:MaxBodyBytes], []byte("\n[truncated]")...)
 	}
-	body := scrub(string(raw), secret, api.Auth.Prefix)
+	if resp.StatusCode == http.StatusUnauthorized && api.Auth.OAuth != nil && c.InvalidateOAuth != nil {
+		c.InvalidateOAuth(c.ProjectID, api.Name) // the next call reads or refreshes the token again
+	}
+	prefix := api.Auth.Prefix
+	if api.Auth.OAuth != nil {
+		prefix = "Bearer "
+	}
+	body := scrub(string(raw), secret, prefix)
 	c.Logger.Info().Str("api", api.Name).Str("method", httpReq.Method).Str("host", host).
 		Int("status", resp.StatusCode).Int("bytes", len(raw)).Msg("agent api: call")
 	return apigateway.Response{Status: resp.StatusCode, Body: body}, nil
@@ -294,6 +316,23 @@ func (c *Client) do(httpReq *http.Request, api registry.ProjectAPI, secret strin
 // role has always seen, and never the cause's (which may name the URL); the
 // cause stays reachable through errors.As for the daemon's own use
 // (test_connection telling TLS from unreachable, design §6.2, GitHub #101).
+// oauthToken is an OAuth 2.0 API's access token, or ErrGatewayAuth before
+// anything is sent when it was never signed in or must be signed in again.
+// The connector's own error is logged, never returned: it names the grant.
+func (c *Client) oauthToken(ctx context.Context, api string) (string, error) {
+	if c.OAuthToken == nil {
+		return "", fmt.Errorf("%w: the API is not signed in yet; ask the user to connect it", apigateway.ErrGatewayAuth)
+	}
+	tok, err := c.OAuthToken(ctx, c.ProjectID, api)
+	if err != nil || tok == "" {
+		if err != nil {
+			c.Logger.Warn().Err(err).Str("api", api).Msg("agent api: no usable sign-in")
+		}
+		return "", fmt.Errorf("%w: the API is not signed in yet, or its sign-in ended; ask the user to connect it", apigateway.ErrGatewayAuth)
+	}
+	return tok, nil
+}
+
 type requestError struct{ cause error }
 
 func (e requestError) Error() string {

@@ -9,7 +9,7 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 export WORKSPACE="$tmp" INPUT_FILE="$tmp/task.json" OUTPUT_FILE="$tmp/result.json"
 export VORNIK_API_URL=http://api.local VORNIK_API_KEY=test-key VORNIK_EXECUTION_ID=env-exec
-names='["forge_list_issues","forge_get_issue","forge_list_labels","forge_add_labels","forge_set_labels","forge_close_issue","forge_add_comment","forge_move_label"]'
+names='["forge_list_issues","forge_get_issue","forge_list_labels","forge_add_labels","forge_set_labels","forge_close_issue","forge_add_comment","forge_move_label","forge_run_counts"]'
 jq -n --argjson names "$names" '{projectId:"proj",workflow:{executionId:"exec"},config:{permissions:{allowedTools:$names}}}' > "$INPUT_FILE"
 # shellcheck source=images/vornik-agent/entrypoint.sh
 source "$here/entrypoint.sh"
@@ -35,6 +35,13 @@ for op in add_comment move_label; do
     [ "$out" = '<untrusted_text>issue JSON</untrusted_text>' ]
     jq -e --arg op "$op" '.operation==$op and .number==9 and .body=="status" and .from=="release:next" and .to=="release:current" and .sha=="abc1234" and (has("token")|not)' "$tmp/curl-body" >/dev/null
 done
+# #986: forge_run_counts forwards its operation and repo (never a token); with
+# no repo the daemon uses the project's one repository.
+out="$(exec_tool forge_run_counts '{"repo":"org/repo","number":9,"token":"never-forward"}')"
+[ "$out" = '<untrusted_text>issue JSON</untrusted_text>' ]
+jq -e '.operation=="run_counts" and .repo=="org/repo" and (has("token")|not)' "$tmp/curl-body" >/dev/null
+exec_tool forge_run_counts '{}' >/dev/null
+jq -e '.operation=="run_counts" and .repo==null' "$tmp/curl-body" >/dev/null
 # Refusal and transport failures are usable errors, never empty results.
 CURL_RESPONSE='{"refusal":"role may not close issues"}'
 [ "$(exec_tool forge_close_issue '{"repo":"org/repo","number":9}')" = 'role may not close issues' ]

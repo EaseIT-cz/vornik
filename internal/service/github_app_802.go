@@ -20,7 +20,7 @@ import (
 var githubAppManifestTotal = promauto.NewCounterVec(prometheus.CounterOpts{
 	Namespace: "vornik",
 	Name:      "github_app_manifest_total",
-	Help:      "Console GitHub App creations by outcome (GitHub #802): created, state_missing, state_expired, state_used, state_other_session, state_error, conversion_failed, store_failed, exists.",
+	Help:      "Console GitHub App creations by outcome (GitHub #802, #975): created, state_missing, state_expired, state_used, state_other_session, state_error, conversion_failed, store_failed, exists, other_api.",
 }, []string{"outcome"})
 
 // newGitHubAppActions is nil when the state store is missing, which hides
@@ -38,9 +38,9 @@ func (c *Container) newGitHubAppActions() *ui.GitHubAppActions {
 		Logger:      c.Logger.With().Str("component", "github_app").Logger(),
 	}
 	gh := &ui.GitHubAppActions{
-		Origin:       c.Config.PublicOrigin,
-		Registration: func() config.GitHubAppRegistration { return integrations.ReadGitHubAppRegistration(c.ConfigPath) },
-		States:       c.repos.GitHubAppManifestStates,
+		Origin:        c.Config.PublicOrigin,
+		Registrations: func() []config.GitHubAppRegistration { return integrations.ReadGitHubAppRegistrations(c.ConfigPath) },
+		States:        c.repos.GitHubAppManifestStates,
 		// The channel's own dial-guarded client, with the operator's
 		// integrations.allowed_hosts for a GitHub Enterprise intranet host.
 		Convert: func(ctx context.Context, apiBase, code string) (*github.ManifestApp, error) {
@@ -50,8 +50,8 @@ func (c *Container) newGitHubAppActions() *ui.GitHubAppActions {
 		Register: func(ctx context.Context, app *github.ManifestApp, apiBase string, who persistence.AdminAuditEntry) error {
 			return integrations.RegisterGitHubApp(ctx, store, app, apiBase, who)
 		},
-		Forget: func(ctx context.Context, who persistence.AdminAuditEntry) error {
-			return integrations.ForgetGitHubApp(ctx, store, who)
+		Forget: func(ctx context.Context, appID int64, who persistence.AdminAuditEntry) error {
+			return integrations.ForgetGitHubApp(ctx, store, appID, who)
 		},
 		Count: func(outcome string) { githubAppManifestTotal.WithLabelValues(outcome).Inc() },
 	}

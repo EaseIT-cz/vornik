@@ -354,6 +354,7 @@
                                 {{if eq $m.MessageKind "hint"}}💡 hint{{else}}{{$m.MessageKind}}{{end}}
                             </div>
                             {{end}}
+                            {{if boolFromMap $.Conversation.Restricted $m.ID}}<span class="pill pill-nodot pill-danger ml-1" title="Linked to a data subject under an active Art 18 restriction: stored, not used by models or agents. Do not act on it.">restricted (Art 18)</span>{{end}}
                             <div class="text-sm text-ink-200 break-words">{{renderMarkdown $m.Content}}</div>
                         </div>
                     </div>

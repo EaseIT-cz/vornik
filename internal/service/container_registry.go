@@ -111,12 +111,13 @@ func (c *Container) initRegistry() error {
 			Msg("runtime.agent_llm.tiers names a tier that does not exist; it maps no role")
 	}
 	publishDaemonMCPURLs(c.daemonMCPServers())
-	// GitHub #812: a hand-made github block may not use the instance's App
-	// key. Its path is fixed whether or not an App is registered; the
-	// registry reads its contents at every load.
-	instanceAppKey := integrations.GitHubAppKeyPath(onboardingSecretsDir(c.ConfigPath))
-	registry.SetInstanceAppKeyPath(instanceAppKey)
-	github.SetInstanceAppKeyPath(instanceAppKey) // #820: the same check at every mint
+	// GitHub #812: a hand-made github block may not use an instance App key.
+	// With several Apps (#975) that is every registered App's key, read from
+	// the config file at every load and every mint, plus the fixed path.
+	secretsDir, cfgPath := onboardingSecretsDir(c.ConfigPath), c.ConfigPath
+	instanceAppKeys := func() []string { return integrations.GitHubAppKeyPaths(cfgPath, secretsDir) }
+	registry.SetInstanceAppKeyPaths(instanceAppKeys)
+	github.SetInstanceAppKeyPaths(instanceAppKeys) // #820: the same check at every mint
 	reg := registry.New()
 	if err := reg.Load(configDir); err != nil {
 		var ve *registry.ValidationError

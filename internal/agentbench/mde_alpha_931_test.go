@@ -36,8 +36,10 @@ func TestMDE931_AlphaSizesAndResolvesTheV9Figures(t *testing.T) {
 	}
 }
 
-// Every committed comparison pre-registration keeps its computedPairs: none
-// states alpha, and the default reproduces the constant exactly.
+// Every committed comparison pre-registration keeps its computedPairs at the
+// alpha it states (absent = 0.05). The files committed before #931 (dated
+// before 2026-11-28) state none, so their bytes and their journals' hash do
+// not move; v10 (2026-12-02) is the first to state one.
 func TestMDE931_CommittedPreRegistrationsKeepTheirPairs(t *testing.T) {
 	files, err := filepath.Glob("preregistrations/*.json")
 	if err != nil || len(files) == 0 {
@@ -49,7 +51,7 @@ func TestMDE931_CommittedPreRegistrationsKeepTheirPairs(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(string(raw), `"alpha"`) {
+		if filepath.Base(f) < "2026-11-28" && strings.Contains(string(raw), `"alpha"`) {
 			t.Errorf("%s states alpha: a committed file's bytes (and its journals' hash) must not move", f)
 		}
 		var p PreRegistration

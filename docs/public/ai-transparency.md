@@ -87,6 +87,12 @@ IPTC source type `trainedAlgorithmicMedia` and is signed with an Ed25519 key
 held by the deployment. Every mark is also recorded in the deployment's own
 ledger.
 
+The signing key is derived from the deployment's secret-store key,
+`secrets/store.key` beside `config.yaml`, which the daemon creates at its
+first start in both editions. Back it up: a lost key gives the deployment a
+new mark key id, and marks signed before the loss no longer verify against
+the new public key (the key list keeps the old id with the dates it signed).
+
 | Where the output appears | Where the mark is |
 |---|---|
 | Chat API and Ollama-compatible API | `AI-Disclosure: ai-generated` and `X-Vornik-AI-Mark` response headers and the `ai_generated` field of the response; a streamed Ollama reply has no headers and carries the field on its final line |

@@ -106,9 +106,14 @@ type rig802 struct {
 func newRig802() *rig802 {
 	r := &rig802{states: &memStates802{}, counts: map[string]int{}, now: time.Date(2026, 11, 18, 6, 0, 0, 0, time.UTC), origin: "https://vornik.example.com"}
 	r.srv = NewServer(WithGitHubApp(&GitHubAppActions{
-		Origin:       func() string { return r.origin },
-		Registration: func() config.GitHubAppRegistration { return r.reg },
-		States:       r.states,
+		Origin: func() string { return r.origin },
+		Registrations: func() []config.GitHubAppRegistration {
+			if r.reg.AppID == 0 {
+				return nil
+			}
+			return []config.GitHubAppRegistration{r.reg}
+		},
+		States: r.states,
 		Convert: func(_ context.Context, apiBase, code string) (*github.ManifestApp, error) {
 			r.converted = append(r.converted, apiBase+"|"+code)
 			if r.convErr != nil {
@@ -124,8 +129,10 @@ func newRig802() *rig802 {
 			r.reg = config.GitHubAppRegistration{AppID: app.ID, Slug: app.Slug, Owner: app.Owner, HTMLURL: app.HTMLURL, APIBaseURL: apiBase, PrivateKeyPath: "/k.pem"}
 			return nil
 		},
-		Forget: func(context.Context, persistence.AdminAuditEntry) error {
-			r.reg, r.forgotten = config.GitHubAppRegistration{}, true
+		Forget: func(_ context.Context, appID int64, _ persistence.AdminAuditEntry) error {
+			if appID == r.reg.AppID {
+				r.reg, r.forgotten = config.GitHubAppRegistration{}, true
+			}
 			return nil
 		},
 		Count: func(o string) { r.counts[o]++ },
@@ -203,7 +210,8 @@ func TestGitHubApp802_CreateEndToEnd(t *testing.T) {
 			t.Fatalf("%s: converted %v counts %v", b.role, r.converted, r.counts)
 		}
 		body = do802(t, r.srv, http.MethodGet, "/github?created=1", b, nil, "same-origin").Body.String()
-		if !strings.Contains(body, `href="https://github.com/apps/vornik-x/installations/new"`) || strings.Contains(body, `action="/ui/github/manifest"`) {
+		// #975: after a create the page offers another App beside it.
+		if !strings.Contains(body, `href="https://github.com/apps/vornik-x/installations/new"`) || !strings.Contains(body, "Create another GitHub App") {
 			t.Errorf("%s: after create the page = %s", b.role, body)
 		}
 		// Replaying the same callback is refused, and GitHub is not called.
@@ -211,15 +219,18 @@ func TestGitHubApp802_CreateEndToEnd(t *testing.T) {
 		if cb.Code != http.StatusBadRequest || len(r.converted) != 1 || r.counts["state_used"] != 1 {
 			t.Errorf("%s: a replay answered %d after %d conversions, counts %v", b.role, cb.Code, len(r.converted), r.counts)
 		}
-		// A second create is refused while one is registered.
-		if rec := do802(t, r.srv, http.MethodPost, "/github/manifest", b, url.Values{"owner": {"personal"}}, "same-origin"); rec.Code != http.StatusConflict {
+		// #975: a second create is offered while one is registered.
+		if rec := do802(t, r.srv, http.MethodPost, "/github/manifest", b, url.Values{"owner": {"organization"}, "org": {"acme"}}, "same-origin"); rec.Code != http.StatusOK {
 			t.Errorf("%s: a second create answered %d", b.role, rec.Code)
 		}
-		// Forget needs the box ticked.
-		if rec := do802(t, r.srv, http.MethodPost, "/github/forget", b, url.Values{}, "same-origin"); rec.Code != http.StatusBadRequest || r.forgotten {
+		// Forget needs the box ticked, and names its App.
+		if rec := do802(t, r.srv, http.MethodPost, "/github/forget", b, url.Values{"app_id": {"42"}}, "same-origin"); rec.Code != http.StatusBadRequest || r.forgotten {
 			t.Errorf("%s: forget without confirm answered %d", b.role, rec.Code)
 		}
-		if rec := do802(t, r.srv, http.MethodPost, "/github/forget", b, url.Values{"confirm": {"yes"}}, "same-origin"); rec.Code != http.StatusSeeOther || !r.forgotten {
+		if rec := do802(t, r.srv, http.MethodPost, "/github/forget", b, url.Values{"confirm": {"yes"}}, "same-origin"); rec.Code != http.StatusBadRequest || r.forgotten {
+			t.Errorf("%s: forget without an App answered %d", b.role, rec.Code)
+		}
+		if rec := do802(t, r.srv, http.MethodPost, "/github/forget", b, url.Values{"confirm": {"yes"}, "app_id": {"42"}}, "same-origin"); rec.Code != http.StatusSeeOther || !r.forgotten {
 			t.Errorf("%s: forget answered %d", b.role, rec.Code)
 		}
 	}

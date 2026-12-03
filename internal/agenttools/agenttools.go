@@ -208,6 +208,8 @@ var Tools = []Tool{
 	{Name: "forge_close_issue", Acts: true, Advertise: AdvertiseWhenAPIURL},
 	{Name: "forge_add_comment", Acts: true, Advertise: AdvertiseWhenAPIURL},
 	{Name: "forge_move_label", Acts: true, Advertise: AdvertiseWhenAPIURL},
+	// GitHub #986: this run's own forge writes as the daemon audited them.
+	{Name: "forge_run_counts", Advertise: AdvertiseWhenAPIURL},
 
 	{
 		Name: "tool_search", Gate: GateExemptByDesign,

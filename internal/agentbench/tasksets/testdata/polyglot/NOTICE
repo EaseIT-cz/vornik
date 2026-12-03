@@ -1,6 +1,6 @@
 The exercises under this directory are from Exercism (https://exercism.org), used under the MIT
-licence below; the selection follows Aider's polyglot benchmark. The Go and Python tracks carry
-the same licence text.
+licence below. The v1 and v2 sets follow Aider's polyglot benchmark selection; v3 takes every active exercise
+of the two tracks. The Go and Python tracks carry the same licence text.
 
 MIT License
 

@@ -1,0 +1,42 @@
+package romannumerals
+
+import "testing"
+
+func TestAcceptance_RomanNumerals(t *testing.T) {
+	for _, tc := range validRomanNumeralTests {
+		t.Run(tc.description, func(t *testing.T) {
+			actual, err := ToRomanNumeral(tc.input)
+			if err != nil {
+				// expect no error for all valid tests cases (canonical-data.json contains only valid cases)
+				t.Fatalf("ToRomanNumeral(%d) returned error: %q, want: %q", tc.input, err, tc.expected)
+			}
+			if actual != tc.expected {
+				t.Fatalf("ToRomanNumeral(%d) = %q, want: %q", tc.input, actual, tc.expected)
+			}
+		})
+	}
+}
+
+func TestAcceptance_RomanNumeralsInvalid(t *testing.T) {
+	invalidRomanNumeralTests := []romanNumeralTest{
+		{description: "0 is out of range", input: 0},
+		{description: "-1 is out of range", input: -1},
+		{description: "4000 is out of range", input: 4000},
+	}
+	for _, tc := range invalidRomanNumeralTests {
+		t.Run(tc.description, func(t *testing.T) {
+			actual, err := ToRomanNumeral(tc.input)
+			if err == nil {
+				t.Fatalf("ToRomanNumeral(%d) expected error, got: %q", tc.input, actual)
+			}
+		})
+	}
+}
+
+func BenchmarkRomanNumerals(b *testing.B) {
+	for b.Loop() {
+		for _, tc := range validRomanNumeralTests {
+			ToRomanNumeral(tc.input)
+		}
+	}
+}

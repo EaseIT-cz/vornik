@@ -50,7 +50,8 @@ func TestRunLeadPlanning_464_NewestOperatorMessageReachesTheLead(t *testing.T) {
 		}
 	}
 	e := &Executor{logger: zerolog.Nop(), taskMessageRepo: msgs}
-	prompt := buildPlanningPromptWithContext("plan it", nil, nil, e.loadLeadThread(ctx, task.ID), nil)
+	thread, _ := e.loadLeadThread(ctx, task.ID)
+	prompt := buildPlanningPromptWithContext("plan it", nil, nil, thread, nil)
 	if !strings.Contains(prompt, "NEWEST-operator-directive: switch to plan B") {
 		t.Fatalf("the newest operator directive must reach the lead's prompt:\n%s", prompt)
 	}

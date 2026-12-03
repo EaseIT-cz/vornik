@@ -9,8 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"time"
+	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/subjectresolve"
 
 	"github.com/spf13/cobra"
 
@@ -160,26 +163,36 @@ func liftAffirmationLine(by string) string {
 // machinery is Postgres-only passes that machinery as pgOnly and is refused on
 // SQLite by name. The returned *sql.DB is the backend's handle.
 func openSubjectDB(ctx context.Context, verb, pgOnly string) (*subjectstore.Repository, *sql.DB, func(), error) {
+	repo, backend, err := openSubjectBackend(ctx, verb, pgOnly)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return repo, backend.DB, func() { _ = backend.Close() }, nil
+}
+
+// openSubjectBackend is openSubjectDB returning the whole backend, for a verb
+// that also needs another repository (the lift's search audit, #991).
+func openSubjectBackend(ctx context.Context, verb, pgOnly string) (*subjectstore.Repository, *storage.Backend, error) {
 	cfg, _, err := config.Load()
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("load config: %w", err)
+		return nil, nil, fmt.Errorf("load config: %w", err)
 	}
 	backend, err := storage.Open(ctx, cfg.Database)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("open database: %w", err)
+		return nil, nil, fmt.Errorf("open database: %w", err)
 	}
 	if pgOnly != "" {
 		if _, err := requirePostgresSubjectVerb(backend, verb, pgOnly); err != nil {
 			_ = backend.Close()
-			return nil, nil, nil, err
+			return nil, nil, err
 		}
 	}
 	repo, err := subjectStoreFor(backend, verb)
 	if err != nil {
 		_ = backend.Close()
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
-	return repo, backend.DB, func() { _ = backend.Close() }, nil
+	return repo, backend, nil
 }
 
 func confirmTyped(word string) bool {
@@ -320,11 +333,11 @@ func runSubjectLiftRestriction(_ *cobra.Command, args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	repo, _, closeFn, err := openSubjectDB(ctx, "subject lift-restriction", "")
+	repo, backend, err := openSubjectBackend(ctx, "subject lift-restriction", "")
 	if err != nil {
 		return err
 	}
-	defer closeFn()
+	defer func() { _ = backend.Close() }()
 
 	if id := strings.TrimSpace(subjectLiftRequest); id != "" {
 		liftReq, err := repo.GetRequest(ctx, id)
@@ -347,7 +360,71 @@ func runSubjectLiftRestriction(_ *cobra.Command, args []string) error {
 	}
 	fmt.Printf("restriction %s on subject %s lifted at %s\n", res.ID, res.SubjectID, res.LiftedAt.Format(time.RFC3339))
 	fmt.Println(liftAffirmationLine(res.LiftedBy))
+	printStaleRequests(ctx, repo, backend, res)
 	return nil
+}
+
+// staleSearchWindow is how many of the newest search audit rows the lift
+// command reads (GDPR design §4.26 item 4); it says how many it checked.
+const staleSearchWindow = 500
+
+// printStaleRequests names the requests whose newest free-text search this
+// lift made stale (GitHub #991): ids and states only, closed and completed
+// requests included. A read failure is reported and changes nothing.
+func printStaleRequests(ctx context.Context, repo *subjectstore.Repository, backend *storage.Backend, res datasubject.Restriction) {
+	if backend.Repos == nil || backend.Repos.AdminAudit == nil {
+		return
+	}
+	searches, err := backend.Repos.AdminAudit.List(ctx, persistence.AdminAuditFilter{Action: subjectresolve.ActionSearch, PageSize: staleSearchWindow})
+	if err != nil {
+		fmt.Printf("could not read the search audit to name requests to search again: %v\n", err)
+		return
+	}
+	reqs, err := repo.ListRequests(ctx, 10000, 0)
+	if err != nil {
+		fmt.Printf("could not list requests to name those to search again: %v\n", err)
+		return
+	}
+	stale := staleRequestsAfterLift(res, searches, reqs)
+	fmt.Printf("checked the %d newest free-text searches: %d request(s) searched while this restriction hid rows\n", len(searches), len(stale))
+	if len(searches) == staleSearchWindow {
+		// Review 8224 F5: say when the window was full, so an older search it
+		// could not reach is not read as checked.
+		fmt.Printf("the %d-search window was full: requests whose newest search is older were not checked; open them in the console, which checks each request\n", staleSearchWindow)
+	}
+	for _, r := range stale {
+		fmt.Printf("  search again: %s (%s)\n", r.ID, r.State)
+	}
+	if len(stale) > 0 {
+		fmt.Println("a completed request does not reopen: open a new request for its subject to finish an erasure the search left incomplete")
+	}
+}
+
+// staleRequestsAfterLift returns the requests whose newest search (searches
+// are newest first) falls inside the lifted restriction, sorted by state then
+// id (GDPR design §4.26 items 1 and 4).
+func staleRequestsAfterLift(res datasubject.Restriction, searches []*persistence.AdminAuditEntry, reqs []datasubject.Request) []datasubject.Request {
+	newest := map[string]time.Time{}
+	for _, e := range searches {
+		if t, seen := newest[e.Target]; !seen || e.Timestamp.After(t) {
+			newest[e.Target] = e.Timestamp
+		}
+	}
+	var out []datasubject.Request
+	for _, r := range reqs {
+		if t, ok := newest[r.ID]; ok {
+			if _, stale := datasubject.StaleSearch(t, []datasubject.Restriction{res}); stale {
+				out = append(out, r)
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].State != out[j].State {
+			return out[i].State < out[j].State
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
 }
 
 func runSubjectRectify(_ *cobra.Command, args []string) error {

@@ -35,6 +35,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -412,6 +413,11 @@ type Channel struct {
 	// registered holds the bound repositories' routes (GitHub #800,
 	// registered_800.go), swapped whole on each reload.
 	registered registeredRoutes
+	// appSecrets is the App set, App id to webhook secret (GitHub #975,
+	// app_secrets_975.go); nil verifies with secretBytes and reads no header.
+	appSecrets atomic.Pointer[map[int64][]byte]
+	// handMadeApps is the hand-made projects' part of appSecrets (#975).
+	handMadeApps atomic.Pointer[map[int64]string]
 	// aiMark is the Art 50(2) marker for replies (aimark.go).
 	aiMark      aiMarkHolder
 	cfg         Config
@@ -1088,11 +1094,17 @@ func (c *Channel) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "body too large", http.StatusRequestEntityTooLarge)
 		return
 	}
-	if err := c.verifySignature(r, body); err != nil {
+	appID, err := c.verifySignature(r, body)
+	if err != nil {
 		c.logger.Warn().Err(err).Msg("github-app: signature verification failed")
+		if errors.Is(err, errUnknownApp) && c.cfg.OnDrop != nil {
+			c.cfg.OnDrop("unknown_app")
+		}
 		http.Error(w, "unauthorised", http.StatusUnauthorized)
 		return
 	}
+	// #975: the App the delivery was verified with travels with it.
+	r = r.WithContext(withVerifiedApp(r.Context(), appID))
 
 	event := strings.TrimSpace(r.Header.Get("X-GitHub-Event"))
 	delivery := strings.TrimSpace(r.Header.Get("X-GitHub-Delivery"))
@@ -1122,6 +1134,10 @@ func (c *Channel) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 	// GitHub #800: a bound repository routes through its binding.
 	if inst, decided := c.routeRegistered(payload); decided {
 		if inst != nil {
+			if c.otherAppsRoute(r, inst, payload) {
+				http.Error(w, "unauthorised", http.StatusUnauthorized)
+				return
+			}
 			c.dispatchRegistered(r.Context(), event, delivery, payload, inst)
 		}
 		w.WriteHeader(http.StatusOK)
@@ -1134,6 +1150,10 @@ func (c *Channel) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 	// non-200; the rest of the codebase's contract is "200 + log +
 	// discard" for unrecognised deliveries).
 	inst, ok := c.resolveInstallationForPayload(payload.Installation.ID)
+	if ok && c.otherAppsRoute(r, inst, payload) {
+		http.Error(w, "unauthorised", http.StatusUnauthorized)
+		return
+	}
 	if !ok {
 		c.logger.Warn().
 			Str("event", event).
@@ -1193,26 +1213,31 @@ func (c *Channel) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-// verifySignature validates the X-Hub-Signature-256 header against
-// the configured webhook secret using HMAC-SHA256. Same wire
-// protocol as internal/api/webhook_handlers.go's
-// verifyWebhookSignature, but parameterised on the channel's
-// secret rather than ProjectWebhookSource.
-func (c *Channel) verifySignature(r *http.Request, body []byte) error {
+// verifySignature validates the X-Hub-Signature-256 header using
+// HMAC-SHA256 against the delivering App's secret (GitHub #975: picked by
+// the App header from the App set), or the channel's one secret when it has
+// no App set. Same wire protocol as internal/api/webhook_handlers.go's
+// verifyWebhookSignature, but parameterised on the channel's secrets rather
+// than ProjectWebhookSource.
+func (c *Channel) verifySignature(r *http.Request, body []byte) (int64, error) {
+	secret, appID, err := c.secretFor(r)
+	if err != nil {
+		return 0, err
+	}
 	sig := strings.TrimSpace(r.Header.Get("X-Hub-Signature-256"))
 	sig = strings.TrimPrefix(sig, "sha256=")
 	if sig == "" {
-		return errors.New("missing X-Hub-Signature-256")
+		return 0, errors.New("missing X-Hub-Signature-256")
 	}
-	want := computeHMAC(c.secretBytes, body)
+	want := computeHMAC(secret, body)
 	gotBytes, err := hex.DecodeString(sig)
 	if err != nil {
-		return fmt.Errorf("malformed signature: %w", err)
+		return 0, fmt.Errorf("malformed signature: %w", err)
 	}
 	if !hmac.Equal(gotBytes, want) {
-		return errors.New("signature mismatch")
+		return 0, errors.New("signature mismatch")
 	}
-	return nil
+	return appID, nil
 }
 
 func computeHMAC(secret, body []byte) []byte {

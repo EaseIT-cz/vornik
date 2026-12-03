@@ -158,8 +158,17 @@ func (r *Restriction) Lift(by, reason string, subjectInformed bool, liftRequestI
 // RestrictionWithheld reports whether the software withholds rows of this table
 // from use while a restriction is active. Knowledge-graph entities joined the
 // set 2026-10-12 (GitHub #350, design §4.16.7): every graph read screens them.
+// Transcripts, task messages and extracted documents joined 2026-12-03 (GitHub
+// #989, design §4.27): withheld from every model, agent and export read, and
+// shown to the operator marked.
 func RestrictionWithheld(t LinkableTable) bool {
-	return t == TableProjectMemoryChunks || t == TableKnowledgeEntities
+	switch t {
+	case TableProjectMemoryChunks, TableKnowledgeEntities,
+		TableChatAuditLog, TableTaskMessages, TableExtractedDocuments,
+		TableChannelSessions, TableOperatorProfile:
+		return true
+	}
+	return false
 }
 
 // restrictionWithheldNote states what a WITHHELD table's withholding does not
@@ -167,6 +176,16 @@ func RestrictionWithheld(t LinkableTable) bool {
 var restrictionWithheldNote = map[LinkableTable]string{
 	TableKnowledgeEntities: "withheld from graph search, entity pages, the subgraph view and agent context; " +
 		"the extraction resolver can still compare a new, unidentified mention against it",
+	TableChatAuditLog: "no model, agent or export reads conversation transcripts; the operator's chat " +
+		"audit and inbox views still show them, marked restricted",
+	TableTaskMessages: "withheld from the lead's prompt, agents' reads of their task and support bundles; " +
+		"the operator's task views still show them, marked restricted",
+	TableExtractedDocuments: "refused whole to agents' document tools; the operator's document views " +
+		"still show them",
+	TableChannelSessions: "the dispatcher starts the conversation without this history and saves none " +
+		"over it (GitHub #990); erasure still reaches it",
+	TableOperatorProfile: "left out of the dispatcher's prompt and not changed by its update tool " +
+		"(GitHub #990); the operator's profile pages still show it",
 }
 
 func restrictionWithheldNoteFor(t LinkableTable) string { return restrictionWithheldNote[t] }
@@ -175,17 +194,8 @@ func restrictionWithheldNoteFor(t LinkableTable) string { return restrictionWith
 // it. Stated so the report can say it and so widening the closed set forces a
 // decision (TestEveryLinkableTableHasARestrictionPosition).
 var restrictionNotWithheld = map[LinkableTable]string{
-	TableChatAuditLog: "conversation transcripts are read by chat history and audit views that do not " +
-		"consult the subject index; restrict them by other means",
-	TableTaskMessages: "task conversation messages are read by task views and resumption, which do " +
-		"not consult the subject index; restrict them by other means",
 	TableArtifacts: "uploaded files are read by artifact views and re-extraction, which do not consult " +
 		"the subject index; their derived memory chunks ARE withheld when linked",
-	TableExtractedDocuments: "extracted text is read by document views and re-ingestion, which do not " +
-		"consult the subject index; derived memory chunks ARE withheld when linked",
-	TableChannelSessions: "per-channel session state is used to route the subject's own messages",
-	TableOperatorProfile: "the operator profile is used by the assistant's own dispatcher, which does not " +
-		"consult the subject index",
 	TableUserIdentities: "identity mappings are needed to authenticate and route the subject's own " +
 		"messages, which is processing the subject's own use requires",
 }
@@ -256,8 +266,10 @@ func BuildRestrictionReport(r Restriction, links []Link) RestrictionReport {
 		},
 	}
 	rep.Narrative = fmt.Sprintf("Processing of your personal data is restricted under %s (%s) from %s. "+
-		"While the restriction is in force, %d record(s) linked to you (memory records and knowledge-graph "+
-		"entries) are stored but not used, and so is any memory record that mentions a knowledge-graph "+
+		"While the restriction is in force, %d record(s) linked to you (memory records, knowledge-graph "+
+		"entries, conversation and task messages, chat session history, the assistant's profile of you, and "+
+		"extracted documents) are stored but not used by "+
+		"the software's models or agents, and so is any memory record that mentions a knowledge-graph "+
 		"entity linked to you, and any knowledge-graph relation that involves one. "+
 		"%d other linked record(s) are listed separately with the reason the software does not "+
 		"withhold them; the operator must restrict those by other means. You will be informed before "+

@@ -1,7 +1,7 @@
 ---
 sources:
     - path: docs/release-notes
-      sha256: 228e62d6eb0b9123cb173ec9f409203e59cd778cf627620d7598d352200b8299
+      sha256: da66f86e5fe68c58dd4cbc033c125bea4ea9f6e76a4f14f795923b3d65ba04ec
 ---
 # Release Notes
 
@@ -16,6 +16,114 @@ behavior changes, and notable fixes. Internal-only changes are omitted.
     new behavior; those are called out below.
 
 ---
+
+## 2026.12.2 — Cifa
+
+Draft: not yet released.
+
+One change needs action before upgrading: a hand-made `github_app` project
+beside a registered GitHub App must name its own App (see below). An
+additive migration records each GitHub repository binding's App.
+
+### The name
+
+**Cifa,** the third release under the name. CIFA-1, built at the Institute
+of Atomic Physics at Măgurele, near Bucharest, was Romania's first
+electronic computer, commissioned in April 1957. Victor Toma (1922–2008)
+began its logic design in 1953 and presented it at a symposium in Dresden
+in 1955. One machine became a line: CIFA-2 followed in 1959, CIFA-3 in 1961
+and CIFA-4 in 1962. A release that turns one GitHub App into several fits a
+name that turned one computer into a series.
+
+### New features
+
+- **The data-subject search says when it needs running again.** When a
+  restriction is lifted, a request whose free-text search ran while it hid
+  rows shows a "search again" note, and the lift command lists those
+  requests. A completed erasure can be one of them.
+
+- **A restriction now reaches conversations, task messages and extracted
+  documents.** Once linked to a restricted data subject, they are withheld
+  from the lead's prompt, from an agent's read of its task, from the
+  document tools and from support bundles; each says how many it withheld.
+  The console still shows them, marked "restricted (Art 18)", and the
+  restriction report lists them as withheld.
+
+- **The data-subject search covers profiles and chat sessions.** It finds a
+  name in the assistant's operator profiles and in chat-session history,
+  voice calls included as their transcripts, and lists recall queries and
+  autonomy decisions that contain it. A restricted session or profile is
+  kept out of the assistant's dispatcher, and the Black Box trace leaves out
+  a recall query about a restricted person.
+
+- **Claude Code and Codex can use Vornik as their model endpoint.**
+  Vornik serves the Anthropic Messages API (`/v1/messages`, with
+  `count_tokens`) and the OpenAI Responses API (`/v1/responses`), buffered
+  and streamed, beside chat completions. Each call goes through the same
+  path as chat completions: the key's project scope, model routing, the
+  usage and audit records, and the AI output mark. Tool calls arrive whole
+  after the text, reasoning is not returned, and Responses are stateless.
+  Guide: [Use Vornik as the model endpoint](../guides/model-endpoint.md).
+- **Assistants can connect REST APIs that sign in with OAuth 2.0.** An
+  assistant's `add_api` can now connect a service whose tokens expire, such
+  as Withings or Google's health APIs. You register an app with the
+  provider, enter its client secret and sign in on your phone; Vornik stores
+  the token and renews it. The approval names the API, the sign-in page and
+  the host the client secret is sent to.
+- **A data-subject request's free-text search reaches chat turns, task
+  messages and extracted documents.** The console's search for records that
+  name a person used to read only memory records. It now also proposes chat
+  turns, task messages and the text of uploaded documents, each confirmed one
+  at a time. It reports how many documents it did not read and why, and it
+  never reads a row under another person's active restriction.
+
+- **Several GitHub Apps per install.** A private GitHub App installs only on
+  its owner's account, so reviewing a personal account's repositories and an
+  organisation's takes one App each. The GitHub page now lists every App,
+  offers **Create another GitHub App**, and forgets one App without touching
+  the others. Every App must be on the same GitHub (github.com or one GitHub
+  Enterprise server). Changes apply at once, with no restart.
+
+- **Only allowed accounts can install an App.** An install by any account
+  other than the App's owner, or one listed in its `allowed_accounts`, sets
+  up nothing.
+
+- **Each App acts only on its own repositories.** A delivery from one App
+  for another App's repository is refused, and a forgotten App's
+  repositories stop being reviewed until it is registered again.
+
+### Fixes
+
+- **A failure on the model's output limit is named as such.** `task
+  explain` named the project budget cap for a step cut off at the model's
+  output token limit; the class now comes from the agent's recorded stop,
+  and a log line no longer decides it.
+
+- **Generated output is marked from the first start, in both editions.** The
+  key that signs AI output marks was created only with the first stored
+  operator credential, so Community Edition, which has no credential store,
+  sent output unmarked. The daemon now creates `secrets/store.key` at its
+  first start; back it up as you would on Enterprise.
+- **Community Edition says the credential store is Enterprise.** `vornikctl
+  credential import-env` and the doctor's `credentials_in_env_files` check no
+  longer advise moving secrets into a store Community does not have; on
+  Community, secrets stay in the env files.
+
+- **The updater finds a codenamed installed release.** From
+  2026.12.0 a release-note heading carries a codename, and `vornik-update.sh
+  --check` could not find the installed release, so it showed every
+  upgrade-requirements box back to 2026.10 and asked to acknowledge an
+  upgrade with none. It now matches the version. The updater runs this check
+  from the installed copy, so the first upgrade off 2026.12.0 or 2026.12.1
+  still shows every box: none of them applies to those releases.
+
+### Upgrade requirements
+
+- **A hand-made `github_app` project beside a registered App must name its
+  own `app_id`.** The webhook now picks each App's secret by its id. A block
+  with no `app_id`, or one naming the registered App, refuses to load; switch
+  it to `use_registration: true` or give it its own App's id. Installs
+  without such a block change nothing.
 
 ## 2026.12.1 — Cifa
 

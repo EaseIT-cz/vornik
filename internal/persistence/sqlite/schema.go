@@ -746,13 +746,15 @@ CREATE TABLE IF NOT EXISTS github_app_repositories (
     project_id      TEXT NOT NULL,
     state           TEXT NOT NULL,
     created_at      TEXT NOT NULL,
-    updated_at      TEXT NOT NULL
+    updated_at      TEXT NOT NULL,
+    app_id          INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_github_app_repositories_installation ON github_app_repositories (installation_id);
 CREATE TABLE IF NOT EXISTS github_app_installations (
     installation_id INTEGER PRIMARY KEY,
     suspended       INTEGER NOT NULL DEFAULT 0,
-    updated_at      TEXT NOT NULL
+    updated_at      TEXT NOT NULL,
+    app_id          INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS approver_pairings (

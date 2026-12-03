@@ -17,3 +17,9 @@ func TestGitHubAppBindings_Race_800(t *testing.T) {
 	db := newTestDB(t)
 	repotest.RunGitHubAppBindingRaceSuite(t, sqlite.NewGitHubAppBindingRepository(db.DB))
 }
+
+// GitHub #975: bindings record their App, and an event changes only its own.
+func TestGitHubAppBindings_Apps_975(t *testing.T) {
+	db := newTestDB(t)
+	repotest.RunGitHubAppBindingAppSuite(t, sqlite.NewGitHubAppBindingRepository(db.DB))
+}

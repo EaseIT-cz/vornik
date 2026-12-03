@@ -690,6 +690,11 @@ type TaskMessageFilter struct {
 	// TaskID), wherever they sit in the thread (GitHub #670, §18a). Limit
 	// still applies; a caller naming at most 500 ids gets every one.
 	IDs []string
+	// WithholdRestricted leaves out, in the SQL, every message under an
+	// active Art 18 restriction, so its text is never read (GitHub #989,
+	// GDPR design §4.27.2 item 1). Set by readers that hand messages to a
+	// model, an agent or an export; operator views leave it unset.
+	WithholdRestricted bool
 }
 
 // TaskStatusHoldsNoLease reports whether a row in status s must hold no

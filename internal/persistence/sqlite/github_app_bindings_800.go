@@ -37,15 +37,17 @@ func (s ghTx) PruneDeliveries(ctx context.Context, before time.Time) error {
 func scanGHRepo(sc interface{ Scan(...any) error }) (persistence.GitHubAppRepo, error) {
 	var r persistence.GitHubAppRepo
 	var created, updated string
-	if err := sc.Scan(&r.Repo, &r.InstallationID, &r.ProjectID, &r.State, &created, &updated); err != nil {
+	var app sql.NullInt64
+	if err := sc.Scan(&r.Repo, &r.InstallationID, &r.ProjectID, &r.State, &created, &updated, &app); err != nil {
 		return r, err
 	}
+	r.AppID = app.Int64
 	r.CreatedAt, _ = time.Parse(persistence.SQLiteTimeLayout, created)
 	r.UpdatedAt, _ = time.Parse(persistence.SQLiteTimeLayout, updated)
 	return r, nil
 }
 
-const ghRepoCols = `repo, installation_id, project_id, state, created_at, updated_at`
+const ghRepoCols = `repo, installation_id, project_id, state, created_at, updated_at, app_id`
 
 func (s ghTx) GetRepo(ctx context.Context, repo string) (*persistence.GitHubAppRepo, error) {
 	r, err := scanGHRepo(s.tx.QueryRowContext(ctx, `SELECT `+ghRepoCols+` FROM github_app_repositories WHERE repo = ?`, repo))
@@ -76,16 +78,16 @@ func (s ghTx) ReposOfInstallation(ctx context.Context, id int64) ([]persistence.
 }
 
 func (s ghTx) UpsertRepo(ctx context.Context, r persistence.GitHubAppRepo) error {
-	_, err := s.tx.ExecContext(ctx, `INSERT INTO github_app_repositories (`+ghRepoCols+`) VALUES (?, ?, ?, ?, ?, ?)
+	_, err := s.tx.ExecContext(ctx, `INSERT INTO github_app_repositories (`+ghRepoCols+`) VALUES (?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (repo) DO UPDATE SET installation_id = excluded.installation_id, project_id = excluded.project_id,
-		state = excluded.state, updated_at = excluded.updated_at`,
-		r.Repo, r.InstallationID, r.ProjectID, r.State, sqliteTime(r.CreatedAt), sqliteTime(r.UpdatedAt))
+		state = excluded.state, updated_at = excluded.updated_at, app_id = excluded.app_id`,
+		r.Repo, r.InstallationID, r.ProjectID, r.State, sqliteTime(r.CreatedAt), sqliteTime(r.UpdatedAt), persistence.GitHubAppNullableID(r.AppID))
 	return err
 }
 
 func (s ghTx) InsertRepo(ctx context.Context, r persistence.GitHubAppRepo) (bool, error) {
-	res, err := s.tx.ExecContext(ctx, `INSERT INTO github_app_repositories (`+ghRepoCols+`) VALUES (?, ?, ?, ?, ?, ?)
-		ON CONFLICT (repo) DO NOTHING`, r.Repo, r.InstallationID, r.ProjectID, r.State, sqliteTime(r.CreatedAt), sqliteTime(r.UpdatedAt))
+	res, err := s.tx.ExecContext(ctx, `INSERT INTO github_app_repositories (`+ghRepoCols+`) VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (repo) DO NOTHING`, r.Repo, r.InstallationID, r.ProjectID, r.State, sqliteTime(r.CreatedAt), sqliteTime(r.UpdatedAt), persistence.GitHubAppNullableID(r.AppID))
 	if err != nil {
 		return false, err
 	}
@@ -93,10 +95,14 @@ func (s ghTx) InsertRepo(ctx context.Context, r persistence.GitHubAppRepo) (bool
 	return n == 1, err
 }
 
-func (s ghTx) SetSuspended(ctx context.Context, id int64, suspended bool, now time.Time) error {
-	_, err := s.tx.ExecContext(ctx, `INSERT INTO github_app_installations (installation_id, suspended, updated_at) VALUES (?, ?, ?)
-		ON CONFLICT (installation_id) DO UPDATE SET suspended = excluded.suspended, updated_at = excluded.updated_at`,
-		id, suspended, sqliteTime(now))
+func (s ghTx) SetSuspended(ctx context.Context, id, appID int64, suspended bool, now time.Time) error {
+	// #975: another App's event changes nothing; a row with no App takes
+	// the event's.
+	_, err := s.tx.ExecContext(ctx, `INSERT INTO github_app_installations (installation_id, suspended, updated_at, app_id) VALUES (?, ?, ?, ?)
+		ON CONFLICT (installation_id) DO UPDATE SET suspended = excluded.suspended, updated_at = excluded.updated_at,
+		app_id = COALESCE(github_app_installations.app_id, excluded.app_id)
+		WHERE github_app_installations.app_id IS NULL OR excluded.app_id IS NULL OR github_app_installations.app_id = excluded.app_id`,
+		id, suspended, sqliteTime(now), persistence.GitHubAppNullableID(appID))
 	return err
 }
 

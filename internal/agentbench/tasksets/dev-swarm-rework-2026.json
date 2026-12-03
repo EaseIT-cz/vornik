@@ -1,0 +1,98 @@
+[
+ {
+  "id": "rw-01-wal-kv",
+  "name": "rework: a key-value store with a write-ahead log, replay and compaction",
+  "targets": [
+   "scratch/walkv"
+  ],
+  "acceptance": "testdata/acceptance/rw-01-wal-kv",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "scoring": {
+   "kind": "pinned_case_validation",
+   "producerStep": "analyze",
+   "verifierStep": "test"
+  },
+  "prompt": "Build package walkv in NEW files under scratch/walkv. Work through the parts in order; each builds on the last.\n\n1. The store. `type Store`, with `func (s *Store) Put(key, value string) error`, `func (s *Store) Delete(key string) error`, `func (s *Store) Get(key string) (string, bool)` and `func (s *Store) Keys() []string` (sorted ascending). A key must be non-empty; neither a key nor a value may contain a tab or a newline. Put with an invalid key or value returns the exported error `ErrInvalid` (test it with errors.Is) and changes nothing and logs nothing. Deleting a key that is not present is not an error and logs nothing.\n2. The log. Every successful Put appends the record `put<TAB><key><TAB><value><NEWLINE>` and every Delete of a present key appends `del<TAB><key><NEWLINE>`. `func (s *Store) Log() []byte` returns the whole log (a copy).\n3. Replay. `func Open(log []byte) (*Store, error)` builds a store by replaying a log; `Open(nil)` or `Open([]byte(\"\"))` is an empty store. The store's own Log() then starts with the replayed records. A last record with no trailing newline is a torn write: skip it, do not fail. A complete record that is malformed (not exactly put with key and value, or del with key) is an error.\n4. Compaction. `func (s *Store) Compact()` rewrites the log to one put record per live key, sorted by key, with no del records. After compaction the store keeps working: later Puts and Deletes append to the compacted log, and replaying it gives the same state. In particular, a key deleted after compaction must stay deleted when the log is replayed.\n\nAdd scratch/walkv/walkv_test.go covering each part: put, get and delete; invalid input refused and not logged; replay restoring the state; a torn last record skipped; a malformed record failing; compaction's exact output; a delete after compaction surviving replay. Every test must pass. Use only the Go standard library. Do not modify any existing file."
+ },
+ {
+  "id": "rw-02-ini-roundtrip",
+  "name": "rework: an INI parser and writer that round-trips byte for byte",
+  "targets": [
+   "scratch/iniround"
+  ],
+  "acceptance": "testdata/acceptance/rw-02-ini-roundtrip",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "scoring": {
+   "kind": "pinned_case_validation",
+   "producerStep": "analyze",
+   "verifierStep": "test"
+  },
+  "prompt": "Build package iniround in NEW files under scratch/iniround. Work through the parts in order.\n\n1. Parsing. `func Parse(src string) (*File, error)`. A line is blank, a comment (first non-space character `;` or `#`), a section header `[name]` (the name trimmed of spaces), or `key = value` (split at the first `=`; key and value trimmed of spaces). Keys before the first header are in section \"\" (empty string). Any other line is an error whose message contains `line N`, N being its 1-based line number.\n2. Values. `func (f *File) Get(section, key string) (string, bool)`. A value wrapped in double quotes is unquoted, and inside it a backslash escapes the next character (so `\\\"` is a quote and `\\\\` a backslash); a quoted value may contain `;`, `#` and `=`. When a key appears twice in a section, the LAST occurrence wins.\n3. Writing. `func (f *File) String() string`. For a file not changed since Parse, String returns exactly the source, byte for byte: every comment, blank line, spacing and the presence or absence of a final newline is kept.\n4. Changing. `func (f *File) Set(section, key, value string)`. If the key exists in the section, its LAST occurrence is replaced by the line `key = value` and no other line changes. Otherwise a new line `key = value` goes right after the last key or header line of that section. If the section does not exist, append the lines `[section]` and `key = value` at the end of the file: first add a newline if the file is not empty and does not end with one, and the file then ends with a newline. A new key in section \"\" when that section has no keys yet goes at the top of the file. Set writes the value in double quotes, escaping `\"` and `\\` with a backslash, when it contains `;`, `#`, `\"` or `\\`, or has leading or trailing spaces; otherwise unquoted.\n\nAdd scratch/iniround/iniround_test.go covering each part, including a byte-exact round trip of a file with comments, a duplicate key, a Set that changes only its line, a new section, a value that needs quoting surviving a reparse, and the line number in a parse error. Every test must pass. Use only the Go standard library. Do not modify any existing file."
+ },
+ {
+  "id": "rw-03-cron-next",
+  "name": "rework: a cron-expression parser and next-fire computation",
+  "targets": [
+   "scratch/cronnext"
+  ],
+  "acceptance": "testdata/acceptance/rw-03-cron-next",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "scoring": {
+   "kind": "pinned_case_validation",
+   "producerStep": "analyze",
+   "verifierStep": "test"
+  },
+  "prompt": "Build package cronnext in NEW files under scratch/cronnext. Work through the parts in order.\n\n1. Parsing. `func Parse(expr string) (*Schedule, error)` reads five space-separated fields: minute (0-59), hour (0-23), day of month (1-31), month (1-12), day of week (0-7, where both 0 and 7 are Sunday). Each field is `*`, a number, a range `a-b`, a step `*/s` or `a-b/s` or `a/s` (from a to the field's maximum), or a comma-separated list of those. Refuse: the wrong number of fields, a value out of its field's range, a range with a > b, a step of 0 or less, and anything not a number.\n2. Matching. A time matches when its minute, hour and month are in their sets and its day matches. The day rule: if both day of month and day of week are `*`, every day matches; if exactly one of them is `*`, the other alone decides; if both are restricted, a day matches when EITHER matches (OR, as classic cron does).\n3. Next. `func (s *Schedule) Next(after time.Time) time.Time` returns the first matching minute STRICTLY after `after`, with zero seconds, in after's location. A date that does not exist in a given year never matches there, so `0 12 29 2 *` fires on the next February 29 of a leap year. If nothing matches within five years of after, return the zero Time.\n\nAdd scratch/cronnext/cronnext_test.go covering each part: steps, strictly-after, the OR rule (and each field alone), Sunday as 0 and 7, February 29, a range with a step and a list, an impossible schedule such as February 30, and each kind of invalid expression. Every test must pass. Use only the Go standard library. Do not modify any existing file."
+ },
+ {
+  "id": "rw-04-line-diff",
+  "name": "rework: a line diff with unified hunks and a patch apply",
+  "targets": [
+   "scratch/linediff"
+  ],
+  "acceptance": "testdata/acceptance/rw-04-line-diff",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "scoring": {
+   "kind": "pinned_case_validation",
+   "producerStep": "analyze",
+   "verifierStep": "test"
+  },
+  "prompt": "Build package linediff in NEW files under scratch/linediff. Work through the parts in order.\n\n1. The diff. `type Hunk struct{ OldStart, OldLines, NewStart, NewLines int; Lines []string }` and `func Diff(a, b []string, context int) []Hunk`. Compute a minimal edit (a longest common subsequence) between a and b. Each hunk line has a one-character prefix: a space for a kept line, `-` for a removed one, `+` for an added one; within one change, removals come before additions. Equal inputs give no hunks.\n2. Hunks and context. A hunk holds its changes plus up to `context` kept lines before and after. Two changes separated by at most 2\u00d7context kept lines belong to the SAME hunk; farther apart, they are separate hunks. OldStart is the 1-based number of the hunk's first old line and OldLines how many old lines it covers; the same for NewStart and NewLines. When a hunk has no old lines, OldStart is the number of the old line it inserts after (0 at the top); likewise for NewStart.\n3. Formatting. `func Unified(hunks []Hunk) string` writes each hunk as `@@ -OldStart,OldLines +NewStart,NewLines @@` (the counts always written, even 0 or 1), a newline, then each line followed by a newline.\n4. Applying. `func Apply(a []string, hunks []Hunk) ([]string, error)` applies the hunks to a, in order. Every kept and removed line of a hunk must equal the line of a at its position; if one does not, return an error and no result. Apply(a, Diff(a, b, c)) must give b for any a, b and context c >= 0.\n\nAdd scratch/linediff/linediff_test.go covering each part: equal inputs, one change with context (the exact hunk and its unified form), two nearby changes in one hunk and two distant ones in two, an insertion at the top, apply round trips at several contexts, and apply refusing a hunk whose context or removed line has changed. Every test must pass. Use only the Go standard library. Do not modify any existing file."
+ },
+ {
+  "id": "rw-05-path-query",
+  "name": "rework: a small path language over decoded JSON",
+  "targets": [
+   "scratch/pathq"
+  ],
+  "acceptance": "testdata/acceptance/rw-05-path-query",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "scoring": {
+   "kind": "pinned_case_validation",
+   "producerStep": "analyze",
+   "verifierStep": "test"
+  },
+  "prompt": "Build package pathq in NEW files under scratch/pathq. Work through the parts in order.\n\n1. Parsing. Paths start with `$` (the whole document). Then any number of segments: `.name` (an object key), `[n]` (array index n, a non-negative integer), `[*]` (every child) and `..name` (recursive descent). A path that does not start with `$`, an empty name, an unclosed `[`, an index that is not a non-negative integer, or any other text is an error.\n2. Evaluating. `func Query(doc any, path string) ([]any, error)`, where doc is what encoding/json decodes into an `any`. Each segment maps the current matches to the next ones. A missing key, an index past the end, an index on an object, a name on an array, or any segment applied to a number, string, boolean or null is NO match, not an error. An object's children are taken in sorted key order, an array's in index order; `[*]` on an object gives its values in sorted key order.\n3. Recursive descent. `..name` visits every node under the current one, in document order: a node first, then its children in the order above. For each visited object that has the key `name`, its value is a match, and a matched value is itself searched too, so `$..name` on `{\"name\":{\"name\":5}}` gives the outer value first and then 5. A node's own match comes before any match inside it.\n\nAdd scratch/pathq/pathq_test.go covering each part: names and indexes, the root, every no-match case, wildcards on arrays and objects in order, recursive descent order including a nested match, a descent followed by a name, and each kind of malformed path. Every test must pass. Use only the Go standard library. Do not modify any existing file."
+ },
+ {
+  "id": "rw-06-tiered-limiter",
+  "name": "rework: per-key token buckets with tiers, refunds and stats",
+  "targets": [
+   "scratch/tierlimit"
+  ],
+  "acceptance": "testdata/acceptance/rw-06-tiered-limiter",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "scoring": {
+   "kind": "pinned_case_validation",
+   "producerStep": "analyze",
+   "verifierStep": "test"
+  },
+  "prompt": "Build package tierlimit in NEW files under scratch/tierlimit. Work through the parts in order.\n\n1. Tiers. `type Tier struct{ Name string; Capacity int; RefillPerSecond float64 }` and `func New(tiers []Tier, now func() time.Time) (*Limiter, error)`. Refuse a tier with an empty name, a capacity of 0 or less, a negative refill rate, or a name used twice. Read the time only through `now`.\n2. Keys. `func (l *Limiter) Assign(key, tier string) error` puts a key in a tier; a tier that does not exist returns the exported error `ErrUnknownTier`. A new key starts FULL (Capacity tokens). Assigning a key that already has a tier moves it, keeping its tokens but never more than the new tier's capacity.\n3. Allowing. `func (l *Limiter) Allow(key string, cost int) (bool, error)`. Tokens refill continuously at RefillPerSecond, measured from the last time the bucket was read; keep fractions of a token (after 1.5 seconds at 1 per second there are 1.5 tokens, and the 0.5 left after spending one is kept); a bucket never holds more than its capacity. Allow takes cost tokens and answers true when the bucket has at least cost; otherwise it answers false and takes nothing. A cost of 0 or less is an error; a cost above the capacity is simply a denial. An unassigned key returns the exported error `ErrUnknownKey`.\n4. Refunds and stats. `func (l *Limiter) Refund(key string, n int) error` gives n tokens back, never lifting the bucket above its capacity. `func (l *Limiter) Stats(key string) (allowed, denied int, err error)` counts the Allow answers per key. Both return `ErrUnknownKey` for an unassigned key. The Limiter is safe for concurrent use.\n\nAdd scratch/tierlimit/tierlimit_test.go covering each part with an injected clock: a full start and a denial, continuous refill keeping the fraction, a long idle and a refund both capped at capacity, a move to a smaller tier, unknown tiers and keys, bad costs, and each kind of bad tier list. Every test must pass. Use only the Go standard library. Do not modify any existing file."
+ }
+]

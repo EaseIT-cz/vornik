@@ -126,13 +126,14 @@ func TestRestrictionReport_SplitsWithheldFromNotWithheldWithReasons(t *testing.T
 		{Table: TableProjectMemoryChunks, RowID: "c1", Exclusivity: ExclusiveRow},
 		{Table: TableProjectMemoryChunks, RowID: "c2", Exclusivity: SharedRow},
 		{Table: TableProjectMemoryChunks, RowID: "c3", Exclusivity: UnknownExclusivity},
-		{Table: TableChatAuditLog, RowID: "a1", Exclusivity: ExclusiveRow},
+		{Table: TableArtifacts, RowID: "a1", Exclusivity: ExclusiveRow},
 		{Table: TableKnowledgeEntities, RowID: "e1", Exclusivity: ExclusiveRow},
+		{Table: TableChatAuditLog, RowID: "t1", Exclusivity: ExclusiveRow},
 	}
 	rep := BuildRestrictionReport(r, links)
 
-	if rep.RowsExamined != 5 {
-		t.Errorf("RowsExamined = %d, want 5 — the denominator is every linked row", rep.RowsExamined)
+	if rep.RowsExamined != 6 {
+		t.Errorf("RowsExamined = %d, want 6 — the denominator is every linked row", rep.RowsExamined)
 	}
 	// audit 2026-10-12 (GitHub #350): the linked knowledge-graph entity is now
 	// withheld from every graph read, and its row carries the residual note.
@@ -140,8 +141,9 @@ func TestRestrictionReport_SplitsWithheldFromNotWithheldWithReasons(t *testing.T
 	for _, tc := range rep.Withheld {
 		withheld[tc.Table] = tc
 	}
-	if len(rep.Withheld) != 2 || withheld[string(TableProjectMemoryChunks)].Rows != 3 || withheld[string(TableKnowledgeEntities)].Rows != 1 {
-		t.Fatalf("withheld = %+v, want 3 memory chunks and 1 knowledge entity", rep.Withheld)
+	// GitHub #989 (design §4.27): a linked chat turn is withheld too.
+	if len(rep.Withheld) != 3 || withheld[string(TableProjectMemoryChunks)].Rows != 3 || withheld[string(TableKnowledgeEntities)].Rows != 1 || withheld[string(TableChatAuditLog)].Rows != 1 {
+		t.Fatalf("withheld = %+v, want 3 memory chunks, 1 knowledge entity and 1 chat turn", rep.Withheld)
 	}
 	if note := withheld[string(TableKnowledgeEntities)].Reason; !strings.Contains(note, "resolver") {
 		t.Errorf("the withheld entity row must state its residual (the extraction resolver), got %q", note)
@@ -156,7 +158,7 @@ func TestRestrictionReport_SplitsWithheldFromNotWithheldWithReasons(t *testing.T
 	if _, ok := got[string(TableKnowledgeEntities)]; ok {
 		t.Errorf("knowledge entities are withheld now, not listed as not withheld: %+v", rep.NotWithheld)
 	}
-	for _, table := range []LinkableTable{TableChatAuditLog} {
+	for _, table := range []LinkableTable{TableArtifacts} {
 		tc, ok := got[string(table)]
 		if !ok || tc.Rows != 1 {
 			t.Errorf("%s missing from NotWithheld: %+v", table, rep.NotWithheld)
@@ -220,5 +222,15 @@ func TestEveryLinkableTableHasARestrictionPosition(t *testing.T) {
 	}
 	if !RestrictionWithheld(TableKnowledgeEntities) {
 		t.Error("knowledge-graph entities are withheld from every graph read (GitHub #350)")
+	}
+	// GitHub #989 (design §4.27): withheld from every model, agent and export
+	// read, and each says what still reads it.
+	for _, tb := range []LinkableTable{TableChatAuditLog, TableTaskMessages, TableExtractedDocuments, TableChannelSessions, TableOperatorProfile} {
+		if !RestrictionWithheld(tb) {
+			t.Errorf("%s is withheld from model, agent and export reads (GitHub #989)", tb)
+		}
+		if note := restrictionWithheldNoteFor(tb); len(note) < 20 {
+			t.Errorf("%s: a withheld table says what still reads it (%q)", tb, note)
+		}
 	}
 }

@@ -2521,7 +2521,7 @@ exec_tool() {
         list_apis)
             handle_list_apis "$arguments"
             ;;
-        forge_list_issues|forge_get_issue|forge_list_labels|forge_add_labels|forge_set_labels|forge_close_issue|forge_add_comment|forge_move_label)
+        forge_list_issues|forge_get_issue|forge_list_labels|forge_add_labels|forge_set_labels|forge_close_issue|forge_add_comment|forge_move_label|forge_run_counts)
             handle_forge_issue "${name#forge_}" "$arguments"
             ;;
         get_conversation_window)

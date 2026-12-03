@@ -21,6 +21,7 @@ package service
 import (
 	"context"
 	"time"
+	"vornik.io/vornik/internal/config"
 
 	"github.com/lib/pq"
 )
@@ -37,8 +38,21 @@ const configReloadChannel = "vornik_config_reloaded"
 // pq.Listener handles transient reconnects internally — same
 // pattern container_live_publisher.go already runs for the
 // live-events channel.
+// configReloadBroadcastApplies reports whether the config-reload broadcast
+// runs: it is Postgres LISTEN/NOTIFY, so not on SQLite, whose config keeps the
+// default host and port (found at e2e-lane 2026-12-03: a LISTEN retried
+// forever on an RPM install run on SQLite; horizontal scaling design,
+// correction 2026-12-03).
+func configReloadBroadcastApplies(db config.DatabaseConfig) bool {
+	return db.Driver != "sqlite"
+}
+
 func (c *Container) installConfigReloadBroadcast(ctx context.Context) {
 	if c.DB == nil || c.ConfigReloader == nil {
+		return
+	}
+	if !configReloadBroadcastApplies(c.Config.Database) {
+		c.Logger.Info().Msg("config reload: broadcast off on sqlite (a Postgres LISTEN/NOTIFY feature; one process, so nothing to tell)")
 		return
 	}
 	holderID := c.daemonHolderID()

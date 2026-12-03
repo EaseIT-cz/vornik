@@ -437,6 +437,9 @@ type DoctorHandlers struct {
 	// breachLedger backs checkBreachDeadlines (GDPR Art 33(1), GitHub #475).
 	// Wired by the container on the resolved driver; nil → SKIPPED.
 	breachLedger BreachLedger
+	// credentialStoreAbsent: this edition has no operator credential store
+	// (Community; GitHub #971), so the doctor does not advise storing one.
+	credentialStoreAbsent bool
 	// aiMarker backs checkAIOutputMarking (Art 50(2), GitHub #117).
 	aiMarker    *aimark.Marker
 	aiMarkerSet bool

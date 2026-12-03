@@ -22,7 +22,6 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/rs/zerolog"
 
 	"vornik.io/vornik/internal/persistence"
@@ -194,12 +193,29 @@ func NewMarker(signer *Signer, ledger Ledger, release func() string, logger *zer
 	}
 	m := &Marker{signer: signer, ledger: ledger, release: release, now: time.Now, logger: l}
 	if reg != nil {
-		m.errCounter = promauto.With(reg).NewCounter(prometheus.CounterOpts{
+		c := prometheus.NewCounter(prometheus.CounterOpts{
 			Namespace: "vornik",
 			Name:      "aimark_ledger_errors_total",
 			Help: "AI output marks (EU AI Act Art 50(2)) attached to sent output but NOT recorded in the " +
 				"ai_output_marks ledger. Each is output that exact-copy detection will not find.",
 		})
+		// A second marker in one process (tests that build two containers;
+		// every fresh install builds one since GitHub #971) shares the
+		// counter instead of panicking on a duplicate registration.
+		if err := reg.Register(c); err != nil {
+			are, ok := err.(prometheus.AlreadyRegisteredError)
+			existing, isCounter := prometheus.Counter(nil), false
+			if ok {
+				existing, isCounter = are.ExistingCollector.(prometheus.Counter)
+			}
+			if isCounter {
+				c = existing
+			} else {
+				// Review 49df F2: the counter is not exported; say so.
+				l.Warn().Err(err).Msg("aimark: vornik_aimark_ledger_errors_total could not be registered; ledger errors are still logged")
+			}
+		}
+		m.errCounter = c
 	}
 	return m
 }

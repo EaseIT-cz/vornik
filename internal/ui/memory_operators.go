@@ -74,6 +74,9 @@ type OperatorProfileCard struct {
 	Notes          string
 	UpdatedAt      time.Time
 	UpdatedAgo     string
+	// Restricted marks a profile under an active Art 18 restriction: the
+	// dispatcher leaves it out of its prompt (GitHub #990).
+	Restricted bool
 }
 
 // OperatorProfileKV is one rendered key/value pair from the
@@ -173,6 +176,14 @@ func (s *Server) MemoryOperators(w http.ResponseWriter, r *http.Request) {
 		}
 		data.Rows = append(data.Rows, buildOperatorCard(r, now))
 	}
+	ids := make([]string, 0, len(data.Rows))
+	for _, c := range data.Rows {
+		ids = append(ids, c.OperatorID)
+	}
+	marks := s.restrictionMarks(ctx, persistence.LinkedTableOperatorProfile, ids)
+	for i := range data.Rows {
+		data.Rows[i].Restricted = marks[data.Rows[i].OperatorID]
+	}
 	s.render(w, "memory_operators.html", data)
 }
 
@@ -225,6 +236,7 @@ func (s *Server) renderOperatorDetail(w http.ResponseWriter, r *http.Request, op
 	}
 	now := time.Now().UTC()
 	card := buildOperatorCard(row, now)
+	card.Restricted = s.restrictionMarks(ctx, persistence.LinkedTableOperatorProfile, []string{row.OperatorID})[row.OperatorID]
 	data := MemoryOperatorDetailData{
 		adminCommonData:   adminCommonData{Title: "Memory — Operator", CurrentPage: "memory"},
 		Card:              card,

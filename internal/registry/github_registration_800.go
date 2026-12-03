@@ -54,33 +54,51 @@ func SetGitHubAppIssuesResolver(f func(projectID, repo string) (GitHubAppCreds, 
 	githubIssuesResolver.Store(&f)
 }
 
-// issuesOnlyRepo is the repository an issues-only project names, or "": a
-// use_registration forge.github block with no repo, exactly one
-// forge.issues.repos entry, and no top-level github or github_app block.
+// issuesOnlyRepos are the repositories an issues-only project names, or
+// none: a use_registration forge.github block with no repo, one or more
+// forge.issues.repos entries, and no top-level github or github_app block.
 // A project that clones, publishes or reviews names a repo and takes the
 // binding path, where a hand-made block gets nothing (#800).
-func (p *Project) issuesOnlyRepo() string {
+func (p *Project) issuesOnlyRepos() []string {
 	if p == nil || !p.Forge.GitHub.UseRegistration || strings.TrimSpace(p.Forge.GitHub.Repo) != "" ||
-		len(p.Forge.Issues.Repos) != 1 || p.GitHub != (ProjectGitHub{}) || p.GitHubApp.Enabled() {
-		return ""
+		len(p.Forge.Issues.Repos) == 0 || p.GitHub != (ProjectGitHub{}) || p.GitHubApp.Enabled() {
+		return nil
 	}
-	return strings.TrimSpace(p.Forge.Issues.Repos[0])
+	out := make([]string, 0, len(p.Forge.Issues.Repos))
+	for _, r := range p.Forge.Issues.Repos {
+		out = append(out, strings.TrimSpace(r))
+	}
+	return out
 }
 
 // resolveIssuesForge is the forge config of an issues-only project from the
-// issues resolver, its token scoped to that one repository (#820).
+// issues resolver, its token scoped to its repositories (#820). Every
+// repository must have an active binding of one App and one installation
+// (GitHub #977): one token reaches them all only then, so bindings on
+// different installations or Apps, or a repository with none, resolve
+// nothing.
 func (p *Project) resolveIssuesForge() (forge.GitHubConfig, bool) {
-	repo := p.issuesOnlyRepo()
+	repos := p.issuesOnlyRepos()
 	f := githubIssuesResolver.Load()
-	if repo == "" || f == nil {
+	if len(repos) == 0 || f == nil {
 		return forge.GitHubConfig{}, false
 	}
-	c, ok := (*f)(p.ID, repo)
-	if !ok {
-		return forge.GitHubConfig{}, false
+	var first GitHubAppCreds
+	for i, repo := range repos {
+		c, ok := (*f)(p.ID, repo)
+		if !ok {
+			return forge.GitHubConfig{}, false
+		}
+		if i == 0 {
+			first = c
+			continue
+		}
+		if c != first {
+			return forge.GitHubConfig{}, false
+		}
 	}
-	return forge.GitHubConfig{AppID: c.AppID, InstallationID: c.InstallationID, PrivateKeyPath: c.PrivateKeyPath,
-		APIBaseURL: c.APIBaseURL, Repositories: []string{repo}, AppBacked: true}, true
+	return forge.GitHubConfig{AppID: first.AppID, InstallationID: first.InstallationID, PrivateKeyPath: first.PrivateKeyPath,
+		APIBaseURL: first.APIBaseURL, Repositories: repos, AppBacked: true}, true
 }
 
 // resolveGitHub fills a use_registration block from the resolver. Any other
@@ -132,17 +150,47 @@ func validateUseRegistration(filename string, p *Project) error {
 // key's fixed path before the first load; the check compares file contents,
 // read at every load, so a copy, a link or another spelling of the path is
 // refused too, and an App registered after boot is covered from the next
-// reload.
+// reload. With several Apps (#975) the guard covers every registered App's
+// key: the service sets a provider the check reads at every load, so an App
+// registered after boot is covered from the next load.
 
-var instanceAppKeyPath atomic.Pointer[string]
+var instanceAppKeyPaths atomic.Pointer[func() []string]
 
-// SetInstanceAppKeyPath names the instance's App key file; "" clears it.
+// SetInstanceAppKeyPath names one instance App key file; "" clears the guard.
 func SetInstanceAppKeyPath(path string) {
 	if strings.TrimSpace(path) == "" {
-		instanceAppKeyPath.Store(nil)
+		instanceAppKeyPaths.Store(nil)
 		return
 	}
-	instanceAppKeyPath.Store(&path)
+	SetInstanceAppKeyPaths(func() []string { return []string{path} })
+}
+
+// SetInstanceAppKeyPaths sets the provider of every instance App key path
+// (GitHub #975); nil clears the guard.
+func SetInstanceAppKeyPaths(fn func() []string) {
+	if fn == nil {
+		instanceAppKeyPaths.Store(nil)
+		return
+	}
+	instanceAppKeyPaths.Store(&fn)
+}
+
+// instanceAppKeyHashes is the SHA-256 of every readable, non-empty instance
+// App key. A key that cannot be read is not compared, as before.
+func instanceAppKeyHashes() map[[32]byte]bool {
+	ptr := instanceAppKeyPaths.Load()
+	if ptr == nil {
+		return nil
+	}
+	out := map[[32]byte]bool{}
+	for _, path := range (*ptr)() {
+		raw, err := os.ReadFile(path) //nolint:gosec // the daemon's own key paths, set by the service
+		if err != nil || len(raw) == 0 {
+			continue
+		}
+		out[sha256.Sum256(raw)] = true
+	}
+	return out
 }
 
 // validateInstanceAppKey refuses a hand-made github, forge.github or
@@ -150,15 +198,10 @@ func SetInstanceAppKeyPath(path string) {
 // that cannot be read is not compared: with no instance key there is
 // nothing to protect, and a block key that cannot be read cannot mint.
 func validateInstanceAppKey(filename string, p *Project) error {
-	ptr := instanceAppKeyPath.Load()
-	if ptr == nil {
+	want := instanceAppKeyHashes()
+	if len(want) == 0 {
 		return nil
 	}
-	instance, err := os.ReadFile(*ptr) //nolint:gosec // the daemon's own key path, set by the service
-	if err != nil || len(instance) == 0 {
-		return nil
-	}
-	want := sha256.Sum256(instance)
 	for _, b := range []struct {
 		field, path string
 		app         bool
@@ -174,7 +217,7 @@ func validateInstanceAppKey(filename string, p *Project) error {
 		if err != nil {
 			continue
 		}
-		if sha256.Sum256(raw) == want {
+		if want[sha256.Sum256(raw)] {
 			return ProjectValidationError{File: filename, Field: b.field,
 				Message: "names the instance's GitHub App key: a hand-made block may not use it, since that key mints tokens for every installation of the App; use use_registration: true, whose installation comes from the App's signed binding"}
 		}

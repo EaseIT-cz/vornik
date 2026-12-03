@@ -85,6 +85,45 @@ grep -q 'not found in the release notes' "$tmp/err" || fail "does not say why it
 out="$("$helper" "" <"$tmp/notes.md" 2>/dev/null)"
 grep -q 'OLD-REQUIREMENT-BETA' <<<"$out" || fail "an empty installed release did not show every box"
 
+# --- 2b. Codenamed headings (GitHub #988, image-freshness
+# design §23.5). Found at production (operator, 2026.12.0 -> 2026.12.1):
+# since 2026.12.0 a heading reads "## 2026.12.0 — Cifa", the exact
+# whole-line match never found the installed release, and every box back to
+# 2026.10 was shown for an upgrade with no requirements. Compared at
+# e2e-lane: this is the helper the updater runs.
+cat >"$tmp/codenamed.md" <<'NOTES'
+# Release Notes
+
+## 2026.12.1 — Cifa
+
+- A feature.
+
+---
+
+## 2026.12.0 — Cifa
+
+- Another feature.
+
+---
+
+## 2026.11.8
+
+!!! warning "Upgrade requirements"
+    - **ALREADY-APPLIED-GAMMA**
+NOTES
+out="$("$helper" 2026.12.0 <"$tmp/codenamed.md" 2>"$tmp/err")"
+if grep -q 'ALREADY-APPLIED-GAMMA' <<<"$out"; then
+  fail "a codenamed installed release was not found: printed an older release's box"
+else
+  pass "finds a codenamed installed release"
+fi
+if grep -q 'examined 1 release(s) newer than 2026.12.0, 0 with upgrade requirements' "$tmp/err"; then
+  pass "states the denominator for a codenamed release"
+else
+  fail "codenamed denominator missing or wrong: $(cat "$tmp/err")"
+fi
+grep -q 'not found in the release notes' "$tmp/err" && fail "said a codenamed installed release is not in the notes"
+
 # --- 3. Nothing in range: no output, denominator still stated.
 out="$("$helper" 2026.11.2 <"$tmp/notes.md" 2>"$tmp/err")"
 if [ -z "$out" ]; then

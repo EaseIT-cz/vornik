@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+	"vornik.io/vornik/internal/persistence/sqlite/sqlitetest"
 
 	"vornik.io/vornik/internal/chat"
 	"vornik.io/vornik/internal/persistence"
@@ -107,6 +108,7 @@ func fixtureProvider(t *testing.T) (*DocumentToolProvider, string) {
 	p := NewDocumentToolProvider(DocumentToolDeps{
 		Repo:         &stubDocRepo{docs: map[string]*persistence.ExtractedDocument{"art-1": doc}},
 		ArtifactRepo: &stubArtifactRepoForTools{arts: map[string]*persistence.Artifact{"art-1": art}},
+		Restrictions: sqlitetest.Memory(t).DB,
 	})
 	if p == nil {
 		t.Fatal("provider construction returned nil with valid deps")

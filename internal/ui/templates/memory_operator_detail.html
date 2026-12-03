@@ -22,7 +22,7 @@
 
             <div class="glass rounded-xl border border-dark-700 p-5 space-y-2">
                 <div class="flex items-center gap-3">
-                    <h2 class="text-base font-mono text-gray-100">{{.Card.OperatorID}}</h2>
+                    <h2 class="text-base font-mono text-gray-100">{{.Card.OperatorID}}{{with .Card}}{{if .Restricted}} <span class="pill pill-nodot pill-danger ml-1" title="Linked to a data subject under an active Art 18 restriction: the assistant does not read or change it. Do not act on it.">restricted (Art 18)</span>{{end}}{{end}}</h2>
                     <span class="px-2 py-0.5 rounded bg-dark-700 text-gray-300 font-mono text-xs">{{.Card.Channel}}</span>
                 </div>
                 <div class="text-xs text-gray-500 font-mono">

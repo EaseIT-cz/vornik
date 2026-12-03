@@ -7,8 +7,9 @@ comparable. How the benchmark works and what it does not measure:
 
 A full pass is long. The [published agent results](../benchmarks/results.md)
 ran 30 tasks × 3 repeats in about 10 hours per arm on one GPU (a median of
-about 5 minutes per run). A release gate needs 10 repeats per task, so plan
-for days, not hours. Start with `--smoke`.
+about 5 minutes per run). A difference you can trust needs 10 repeats per
+task (fewer gives no usable σ), so plan for days, not hours. Start with
+`--smoke`.
 
 ## 1. A bench daemon, not your production one
 
@@ -46,8 +47,8 @@ Copy one from `preregistrations/` in the `agentbench` package of the
 repository's `internal` directory. Edit it before
 you run anything: the two arms, the metric, the difference worth detecting
 (δ) and the repeats it needs. The harness records its hash in every journal,
-and the release gate's `calibrate` and `noise-floor` refuse a journal whose
-pre-registration was edited after the run.
+and `calibrate` and `noise-floor` refuse a journal whose pre-registration was
+edited after the run.
 
 ## 4. Run both arms
 

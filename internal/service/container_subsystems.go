@@ -768,7 +768,14 @@ func (c *Container) initTelegram() error {
 	))
 	// Phase 28 — conversational task lifecycle. Per-task reply
 	// routing + /inbox command. nil-safe.
-	botOpts = append(botOpts, telegram.WithTaskMessageRepository(c.repos.Messages))
+	// GitHub #994: a checkpoint under an Art 18 restriction is never
+	// forwarded to the chat.
+	// A nil repository stays nil, so the bot's own nil checks still hold.
+	var botMessages persistence.TaskMessageRepository
+	if c.repos.Messages != nil {
+		botMessages = persistence.NewRestrictedCheckpoints(c.repos.Messages, c.DB)
+	}
+	botOpts = append(botOpts, telegram.WithTaskMessageRepository(botMessages))
 	// DB-backed telegram session store (horizontal-scaling
 	// follow-on). When wired, every post-turn write persists
 	// conversation history + active project to channel_sessions,

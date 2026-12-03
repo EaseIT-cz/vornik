@@ -1,0 +1,21 @@
+package luhn
+
+import "testing"
+
+func TestAcceptance_Valid(t *testing.T) {
+	for _, tc := range testCases {
+		t.Run(tc.description, func(t *testing.T) {
+			if actual := Valid(tc.input); actual != tc.expected {
+				t.Fatalf("Valid(%q) = %t, want: %t", tc.input, actual, tc.expected)
+			}
+		})
+	}
+}
+
+func BenchmarkValid(b *testing.B) {
+	for b.Loop() {
+		for _, tc := range testCases {
+			Valid(tc.input)
+		}
+	}
+}

@@ -114,3 +114,9 @@ func TestDataSubjectReach_PostgresContract(t *testing.T) {
 			return err
 		})
 }
+
+// GitHub #990: same suite as the SQLite file.
+func TestProfileRedact_PostgresContract(t *testing.T) {
+	db := newIntegrationDB(t)
+	repotest.RunProfileRedactSuite(t, NewDataSubjectRepository(db.DB), NewOperatorProfileRepository(db.DB))
+}

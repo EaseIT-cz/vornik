@@ -846,6 +846,12 @@ func loadCalibrationPricing(configPath string) *pricing.Table {
 
 type chatAuditTurnSource struct{ db *sql.DB }
 
+// chatTurnNotRestricted keeps chat turns linked to a data subject under an
+// active Art 18 restriction out of the calibration, which sends each sampled
+// turn to an extractor model (GitHub #989, GDPR design §4.27.5; review ca91
+// F1). Neither counted nor sampled.
+var chatTurnNotRestricted = persistence.LinkedRowNotRestrictedSQL(persistence.TextTableChatAuditLog, "chat_audit_log.id")
+
 func (s *chatAuditTurnSource) AvailableCounts(ctx context.Context, since time.Time) (map[string]int, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT project_id, COUNT(DISTINCT user_message)
@@ -853,6 +859,7 @@ func (s *chatAuditTurnSource) AvailableCounts(ctx context.Context, since time.Ti
 		WHERE btrim(user_message) <> ''
 		  AND project_id <> ''
 		  AND ts >= $1
+		  AND `+chatTurnNotRestricted+`
 		GROUP BY project_id`, since)
 	if err != nil {
 		return nil, err
@@ -885,6 +892,7 @@ func (s *chatAuditTurnSource) SampleStratum(ctx context.Context, projectID strin
 			WHERE project_id = $1
 			  AND btrim(user_message) <> ''
 			  AND ts >= $2
+			  AND `+chatTurnNotRestricted+`
 			GROUP BY user_message
 		) g
 		ORDER BY md5(g.mid || $3)

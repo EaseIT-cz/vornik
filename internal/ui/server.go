@@ -360,11 +360,14 @@ type Server struct {
 	// resolve* back the data-subject resolution page
 	// (/ui/operator/regulatory/requests/<id>/resolve, GDPR design §4.17).
 	// Any nil → "not recorded on this deployment".
-	resolveKG      SubjectResolveKG
-	resolveLinks   SubjectResolveLinks
-	resolveText    persistence.SubjectTextSearch
-	resolveScreen  persistence.RestrictionScreen
-	resolveLimiter *searchLimiter
+	resolveKG    SubjectResolveKG
+	resolveLinks SubjectResolveLinks
+	resolveText  persistence.SubjectTextSearch
+	// restrictionMarker marks transcript rows under an Art 18 restriction
+	// (GitHub #989).
+	restrictionMarker restrictionMarker
+	resolveScreen     persistence.RestrictionScreen
+	resolveLimiter    *searchLimiter
 	// operatorCapability is admin.allowed_keys, accepted by the CE shell as
 	// an explicit operator capability in both editions.
 	//

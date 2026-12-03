@@ -92,14 +92,17 @@ type resolveKGRow struct {
 	Withheld, CanConfirm, Placeholder                                  bool
 }
 
-// resolveTextRow is one free-text candidate as rendered.
+// resolveTextRow is one free-text candidate as rendered. Kind is its
+// decision kind (chunk, chat, task, doc; GitHub #477) and RowID its row in
+// that kind's table; Source labels the table for the operator.
 type resolveTextRow struct {
-	ChunkID, ProjectID, Created string
-	Pre, Match, Post            string
-	SnippetWithheld             bool
-	LinkedSource                string
-	OtherSubjects               int
-	CanConfirm, CanUnlink       bool
+	Kind, RowID, Source, SectionID string
+	ProjectID, Created             string
+	Pre, Match, Post               string
+	SnippetWithheld                bool
+	LinkedSource                   string
+	OtherSubjects                  int
+	CanConfirm, CanUnlink          bool
 }
 
 // OperatorSubjectResolveData backs operator_subject_resolve.html.
@@ -119,8 +122,18 @@ type OperatorSubjectResolveData struct {
 	KGCapped             bool
 	Text                 []resolveTextRow
 	TextCapped           bool
-	Outcomes             []string
-	Errors               []string
+	// Unlinkable lists recall queries and autonomy decisions that contain a
+	// searched name: shown, never offered as a decision (GitHub #990).
+	Unlinkable []UnlinkableRow
+	// The extracted-document scan's denominator (design §4.25.2 item 3).
+	DocsScanned                                                                         bool
+	DocsInScope, DocsSearched, DocsOversize, DocsBeyond, DocsOverBudget, DocsUnreadable int
+	Outcomes                                                                            []string
+	Errors                                                                              []string
+	// The last search is stale (GitHub #991, GDPR design §4.26): rows under
+	// a restriction lifted since were not searched. Times only; whose
+	// restriction it was is never shown.
+	StaleSearchedAt, StaleLiftedAt string
 }
 
 // operatorSubjectResolve serves GET (the form) and POST (search / apply).
@@ -186,6 +199,7 @@ func (s *Server) operatorSubjectResolve(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 	s.resolveCoverage(ctx, req.SubjectID, &data)
+	s.resolveStaleness(ctx, req.ID, &data)
 	s.render(w, "operator_subject_resolve.html", data)
 }
 
@@ -243,6 +257,23 @@ func (s *Server) resolvePost(ctx context.Context, r *http.Request, svc *subjectr
 // resolveDecision is one operator choice from the form.
 type resolveDecision struct{ kind, id, choice string }
 
+// textKinds maps a free-text decision kind to its table (GitHub #477, review
+// 691f F1): the table always comes from the kind the form key names, never
+// from a form value, and a kind outside this map is ignored.
+var textKinds = map[string]datasubject.LinkableTable{
+	"chunk": datasubject.TableProjectMemoryChunks,
+	"chat":  datasubject.TableChatAuditLog,
+	"task":  datasubject.TableTaskMessages,
+	"doc":   datasubject.TableExtractedDocuments,
+	// GitHub #990 (GDPR design §4.28.2 items 2 and 3).
+	"profile": datasubject.TableOperatorProfile,
+	"session": datasubject.TableChannelSessions,
+}
+
+// textKindLabels names each kind's table for the operator.
+var textKindLabels = map[string]string{"chunk": "memory record", "chat": "chat turn", "task": "task message", "doc": "extracted document",
+	"profile": "operator profile", "session": "chat session"}
+
 func parseDecisions(r *http.Request) []resolveDecision {
 	var out []resolveDecision
 	for key, vals := range r.PostForm {
@@ -250,7 +281,7 @@ func parseDecisions(r *http.Request) []resolveDecision {
 			continue
 		}
 		kind, id, ok := strings.Cut(key, ":")
-		if !ok || id == "" || (kind != "kg" && kind != "chunk") {
+		if _, text := textKinds[kind]; !ok || id == "" || (kind != "kg" && !text) {
 			continue
 		}
 		choice := vals[0]
@@ -302,20 +333,20 @@ func (s *Server) applyDecision(ctx context.Context, svc *subjectresolve.Service,
 		// name); admin_audit gets only the outcome class (§4.17.8 item 2).
 		res := svc.BindEntity(ctx, req, d.id, data.Names, projects, d.choice == "adopt")
 		return subjectresolve.ActionBindEntity, res.Page, res.Audited
-	case d.kind == "chunk" && d.choice == "confirm":
-		out := s.linkChunkDecision(ctx, req, terms, data, d.id)
-		return "subject.resolve.link_chunk", out, out
-	case d.kind == "chunk" && d.choice == "unlink":
-		out := s.unlinkChunkDecision(ctx, req, d.id)
-		return "subject.resolve.unlink_chunk", out, out
+	case textKinds[d.kind] != "" && d.choice == "confirm":
+		out := s.linkTextDecision(ctx, req, terms, data, d.kind, d.id)
+		return "subject.resolve.link_" + d.kind, out, out
+	case textKinds[d.kind] != "" && d.choice == "unlink":
+		out := s.unlinkTextDecision(ctx, req, d.kind, d.id)
+		return "subject.resolve.unlink_" + d.kind, out, out
 	}
 	out := "refused: unknown choice"
 	return "subject.resolve.reject", out, out
 }
 
-// unlinkChunkDecision removes an operator-asserted link only.
-func (s *Server) unlinkChunkDecision(ctx context.Context, req datasubject.Request, chunkID string) string {
-	removed, err := s.resolveLinks.DeleteOperatorLink(ctx, req.SubjectID, string(datasubject.TableProjectMemoryChunks), chunkID)
+// unlinkTextDecision removes an operator-asserted link only.
+func (s *Server) unlinkTextDecision(ctx context.Context, req datasubject.Request, kind, rowID string) string {
+	removed, err := s.resolveLinks.DeleteOperatorLink(ctx, req.SubjectID, string(textKinds[kind]), rowID)
 	switch {
 	case err != nil:
 		return "refused: the link could not be removed"
@@ -325,10 +356,11 @@ func (s *Server) unlinkChunkDecision(ctx context.Context, req datasubject.Reques
 	return "ok"
 }
 
-// linkChunkDecision re-checks a free-text candidate and links it at
-// operator_asserted/probable/unknown, never over an existing link.
-func (s *Server) linkChunkDecision(ctx context.Context, req datasubject.Request, terms []string, data *OperatorSubjectResolveData, chunkID string) string {
-	m, found, err := s.recheckChunk(ctx, req.SubjectID, chunkID, terms, data.Project)
+// linkTextDecision re-checks a free-text candidate and links it at
+// operator_asserted/probable/unknown, never over an existing link. The table
+// is the kind's (textKinds).
+func (s *Server) linkTextDecision(ctx context.Context, req datasubject.Request, terms []string, data *OperatorSubjectResolveData, kind, rowID string) string {
+	m, found, err := s.recheckText(ctx, req.SubjectID, kind, rowID, terms, data.Project)
 	switch {
 	case err != nil:
 		return "refused: the re-check failed"
@@ -338,7 +370,7 @@ func (s *Server) linkChunkDecision(ctx context.Context, req datasubject.Request,
 		return "refused: already linked (" + m.LinkedHereSource + ")"
 	}
 	added, err := s.resolveLinks.AddLinkIfAbsent(ctx, req.SubjectID, datasubject.Link{
-		Table: datasubject.TableProjectMemoryChunks, RowID: m.ChunkID, ProjectID: m.ProjectID,
+		Table: textKinds[kind], RowID: m.RowID, ProjectID: m.ProjectID,
 		Source: datasubject.SourceOperatorAsserted, Confidence: datasubject.ConfidenceProbable,
 		Exclusivity: datasubject.UnknownExclusivity,
 	})
@@ -351,12 +383,28 @@ func (s *Server) linkChunkDecision(ctx context.Context, req datasubject.Request,
 	return "ok"
 }
 
-// recheckChunk re-runs the free-text search for one chunk: it must still match
-// a searched term and still be unrestricted (the predicate is in the SQL).
-func (s *Server) recheckChunk(ctx context.Context, subjectID, chunkID string, terms []string, project string) (persistence.SubjectTextMention, bool, error) {
+// recheckText re-runs the free-text search for one row of the kind's table:
+// it must still match a searched term and still be unrestricted (the
+// predicate is in the SQL). A document is re-checked by reading that one
+// document (review 5258 N2).
+func (s *Server) recheckText(ctx context.Context, subjectID, kind, rowID string, terms []string, project string) (persistence.SubjectTextMention, bool, error) {
+	if kind == "doc" {
+		list, ok := s.resolveText.(persistence.SubjectDocumentList)
+		if !ok {
+			return persistence.SubjectTextMention{}, false, nil
+		}
+		scan, err := subjectresolve.ScanDocuments(ctx, list, subjectresolve.DocumentScanQuery{SubjectID: subjectID,
+			ProjectID: project, DocumentID: rowID, Terms: terms})
+		if err != nil || len(scan.Mentions) != 1 {
+			return persistence.SubjectTextMention{}, false, err
+		}
+		d := scan.Mentions[0]
+		return persistence.SubjectTextMention{Table: persistence.TextTableExtractedDocuments, RowID: d.DocumentID, ProjectID: d.ProjectID,
+			LinkedHereSource: d.LinkedHereSource}, true, nil
+	}
 	for _, t := range terms {
 		got, err := s.resolveText.FindMentions(ctx, persistence.SubjectTextQuery{
-			SubjectID: subjectID, Term: t, ProjectID: project, ChunkID: chunkID, Limit: 1,
+			SubjectID: subjectID, Term: t, ProjectID: project, Table: string(textKinds[kind]), RowID: rowID, Limit: 1,
 		})
 		if err != nil {
 			return persistence.SubjectTextMention{}, false, err
@@ -412,37 +460,129 @@ func (s *Server) resolveKGCandidates(ctx context.Context, svc *subjectresolve.Se
 	}
 }
 
+// resolveTextCandidates searches memory records, chat turns, task messages,
+// operator profiles and chat sessions per term (GitHub #477, #990), then
+// scans extracted documents, de-
+// duplicating on (kind, row) since ids of different tables can collide.
 func (s *Server) resolveTextCandidates(ctx context.Context, subjectID string, terms []string, data *OperatorSubjectResolveData) {
 	seen := map[string]bool{}
+	for _, kind := range []string{"chunk", "chat", "task", "profile", "session"} {
+		if !s.searchTextTable(ctx, subjectID, kind, terms, data, seen) {
+			return
+		}
+	}
+	s.scanTextDocuments(ctx, subjectID, terms, data, seen)
+	if len(data.Text) > resolveTextCap {
+		data.Text, data.TextCapped = data.Text[:resolveTextCap], true
+	}
+	s.listUnlinkable(ctx, terms, data)
+}
+
+// UnlinkableRow is one listed audit-table row.
+type UnlinkableRow struct{ Label, RowID, ProjectID string }
+
+// unlinkableLabels names each audit table for the operator.
+var unlinkableLabels = map[string]string{
+	persistence.UnlinkableRecallQueries:     "recall query",
+	persistence.UnlinkableAutonomyDecisions: "autonomy decision",
+}
+
+// unlinkableSearch is the text search's listing of the audit tables a link
+// cannot name (persistence.SQLSubjectTextSearch).
+type unlinkableSearch interface {
+	FindUnlinkableMentions(ctx context.Context, term, projectID string, limit int) ([]persistence.UnlinkableMention, error)
+}
+
+// listUnlinkable lists, per searched name, the audit rows containing it
+// (GDPR design §4.28.2 item 4), de-duplicated, at most resolveTextCap. A
+// failed listing says so on the page.
+func (s *Server) listUnlinkable(ctx context.Context, terms []string, data *OperatorSubjectResolveData) {
+	src, ok := s.resolveText.(unlinkableSearch)
+	if !ok {
+		return
+	}
+	seen := map[string]bool{}
+	for _, t := range terms {
+		if len(data.Unlinkable) >= resolveTextCap {
+			break
+		}
+		got, err := src.FindUnlinkableMentions(ctx, t, data.Project, resolveTextCap)
+		if err != nil {
+			s.logger.Warn().Err(err).Str("request_id", data.RequestID).Msg("subject resolve: audit-table listing failed")
+			data.Errors = append(data.Errors, "The recall-query and autonomy-decision listing could not be run; the daemon log has the detail.")
+			return
+		}
+		for _, m := range got {
+			if seen[m.Table+":"+m.RowID] || len(data.Unlinkable) >= resolveTextCap {
+				continue
+			}
+			seen[m.Table+":"+m.RowID] = true
+			data.Unlinkable = append(data.Unlinkable, UnlinkableRow{Label: unlinkableLabels[m.Table], RowID: m.RowID, ProjectID: m.ProjectID})
+		}
+	}
+}
+
+// searchTextTable adds one table's candidates; false when the search failed
+// (the page says so and stops).
+func (s *Server) searchTextTable(ctx context.Context, subjectID, kind string, terms []string, data *OperatorSubjectResolveData, seen map[string]bool) bool {
 	for _, t := range terms {
 		remaining := resolveTextCap + 1 - len(data.Text)
 		if remaining <= 0 {
-			break
+			return true
 		}
 		got, err := s.resolveText.FindMentions(ctx, persistence.SubjectTextQuery{
-			SubjectID: subjectID, Term: t, ProjectID: data.Project, Limit: remaining,
+			SubjectID: subjectID, Term: t, ProjectID: data.Project, Table: string(textKinds[kind]), Limit: remaining,
 		})
 		if err != nil {
 			s.logger.Warn().Err(subjectresolve.RootCause(err)).Str("request_id", data.RequestID).Str("subject_id", subjectID).
 				Msg("subject resolve: free-text search failed")
 			data.Errors = append(data.Errors, "The free-text search could not be run; the daemon log has the detail.")
-			return
+			return false
 		}
 		for _, m := range got {
-			if seen[m.ChunkID] {
+			if seen[kind+":"+m.RowID] {
 				continue
 			}
-			seen[m.ChunkID] = true
-			data.Text = append(data.Text, textRow(m, terms))
+			seen[kind+":"+m.RowID] = true
+			data.Text = append(data.Text, textRow(kind, m, terms))
 		}
 	}
-	if len(data.Text) > resolveTextCap {
-		data.Text, data.TextCapped = data.Text[:resolveTextCap], true
+	return true
+}
+
+// scanTextDocuments adds the extracted-document candidates and the scan's
+// denominator (design §4.25.2 item 3).
+func (s *Server) scanTextDocuments(ctx context.Context, subjectID string, terms []string, data *OperatorSubjectResolveData, seen map[string]bool) {
+	list, ok := s.resolveText.(persistence.SubjectDocumentList)
+	if !ok {
+		return
+	}
+	scan, err := subjectresolve.ScanDocuments(ctx, list, subjectresolve.DocumentScanQuery{SubjectID: subjectID,
+		ProjectID: data.Project, Terms: terms})
+	if err != nil {
+		s.logger.Warn().Err(subjectresolve.RootCause(err)).Str("request_id", data.RequestID).Str("subject_id", subjectID).
+			Msg("subject resolve: extracted-document scan failed")
+		data.Errors = append(data.Errors, "The extracted-document scan could not be run; the daemon log has the detail.")
+		return
+	}
+	data.DocsScanned = true
+	data.DocsInScope, data.DocsSearched, data.DocsOversize = scan.InScope, scan.Searched, scan.Oversize
+	data.DocsBeyond, data.DocsOverBudget, data.DocsUnreadable = scan.BeyondNewest, scan.OverBudget, scan.Unreadable
+	for _, d := range scan.Mentions {
+		if seen["doc:"+d.DocumentID] || len(data.Text) > resolveTextCap {
+			continue
+		}
+		seen["doc:"+d.DocumentID] = true
+		row := textRow("doc", persistence.SubjectTextMention{Table: persistence.TextTableExtractedDocuments, RowID: d.DocumentID,
+			ProjectID: d.ProjectID, Content: d.Text, CreatedAt: d.ExtractedAt, LinkedHereSource: d.LinkedHereSource,
+			OtherSubjects: d.OtherSubjects}, terms)
+		row.SectionID = d.SectionID
+		data.Text = append(data.Text, row)
 	}
 }
 
-func textRow(m persistence.SubjectTextMention, terms []string) resolveTextRow {
-	row := resolveTextRow{ChunkID: m.ChunkID, ProjectID: m.ProjectID, Created: m.CreatedAt,
+func textRow(kind string, m persistence.SubjectTextMention, terms []string) resolveTextRow {
+	row := resolveTextRow{Kind: kind, RowID: m.RowID, Source: textKindLabels[kind], ProjectID: m.ProjectID, Created: m.CreatedAt,
 		LinkedSource: m.LinkedHereSource, OtherSubjects: m.OtherSubjects}
 	row.CanConfirm = m.LinkedHereSource == ""
 	row.CanUnlink = m.LinkedHereSource == string(datasubject.SourceOperatorAsserted)
@@ -523,7 +663,7 @@ func (s *Server) resolveCoverage(ctx context.Context, subjectID string, data *Op
 	}
 	if links, err := s.resolveLinks.ListLinks(ctx, subjectID); err == nil {
 		for _, l := range links {
-			if l.Table == datasubject.TableProjectMemoryChunks && l.Source == datasubject.SourceOperatorAsserted {
+			if isTextTable(l.Table) && l.Source == datasubject.SourceOperatorAsserted { // all four tables (review 691f F6)
 				data.OperatorLinks++
 			}
 		}
@@ -564,4 +704,54 @@ func (l *searchLimiter) allow(key string, now time.Time) bool {
 	}
 	l.hits[key] = append(kept, now)
 	return true
+}
+
+// isTextTable reports whether t is a table the free-text backstop searches.
+func isTextTable(t datasubject.LinkableTable) bool {
+	for _, k := range textKinds {
+		if k == t {
+			return true
+		}
+	}
+	return false
+}
+
+// liftedRestrictionStore is the subject store's list of lifted restrictions,
+// read when the links store offers it (GitHub #991).
+type liftedRestrictionStore interface {
+	LiftedRestrictions(ctx context.Context) ([]datasubject.Restriction, error)
+}
+
+// resolveStaleness sets the stale-search banner (GDPR design §4.26): the
+// request's newest search audit row, against the lifted restrictions. It
+// reads timestamps only, never a restricted row. A failed read leaves the
+// banner off and is logged.
+func (s *Server) resolveStaleness(ctx context.Context, requestID string, data *OperatorSubjectResolveData) {
+	store, ok := s.resolveLinks.(liftedRestrictionStore)
+	if !ok || s.regAudit == nil {
+		return
+	}
+	rows, err := s.regAudit.List(ctx, persistence.AdminAuditFilter{Action: subjectresolve.ActionSearch, TargetPrefix: requestID, PageSize: 50})
+	if err != nil {
+		s.logger.Warn().Err(err).Str("request_id", requestID).Msg("subject resolve: could not read the search audit for the stale check")
+		return
+	}
+	var last time.Time
+	for _, r := range rows {
+		if r.Target == requestID && r.Timestamp.After(last) {
+			last = r.Timestamp
+		}
+	}
+	if last.IsZero() {
+		return
+	}
+	lifted, err := store.LiftedRestrictions(ctx)
+	if err != nil {
+		s.logger.Warn().Err(err).Str("request_id", requestID).Msg("subject resolve: could not read lifted restrictions for the stale check")
+		return
+	}
+	if latest, stale := datasubject.StaleSearch(last, lifted); stale {
+		data.StaleSearchedAt = last.UTC().Format("2006-01-02 15:04 UTC")
+		data.StaleLiftedAt = latest.UTC().Format("2006-01-02 15:04 UTC")
+	}
 }

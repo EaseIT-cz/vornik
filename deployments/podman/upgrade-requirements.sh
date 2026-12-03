@@ -29,8 +29,11 @@ set -euo pipefail
 installed="${1:-}"
 notes="$(cat)"
 
+# Match on the heading's version only: since 2026.12.0 a heading carries a
+# codename ("## 2026.12.0 — Cifa"), and a whole-line match never found such
+# a release (GitHub #988, design §23.5).
 found=0
-if [[ -n "$installed" ]] && grep -qxF "## $installed" <<<"$notes"; then
+if [[ -n "$installed" ]] && awk -v v="$installed" '/^## / { split(substr($0, 4), f, " "); if (f[1] == v) { hit = 1 } } END { exit !hit }' <<<"$notes"; then
   found=1
 fi
 
@@ -51,10 +54,10 @@ awk -v installed="$installed" -v found="$found" '
   }
   /^## / {
     flush()
-    candidate = substr($0, 4)
-    if (found && candidate == installed) { stop = 1 }
+    split(substr($0, 4), field, " ")
+    if (found && field[1] == installed) { stop = 1 }
     if (stop) { version = ""; next }
-    version = candidate
+    version = substr($0, 4)
     examined++
     inbox = 0
     next

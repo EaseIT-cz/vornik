@@ -1,0 +1,482 @@
+[
+ {
+  "id": "pg-go-allergies",
+  "name": "polyglot/go: allergies",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "targets": [
+   "polyglot/go/allergies"
+  ],
+  "seed": "testdata/polyglot/go/allergies/seed",
+  "acceptance": "testdata/polyglot/go/allergies/suite",
+  "prompt": "Solve the Go exercise in polyglot/go/allergies. Its files are already there: implement them so the exercise is complete, keeping every existing function name and signature, and do not rename the files or move them. You may write your own tests; the exercise is graded by tests you will not see.\n\n## Instructions\n\n# Instructions\n\nGiven a person's allergy score, determine whether or not they're allergic to a given item, and their full list of allergies.\n\nAn allergy test produces a single numeric score which contains the information about all the allergies the person has (that they were tested for).\n\nThe list of items (and their value) that were tested are:\n\n- eggs (1)\n- peanuts (2)\n- shellfish (4)\n- strawberries (8)\n- tomatoes (16)\n- chocolate (32)\n- pollen (64)\n- cats (128)\n\nSo if Tom is allergic to peanuts and chocolate, he gets a score of 34.\n\nNow, given just that score of 34, your program should be able to say:\n\n- Whether Tom is allergic to any one of those allergens listed above.\n- All the allergens Tom is allergic to.\n\nNote: a given score may include allergens **not** listed above (i.e. allergens that score 256, 512, 1024, etc.).\nYour program should ignore those components of the score.\nFor example, if the allergy score is 257, your program should only report the eggs (1) allergy.\n"
+ },
+ {
+  "id": "pg-go-clock",
+  "name": "polyglot/go: clock",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "targets": [
+   "polyglot/go/clock"
+  ],
+  "seed": "testdata/polyglot/go/clock/seed",
+  "acceptance": "testdata/polyglot/go/clock/suite",
+  "prompt": "Solve the Go exercise in polyglot/go/clock. Its files are already there: implement them so the exercise is complete, keeping every existing function name and signature, and do not rename the files or move them. You may write your own tests; the exercise is graded by tests you will not see.\n\n## Instructions\n\n# Instructions\n\nImplement a clock that handles times without dates.\n\nYou should be able to add and subtract minutes to it.\n\nTwo clocks that represent the same time should be equal to each other.\n\n# Instructions append\n\n## Implementation Notes\n\nTo satisfy the requirement in the instructions about clocks being equal, values of your Clock type need to work with the `==` operator.\nThis means that if your New function returns a pointer rather than a value, your clocks will probably not work with `==`.\n\nWhile the [time.Time](https://golang.org/pkg/time/#Time) type in the standard library doesn't necessarily need to be used as a basis for your Clock type, it might help to look at how constructors there (Date and Now) return values rather than pointers.\nNote also how most time.Time methods have value receivers rather than pointer receivers.\n\nFor some useful guidelines on when to use a value receiver or a pointer receiver see [Go Wiki: Receiver Type](https://go.dev/wiki/CodeReviewComments#receiver-type)\n"
+ },
+ {
+  "id": "pg-go-diamond",
+  "name": "polyglot/go: diamond",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "targets": [
+   "polyglot/go/diamond"
+  ],
+  "seed": "testdata/polyglot/go/diamond/seed",
+  "acceptance": "testdata/polyglot/go/diamond/suite",
+  "prompt": "Solve the Go exercise in polyglot/go/diamond. Its files are already there: implement them so the exercise is complete, keeping every existing function name and signature, and do not rename the files or move them. You may write your own tests; the exercise is graded by tests you will not see.\n\n## Instructions\n\n# Instructions\n\nThe diamond kata takes as its input a letter, and outputs it in a diamond shape.\nGiven a letter, it prints a diamond starting with 'A', with the supplied letter at the widest point.\n\n## Requirements\n\n- The first row contains one 'A'.\n- The last row contains one 'A'.\n- All rows, except the first and last, have exactly two identical letters.\n- All rows have as many trailing spaces as leading spaces. (This might be 0).\n- The diamond is horizontally symmetric.\n- The diamond is vertically symmetric.\n- The diamond has a square shape (width equals height).\n- The letters form a diamond shape.\n- The top half has the letters in ascending order.\n- The bottom half has the letters in descending order.\n- The four corners (containing the spaces) are triangles.\n\n## Examples\n\nIn the following examples, spaces are indicated by `·` characters.\n\nDiamond for letter 'A':\n\n```text\nA\n```\n\nDiamond for letter 'C':\n\n```text\n··A··\n·B·B·\nC···C\n·B·B·\n··A··\n```\n\nDiamond for letter 'E':\n\n```text\n····A····\n···B·B···\n··C···C··\n·D·····D·\nE·······E\n·D·····D·\n··C···C··\n···B·B···\n····A····\n```\n"
+ },
+ {
+  "id": "pg-go-game-of-life",
+  "name": "polyglot/go: game-of-life",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "targets": [
+   "polyglot/go/game-of-life"
+  ],
+  "seed": "testdata/polyglot/go/game-of-life/seed",
+  "acceptance": "testdata/polyglot/go/game-of-life/suite",
+  "prompt": "Solve the Go exercise in polyglot/go/game-of-life. Its files are already there: implement them so the exercise is complete, keeping every existing function name and signature, and do not rename the files or move them. You may write your own tests; the exercise is graded by tests you will not see.\n\n## Instructions\n\n# Instructions\n\nAfter each generation, the cells interact with their eight neighbors, which are cells adjacent horizontally, vertically, or diagonally.\n\nThe following rules are applied to each cell:\n\n- Any live cell with two or three live neighbors lives on.\n- Any dead cell with exactly three live neighbors becomes a live cell.\n- All other cells die or stay dead.\n\nGiven a matrix of 1s and 0s (corresponding to live and dead cells), apply the rules to each cell, and return the next generation.\n"
+ },
+ {
+  "id": "pg-go-grains",
+  "name": "polyglot/go: grains",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "targets": [
+   "polyglot/go/grains"
+  ],
+  "seed": "testdata/polyglot/go/grains/seed",
+  "acceptance": "testdata/polyglot/go/grains/suite",
+  "prompt": "Solve the Go exercise in polyglot/go/grains. Its files are already there: implement them so the exercise is complete, keeping every existing function name and signature, and do not rename the files or move them. You may write your own tests; the exercise is graded by tests you will not see.\n\n## Instructions\n\n# Instructions\n\nCalculate the number of grains of wheat on a chessboard.\n\nA chessboard has 64 squares.\nSquare 1 has one grain, square 2 has two grains, square 3 has four grains, and so on, doubling each time.\n\nWrite code that calculates:\n\n- the number of grains on a given square\n- the total number of grains on the chessboard\n"
+ },
+ {
+  "id": "pg-go-hamming",
+  "name": "polyglot/go: hamming",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "targets": [
+   "polyglot/go/hamming"
+  ],
+  "seed": "testdata/polyglot/go/hamming/seed",
+  "acceptance": "testdata/polyglot/go/hamming/suite",
+  "prompt": "Solve the Go exercise in polyglot/go/hamming. Its files are already there: implement them so the exercise is complete, keeping every existing function name and signature, and do not rename the files or move them. You may write your own tests; the exercise is graded by tests you will not see.\n\n## Instructions\n\n# Instructions\n\nCalculate the Hamming distance between two DNA strands.\n\nWe read DNA using the letters C, A, G and T.\nTwo strands might look like this:\n\n    GAGCCTACTAACGGGAT\n    CATCGTAATGACGGCCT\n    ^ ^ ^  ^ ^    ^^\n\nThey have 7 differences, and therefore the Hamming distance is 7.\n\n## Implementation notes\n\nThe Hamming distance is only defined for sequences of equal length, so an attempt to calculate it between sequences of different lengths should not work.\n\n# Instructions append\n\n## Implementation\n\nYou may be wondering about the `cases_test.go` file.\nWe explain it in the [leap exercise][leap-exercise-link].\n\n[leap-exercise-link]: https://exercism.org/tracks/go/exercises/leap\n"
+ },
+ {
+  "id": "pg-go-intergalactic-transmission",
+  "name": "polyglot/go: intergalactic-transmission",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "targets": [
+   "polyglot/go/intergalactic-transmission"
+  ],
+  "seed": "testdata/polyglot/go/intergalactic-transmission/seed",
+  "acceptance": "testdata/polyglot/go/intergalactic-transmission/suite",
+  "prompt": "Solve the Go exercise in polyglot/go/intergalactic-transmission. Its files are already there: implement them so the exercise is complete, keeping every existing function name and signature, and do not rename the files or move them. You may write your own tests; the exercise is graded by tests you will not see.\n\n## Instructions\n\n# Instructions\n\nYour job is to help implement\n\n- the transmitter, which calculates the transmission sequence, and\n- the receiver, which decodes it.\n\nA parity bit is simple way of detecting transmission errors.\nThe transmitters and receivers can only transmit and receive _exactly_ eight bits at a time (including the parity bit).\nThe parity bit is set so that there is an _even_ number of 1 bits in each transmission, and the parity bit is always the first bit from the right.\nSo if the receiver receives `11000001`, `01110101` or `01000000` (i.e. a transmission with an odd number of 1 bits), it knows there is an error.\n\nHowever, messages are rarely this short, and need to be transmitted in a sequence when they are longer.\n\nFor example, consider the message `11000000 00000001 11000000 11011110` (or `C0 01 C0 DE` in hex).\n\nSince each transmission contains exactly eight bits, it can only contain seven bits of data and the parity bit.\nA parity bit must then be inserted after every seven bits of data:\n\n```text\n11000000 00000001 11000000 11011110\n      ↑       ↑       ↑       ↑          (7th bits)\n```\n\nThe transmission sequence for this message looks like this:\n\n```text\n1100000_ 0000000_ 0111000_ 0001101_ 1110\n       ↑        ↑        ↑        ↑      (parity bits)\n```\n\nThe data in the first transmission in the sequence (`1100000`) has two 1 bits (an even number), so the parity bit is 0.\nThe first transmission becomes `11000000` (or `C0` in hex).\n\nThe data in the next transmission (`0000000`) has zero 1 bits (an even number again), so the parity bit is 0 again.\nThe second transmission thus becomes `00000000` (or `00` in hex).\n\nThe data for the next two transmissions (`0111000` and `0001101`) have three 1 bits.\nTheir parity bits are set to 1 so that they have an even number of 1 bits in the transmission.\nThey are transmitted as `01110001` and `00011011` (or `71` and `1B` in hex).\n\nThe last transmission (`1110`) has only four bits of data.\nSince exactly eight bits are transmitted at a time and the parity bit is the rightmost bit, three 0 bits and then the parity bit are added to make up eight bits.\nIt now looks like this (where `_` is the parity bit):\n\n```text\n1110 000_\n     ↑↑↑   (added 0 bits)\n```\n\nThere is an odd number of 1 bits again, so the parity bit is 1.\nThe last transmission in the sequence becomes `11100001` (or `E1` in hex).\n\nThe entire transmission sequence for this message is `11000000 00000000 01110001 00011011 11100001` (or `C0 00 71 1B E1` in hex).\n"
+ },
+ {
+  "id": "pg-go-largest-series-product",
+  "name": "polyglot/go: largest-series-product",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "targets": [
+   "polyglot/go/largest-series-product"
+  ],
+  "seed": "testdata/polyglot/go/largest-series-product/seed",
+  "acceptance": "testdata/polyglot/go/largest-series-product/suite",
+  "prompt": "Solve the Go exercise in polyglot/go/largest-series-product. Its files are already there: implement them so the exercise is complete, keeping every existing function name and signature, and do not rename the files or move them. You may write your own tests; the exercise is graded by tests you will not see.\n\n## Instructions\n\n# Instructions\n\nYour task is to look for patterns in the long sequence of digits in the encrypted signal.\n\nThe technique you're going to use here is called the largest series product.\n\nLet's define a few terms, first.\n\n- **input**: the sequence of digits that you need to analyze\n- **series**: a sequence of adjacent digits (those that are next to each other) that is contained within the input\n- **span**: how many digits long each series is\n- **product**: what you get when you multiply numbers together\n\nLet's work through an example, with the input `\"63915\"`.\n\n- To form a series, take adjacent digits in the original input.\n- If you are working with a span of `3`, there will be three possible series:\n  - `\"639\"`\n  - `\"391\"`\n  - `\"915\"`\n- Then we need to calculate the product of each series:\n  - The product of the series `\"639\"` is 162 (`6 × 3 × 9 = 162`)\n  - The product of the series `\"391\"` is 27 (`3 × 9 × 1 = 27`)\n  - The product of the series `\"915\"` is 45 (`9 × 1 × 5 = 45`)\n- 162 is bigger than both 27 and 45, so the largest series product of `\"63915\"` is from the series `\"639\"`.\n  So the answer is **162**.\n"
+ },
+ {
+  "id": "pg-go-line-up",
+  "name": "polyglot/go: line-up",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "targets": [
+   "polyglot/go/line-up"
+  ],
+  "seed": "testdata/polyglot/go/line-up/seed",
+  "acceptance": "testdata/polyglot/go/line-up/suite",
+  "prompt": "Solve the Go exercise in polyglot/go/line-up. Its files are already there: implement them so the exercise is complete, keeping every existing function name and signature, and do not rename the files or move them. You may write your own tests; the exercise is graded by tests you will not see.\n\n## Instructions\n\n# Instructions\n\nGiven a name and a number, your task is to produce a sentence using that name and that number as an [ordinal numeral][ordinal-numeral].\nYaʻqūb expects to use numbers from 1 up to 999.\n\nRules:\n\n- Numbers ending in 1 (unless ending in 11) → `\"st\"`\n- Numbers ending in 2 (unless ending in 12) → `\"nd\"`\n- Numbers ending in 3 (unless ending in 13) → `\"rd\"`\n- All other numbers → `\"th\"`\n\nExamples:\n\n- `\"Mary\", 1` → `\"Mary, you are the 1st customer we serve today. Thank you!\"`\n- `\"John\", 12` → `\"John, you are the 12th customer we serve today. Thank you!\"`\n- `\"Dahir\", 162` → `\"Dahir, you are the 162nd customer we serve today. Thank you!\"`\n\n[ordinal-numeral]: https://en.wikipedia.org/wiki/Ordinal_numeral\n"
+ },
+ {
+  "id": "pg-go-matrix",
+  "name": "polyglot/go: matrix",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "targets": [
+   "polyglot/go/matrix"
+  ],
+  "seed": "testdata/polyglot/go/matrix/seed",
+  "acceptance": "testdata/polyglot/go/matrix/suite",
+  "prompt": "Solve the Go exercise in polyglot/go/matrix. Its files are already there: implement them so the exercise is complete, keeping every existing function name and signature, and do not rename the files or move them. You may write your own tests; the exercise is graded by tests you will not see.\n\n## Instructions\n\n# Instructions\n\nGiven a string representing a matrix of numbers, return the rows and columns of that matrix.\n\nSo given a string with embedded newlines like:\n\n```text\n9 8 7\n5 3 2\n6 6 7\n```\n\nrepresenting this matrix:\n\n```text\n    1  2  3\n  |---------\n1 | 9  8  7\n2 | 5  3  2\n3 | 6  6  7\n```\n\nyour code should be able to spit out:\n\n- A list of the rows, reading each row left-to-right while moving top-to-bottom across the rows,\n- A list of the columns, reading each column top-to-bottom while moving from left-to-right.\n\nThe rows for our example matrix:\n\n- 9, 8, 7\n- 5, 3, 2\n- 6, 6, 7\n\nAnd its columns:\n\n- 9, 5, 6\n- 8, 3, 6\n- 7, 2, 7\n\n# Instructions append\n\n## Implementation\n\nIn addition to being able to get a list of rows and columns,\nyour code should also:\n\n- Set the value of an element in the matrix given its row and column number.\n\nFor all operations on the matrix, assume that rows and columns are zero-based.\nThis means that first row will be row 0, the second row will be row 1, and so on.\n"
+ },
+ {
+  "id": "pg-go-nucleotide-count",
+  "name": "polyglot/go: nucleotide-count",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "targets": [
+   "polyglot/go/nucleotide-count"
+  ],
+  "seed": "testdata/polyglot/go/nucleotide-count/seed",
+  "acceptance": "testdata/polyglot/go/nucleotide-count/suite",
+  "prompt": "Solve the Go exercise in polyglot/go/nucleotide-count. Its files are already there: implement them so the exercise is complete, keeping every existing function name and signature, and do not rename the files or move them. You may write your own tests; the exercise is graded by tests you will not see.\n\n## Instructions\n\n# Instructions\n\nEach of us inherits from our biological parents a set of chemical instructions known as DNA that influence how our bodies are constructed.\nAll known life depends on DNA!\n\n> Note: You do not need to understand anything about nucleotides or DNA to complete this exercise.\n\nDNA is a long chain of other chemicals and the most important are the four nucleotides, adenine, cytosine, guanine and thymine.\nA single DNA chain can contain billions of these four nucleotides and the order in which they occur is important!\nWe call the order of these nucleotides in a bit of DNA a \"DNA sequence\".\n\nWe represent a DNA sequence as an ordered collection of these four nucleotides and a common way to do that is with a string of characters such as \"ATTACG\" for a DNA sequence of 6 nucleotides.\n'A' for adenine, 'C' for cytosine, 'G' for guanine, and 'T' for thymine.\n\nGiven a string representing a DNA sequence, count how many of each nucleotide is present.\nIf the string contains characters that aren't A, C, G, or T then it is invalid and you should signal an error.\n\nFor example:\n\n```text\n\"GATTACA\" -> 'A': 3, 'C': 1, 'G': 1, 'T': 2\n\"INVALID\" -> error\n```\n\n# Instructions append\n\n## Implementation\n\nYou should define a custom type 'DNA' with a function 'Counts' that outputs two values:\n\n- a frequency count for the given DNA strand\n- an error (if there are invalid nucleotides)\n\nWhich is a good type for a DNA strand?\n\nWhich is the best Go types to represent the output values?\n\nTake a look at the test cases to get a hint about what could be the possible inputs.\n\n## Note about the tests\n\nYou may be wondering about the `cases_test.go` file.\nWe explain it in the [leap exercise][leap-exercise].\n\n[leap-exercise]: https://exercism.org/tracks/go/exercises/leap\n"
+ },
+ {
+  "id": "pg-go-parallel-letter-frequency",
+  "name": "polyglot/go: parallel-letter-frequency",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "targets": [
+   "polyglot/go/parallel-letter-frequency"
+  ],
+  "seed": "testdata/polyglot/go/parallel-letter-frequency/seed",
+  "acceptance": "testdata/polyglot/go/parallel-letter-frequency/suite",
+  "prompt": "Solve the Go exercise in polyglot/go/parallel-letter-frequency. Its files are already there: implement them so the exercise is complete, keeping every existing function name and signature, and do not rename the files or move them. You may write your own tests; the exercise is graded by tests you will not see.\n\n## Instructions\n\n# Instructions\n\nCount the frequency of letters in texts using parallel computation.\n\nParallelism is about doing things in parallel that can also be done sequentially.\nA common example is counting the frequency of letters.\nEmploy parallelism to calculate the total frequency of each letter in a list of texts.\n\n# Instructions append\n\n## Concurrency vs Parallelism\n\nGo supports concurrency via \"[goroutines](https://golangbot.com/goroutines/)\" which are started with the `go` keyword.\nIt is a simple, lightweight and elegant way to provide concurrency support and is one of the greatest strengths of the language.\n\nYou may notice that while this exercise is called _Parallel_ letter frequency you don't see the term \"Parallel\" used very often in Go.\nGophers prefer to use the term **Concurrent** to describe the management of multiple independent goroutines (\"processes\" or \"threads\" in other language contexts).\nAlthough these terms are often used interchangeably Gophers like to be technically correct and use \"concurrent\" when discussing the seemingly simultaneous executions of goroutines.\n\nWhile we can plan for our programs to run in parallel, and at times they may appear to run in parallel, without strict knowledge of the execution context of our code all we can guarantee is that processes will run concurrently.\nIn other words they may be executing sequentially faster than we can distinguish but not strictly simultaneously.\n\nFor more take a look at The Go Blog's post: [Concurrency is not parallelism](https://blog.golang.org/concurrency-is-not-parallelism).\n\n## Concurrency Resources\n\nIf you are new to the concurrency features in Go here are some resources to get you started.\nWe recommend looking over these before starting this exercise:\n\n- [Concurrency in the Golang Book](https://www.golang-book.com/books/intro/10)\n- [A Tour of Go's concurrency section](https://tour.golang.org/concurrency/1)\n- [DigitalOcean Golang Tutorial: How To Run Multiple Functions Concurrently in Go](https://www.digitalocean.com/community/tutorials/how-to-run-multiple-functions-concurrently-in-go)\n- [Synchronizing Go Routines with Channels and WaitGroups](https://dev.to/sophiedebenedetto/synchronizing-go-routines-with-channels-and-waitgroups-3ke2)\n- [Buffered Channels and Worker Pools](https://golangbot.com/buffered-channels-worker-pools/)\n\nFor a really deep dive you can try the book [Concurrency in Go](http://shop.oreilly.com/product/0636920046189.do) by [@kat-co](https://github.com/kat-co).\n\n## Testing\n\nFor this exercise, the unit tests cannot determine whether you wrote a good concurrent solution.\nInstead, it is best to solve this exercise [locally][cli] and execute the benchmarks with `go test -bench .`.\nFor a good solution, you should see that the concurrent version shows a lower number of nano seconds per operation (`ns/op`) than the sequential version.\n\n[cli]: https://exercism.org/docs/using/solving-exercises/working-locally\n"
+ },
+ {
+  "id": "pg-go-pascals-triangle",
+  "name": "polyglot/go: pascals-triangle",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "targets": [
+   "polyglot/go/pascals-triangle"
+  ],
+  "seed": "testdata/polyglot/go/pascals-triangle/seed",
+  "acceptance": "testdata/polyglot/go/pascals-triangle/suite",
+  "prompt": "Solve the Go exercise in polyglot/go/pascals-triangle. Its files are already there: implement them so the exercise is complete, keeping every existing function name and signature, and do not rename the files or move them. You may write your own tests; the exercise is graded by tests you will not see.\n\n## Instructions\n\n# Instructions\n\nYour task is to output the first N rows of Pascal's triangle.\n\n[Pascal's triangle][wikipedia] is a triangular array of positive integers.\n\nIn Pascal's triangle, the number of values in a row is equal to its row number (which starts at one).\nTherefore, the first row has one value, the second row has two values, and so on.\n\nThe first (topmost) row has a single value: `1`.\nSubsequent rows' values are computed by adding the numbers directly to the right and left of the current position in the previous row.\n\nIf the previous row does _not_ have a value to the left or right of the current position (which only happens for the leftmost and rightmost positions), treat that position's value as zero (effectively \"ignoring\" it in the summation).\n\n## Example\n\nLet's look at the first 5 rows of Pascal's Triangle:\n\n```text\n    1\n   1 1\n  1 2 1\n 1 3 3 1\n1 4 6 4 1\n```\n\nThe topmost row has one value, which is `1`.\n\nThe leftmost and rightmost values have only one preceding position to consider, which is the position to its right respectively to its left.\nWith the topmost value being `1`, it follows from this that all the leftmost and rightmost values are also `1`.\n\nThe other values all have two positions to consider.\nFor example, the fifth row's (`1 4 6 4 1`) middle value is `6`, as the values to its left and right in the preceding row are `3` and `3`:\n\n[wikipedia]: https://en.wikipedia.org/wiki/Pascal%27s_triangle\n"
+ },
+ {
+  "id": "pg-go-pig-latin",
+  "name": "polyglot/go: pig-latin",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "targets": [
+   "polyglot/go/pig-latin"
+  ],
+  "seed": "testdata/polyglot/go/pig-latin/seed",
+  "acceptance": "testdata/polyglot/go/pig-latin/suite",
+  "prompt": "Solve the Go exercise in polyglot/go/pig-latin. Its files are already there: implement them so the exercise is complete, keeping every existing function name and signature, and do not rename the files or move them. You may write your own tests; the exercise is graded by tests you will not see.\n\n## Instructions\n\n# Instructions\n\nYour task is to translate text from English to Pig Latin.\nThe translation is defined using four rules, which look at the pattern of vowels and consonants at the beginning of a word.\nThese rules look at each word's use of vowels and consonants:\n\n- vowels: the letters `a`, `e`, `i`, `o`, and `u`\n- consonants: the other 21 letters of the English alphabet\n\n## Rule 1\n\nIf a word begins with a vowel, or starts with `\"xr\"` or `\"yt\"`, add an `\"ay\"` sound to the end of the word.\n\nFor example:\n\n- `\"apple\"` -> `\"appleay\"` (starts with vowel)\n- `\"xray\"` -> `\"xrayay\"` (starts with `\"xr\"`)\n- `\"yttria\"` -> `\"yttriaay\"` (starts with `\"yt\"`)\n\n## Rule 2\n\nIf a word begins with one or more consonants, first move those consonants to the end of the word and then add an `\"ay\"` sound to the end of the word.\n\nFor example:\n\n- `\"pig\"` -> `\"igp\"` -> `\"igpay\"` (starts with single consonant)\n- `\"chair\"` -> `\"airch\"` -> `\"airchay\"` (starts with multiple consonants)\n- `\"thrush\"` -> `\"ushthr\"` -> `\"ushthray\"` (starts with multiple consonants)\n\n## Rule 3\n\nIf a word starts with zero or more consonants followed by `\"qu\"`, first move those consonants (if any) and the `\"qu\"` part to the end of the word, and then add an `\"ay\"` sound to the end of the word.\n\nFor example:\n\n- `\"quick\"` -> `\"ickqu\"` -> `\"ickquay\"` (starts with `\"qu\"`, no preceding consonants)\n- `\"square\"` -> `\"aresqu\"` -> `\"aresquay\"` (starts with one consonant followed by `\"qu`\")\n\n## Rule 4\n\nIf a word starts with one or more consonants followed by `\"y\"`, first move the consonants preceding the `\"y\"`to the end of the word, and then add an `\"ay\"` sound to the end of the word.\n\nSome examples:\n\n- `\"my\"` -> `\"ym\"` -> `\"ymay\"` (starts with single consonant followed by `\"y\"`)\n- `\"rhythm\"` -> `\"ythmrh\"` -> `\"ythmrhay\"` (starts with multiple consonants followed by `\"y\"`)\n"
+ },
+ {
+  "id": "pg-go-pythagorean-triplet",
+  "name": "polyglot/go: pythagorean-triplet",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "targets": [
+   "polyglot/go/pythagorean-triplet"
+  ],
+  "seed": "testdata/polyglot/go/pythagorean-triplet/seed",
+  "acceptance": "testdata/polyglot/go/pythagorean-triplet/suite",
+  "prompt": "Solve the Go exercise in polyglot/go/pythagorean-triplet. Its files are already there: implement them so the exercise is complete, keeping every existing function name and signature, and do not rename the files or move them. You may write your own tests; the exercise is graded by tests you will not see.\n\n## Instructions\n\n# Description\n\nA Pythagorean triplet is a set of three natural numbers, {a, b, c}, for which,\n\n```text\na² + b² = c²\n```\n\nand such that,\n\n```text\na < b < c\n```\n\nFor example,\n\n```text\n3² + 4² = 5².\n```\n\nGiven an input integer N, find all Pythagorean triplets for which `a + b + c = N`.\n\nFor example, with N = 1000, there is exactly one Pythagorean triplet for which `a + b + c = 1000`: `{200, 375, 425}`.\n\n# Instructions append\n\n## Implementation Notes\n\n`Range` should return a list of all Pythagorean triplets with sides in the range `min` to `max` inclusive.\n\n`Sum` should return a list of all Pythagorean triplets where the sum `a+b+c` (the perimeter) is equal to `p`.\nThe three elements of each returned triplet must be in order, `t[0] <= t[1] <= t[2]`, and the list of triplets must be in lexicographic order.\n"
+ },
+ {
+  "id": "pg-go-raindrops",
+  "name": "polyglot/go: raindrops",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "targets": [
+   "polyglot/go/raindrops"
+  ],
+  "seed": "testdata/polyglot/go/raindrops/seed",
+  "acceptance": "testdata/polyglot/go/raindrops/suite",
+  "prompt": "Solve the Go exercise in polyglot/go/raindrops. Its files are already there: implement them so the exercise is complete, keeping every existing function name and signature, and do not rename the files or move them. You may write your own tests; the exercise is graded by tests you will not see.\n\n## Instructions\n\n# Instructions\n\nYour task is to convert a number into its corresponding raindrop sounds.\n\nIf a given number:\n\n- is divisible by 3, add \"Pling\" to the result.\n- is divisible by 5, add \"Plang\" to the result.\n- is divisible by 7, add \"Plong\" to the result.\n- **is not** divisible by 3, 5, or 7, the result should be the number as a string.\n\n## Examples\n\n- 28 is divisible by 7, but not 3 or 5, so the result would be `\"Plong\"`.\n- 30 is divisible by 3 and 5, but not 7, so the result would be `\"PlingPlang\"`.\n- 34 is not divisible by 3, 5, or 7, so the result would be `\"34\"`.\n\n~~~~exercism/note\nA common way to test if one number is evenly divisible by another is to compare the [remainder][remainder] or [modulus][modulo] to zero.\nMost languages provide operators or functions for one (or both) of these.\n\n[remainder]: https://exercism.org/docs/programming/operators/remainder\n[modulo]: https://en.wikipedia.org/wiki/Modulo_operation\n~~~~\n"
+ },
+ {
+  "id": "pg-go-sieve",
+  "name": "polyglot/go: sieve",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "targets": [
+   "polyglot/go/sieve"
+  ],
+  "seed": "testdata/polyglot/go/sieve/seed",
+  "acceptance": "testdata/polyglot/go/sieve/suite",
+  "prompt": "Solve the Go exercise in polyglot/go/sieve. Its files are already there: implement them so the exercise is complete, keeping every existing function name and signature, and do not rename the files or move them. You may write your own tests; the exercise is graded by tests you will not see.\n\n## Instructions\n\n# Instructions\n\nYour task is to create a program that implements the Sieve of Eratosthenes algorithm to find all prime numbers less than or equal to a given number.\n\nA prime number is a number larger than 1 that is only divisible by 1 and itself.\nFor example, 2, 3, 5, 7, 11, and 13 are prime numbers.\nBy contrast, 6 is _not_ a prime number as it not only divisible by 1 and itself, but also by 2 and 3.\n\nTo use the Sieve of Eratosthenes, first, write out all the numbers from 2 up to and including your given number.\nThen, follow these steps:\n\n1. Find the next unmarked number (skipping over marked numbers).\n   This is a prime number.\n2. Mark all the multiples of that prime number as **not** prime.\n\nRepeat the steps until you've gone through every number.\nAt the end, all the unmarked numbers are prime.\n\n~~~~exercism/note\nThe Sieve of Eratosthenes marks off multiples of each prime using addition (repeatedly adding the prime) or multiplication (directly computing its multiples), rather than checking each number for divisibility.\n\nThe tests don't check that you've implemented the algorithm, only that you've come up with the correct primes.\n~~~~\n\n## Example\n\nLet's say you're finding the primes less than or equal to 10.\n\n- Write out 2, 3, 4, 5, 6, 7, 8, 9, 10, leaving them all unmarked.\n\n  ```text\n  2 3 4 5 6 7 8 9 10\n  ```\n\n- 2 is unmarked and is therefore a prime.\n  Mark 4, 6, 8 and 10 as \"not prime\".\n\n  ```text\n  2 3 [4] 5 [6] 7 [8] 9 [10]\n  ↑\n  ```\n\n- 3 is unmarked and is therefore a prime.\n  Mark 6 and 9 as not prime _(marking 6 is optional - as it's already been marked)_.\n\n  ```text\n  2 3 [4] 5 [6] 7 [8] [9] [10]\n    ↑\n  ```\n\n- 4 is marked as \"not prime\", so we skip over it.\n\n  ```text\n  2 3 [4] 5 [6] 7 [8] [9] [10]\n       ↑\n  ```\n\n- 5 is unmarked and is therefore a prime.\n  Mark 10 as not prime _(optional - as it's already been marked)_.\n\n  ```text\n  2 3 [4] 5 [6] 7 [8] [9] [10]\n          ↑\n  ```\n\n- 6 is marked as \"not prime\", so we skip over it.\n\n  ```text\n  2 3 [4] 5 [6] 7 [8] [9] [10]\n             ↑\n  ```\n\n- 7 is unmarked and is therefore a prime.\n\n  ```text\n  2 3 [4] 5 [6] 7 [8] [9] [10]\n                ↑\n  ```\n\n- 8 is marked as \"not prime\", so we skip over it.\n\n  ```text\n  2 3 [4] 5 [6] 7 [8] [9] [10]\n                   ↑\n  ```\n\n- 9 is marked as \"not prime\", so we skip over it.\n\n  ```text\n  2 3 [4] 5 [6] 7 [8] [9] [10]\n                       ↑\n  ```\n\n- 10 is marked as \"not prime\", so we stop as there are no more numbers to check.\n\n  ```text\n  2 3 [4] 5 [6] 7 [8] [9] [10]\n                           ↑\n  ```\n\nYou've examined all the numbers and found that 2, 3, 5, and 7 are still unmarked, meaning they're the primes less than or equal to 10.\n"
+ },
+ {
+  "id": "pg-go-two-bucket",
+  "name": "polyglot/go: two-bucket",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "targets": [
+   "polyglot/go/two-bucket"
+  ],
+  "seed": "testdata/polyglot/go/two-bucket/seed",
+  "acceptance": "testdata/polyglot/go/two-bucket/suite",
+  "prompt": "Solve the Go exercise in polyglot/go/two-bucket. Its files are already there: implement them so the exercise is complete, keeping every existing function name and signature, and do not rename the files or move them. You may write your own tests; the exercise is graded by tests you will not see.\n\n## Instructions\n\n# Instructions\n\nGiven two buckets of different size and which bucket to fill first, determine how many actions are required to measure an exact number of liters by strategically transferring fluid between the buckets.\n\nThere are some rules that your solution must follow:\n\n- You can only do one action at a time.\n- There are only 3 possible actions:\n  1. Pouring one bucket into the other bucket until either:\n     a) the first bucket is empty\n     b) the second bucket is full\n  2. Emptying a bucket and doing nothing to the other.\n  3. Filling a bucket and doing nothing to the other.\n- After an action, you may not arrive at a state where the initial starting bucket is empty and the other bucket is full.\n\nYour program will take as input:\n\n- the size of bucket one\n- the size of bucket two\n- the desired number of liters to reach\n- which bucket to fill first, either bucket one or bucket two\n\nYour program should determine:\n\n- the total number of actions it should take to reach the desired number of liters, including the first fill of the starting bucket\n- which bucket should end up with the desired number of liters - either bucket one or bucket two\n- how many liters are left in the other bucket\n\nNote: any time a change is made to either or both buckets counts as one (1) action.\n\nExample:\nBucket one can hold up to 7 liters, and bucket two can hold up to 11 liters.\nLet's say at a given step, bucket one is holding 7 liters and bucket two is holding 8 liters (7,8).\nIf you empty bucket one and make no change to bucket two, leaving you with 0 liters and 8 liters respectively (0,8), that counts as one action.\nInstead, if you had poured from bucket one into bucket two until bucket two was full, resulting in 4 liters in bucket one and 11 liters in bucket two (4,11), that would also only count as one action.\n\nAnother Example:\nBucket one can hold 3 liters, and bucket two can hold up to 5 liters.\nYou are told you must start with bucket one.\nSo your first action is to fill bucket one.\nYou choose to empty bucket one for your second action.\nFor your third action, you may not fill bucket two, because this violates the third rule -- you may not end up in a state after any action where the starting bucket is empty and the other bucket is full.\n\nWritten with <3 at [Fullstack Academy][fullstack] by Lindsay Levine.\n\n[fullstack]: https://www.fullstackacademy.com/\n\n# Instructions append\n\n## Implementation\n\nIn package twobucket, implement a Go func, Solve, with the following signature:\n\n```go\nfunc Solve(sizeBucketOne,\n\tsizeBucketTwo, goalAmount int, startBucket string,\n) (goalBucket string, numSteps, otherBucketLevel int, e error)\n```\n\nSolve returns four values: the resulting goal bucket(\"one\" or two\"), the number of moves/steps to achieve the goal amount, the liters left in the other bucket, and an error value.\nReturn an error for any invalid parameter or no solution is possible.\n"
+ },
+ {
+  "id": "pg-go-variable-length-quantity",
+  "name": "polyglot/go: variable-length-quantity",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "targets": [
+   "polyglot/go/variable-length-quantity"
+  ],
+  "seed": "testdata/polyglot/go/variable-length-quantity/seed",
+  "acceptance": "testdata/polyglot/go/variable-length-quantity/suite",
+  "prompt": "Solve the Go exercise in polyglot/go/variable-length-quantity. Its files are already there: implement them so the exercise is complete, keeping every existing function name and signature, and do not rename the files or move them. You may write your own tests; the exercise is graded by tests you will not see.\n\n## Instructions\n\n# Instructions\n\nImplement variable length quantity encoding and decoding.\n\nThe goal of this exercise is to implement [VLQ][vlq] encoding/decoding.\n\nIn short, the goal of this encoding is to encode integer values in a way that would save bytes.\nOnly the first 7 bits of each byte are significant (right-justified; sort of like an ASCII byte).\nSo, if you have a 32-bit value, you have to unpack it into a series of 7-bit bytes.\nOf course, you will have a variable number of bytes depending upon your integer.\nTo indicate which is the last byte of the series, you leave bit #7 clear.\nIn all of the preceding bytes, you set bit #7.\n\nSo, if an integer is between `0-127`, it can be represented as one byte.\nAlthough VLQ can deal with numbers of arbitrary sizes, for this exercise we will restrict ourselves to only numbers that fit in a 32-bit unsigned integer.\nHere are examples of integers as 32-bit values, and the variable length quantities that they translate to:\n\n```text\n NUMBER        VARIABLE QUANTITY\n00000000              00\n00000040              40\n0000007F              7F\n00000080             81 00\n00002000             C0 00\n00003FFF             FF 7F\n00004000           81 80 00\n00100000           C0 80 00\n001FFFFF           FF FF 7F\n00200000          81 80 80 00\n08000000          C0 80 80 00\n0FFFFFFF          FF FF FF 7F\n```\n\n[vlq]: https://en.wikipedia.org/wiki/Variable-length_quantity\n"
+ },
+ {
+  "id": "pg-go-zebra-puzzle",
+  "name": "polyglot/go: zebra-puzzle",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "targets": [
+   "polyglot/go/zebra-puzzle"
+  ],
+  "seed": "testdata/polyglot/go/zebra-puzzle/seed",
+  "acceptance": "testdata/polyglot/go/zebra-puzzle/suite",
+  "prompt": "Solve the Go exercise in polyglot/go/zebra-puzzle. Its files are already there: implement them so the exercise is complete, keeping every existing function name and signature, and do not rename the files or move them. You may write your own tests; the exercise is graded by tests you will not see.\n\n## Instructions\n\n# Instructions\n\nYour task is to solve the Zebra Puzzle to find the answer to these two questions:\n\n- Which of the residents drinks water?\n- Who owns the zebra?\n\n## Puzzle\n\nThe following 15 statements are all known to be true:\n\n1. There are five houses.\n2. The Englishman lives in the red house.\n3. The Spaniard owns the dog.\n4. The person in the green house drinks coffee.\n5. The Ukrainian drinks tea.\n6. The green house is immediately to the right of the ivory house.\n7. The snail owner likes to go dancing.\n8. The person in the yellow house is a painter.\n9. The person in the middle house drinks milk.\n10. The Norwegian lives in the first house.\n11. The person who enjoys reading lives in the house next to the person with the fox.\n12. The painter's house is next to the house with the horse.\n13. The person who plays football drinks orange juice.\n14. The Japanese person plays chess.\n15. The Norwegian lives next to the blue house.\n\nAdditionally, each of the five houses is painted a different color, and their inhabitants are of different national extractions, own different pets, drink different beverages and engage in different hobbies.\n\n~~~~exercism/note\nThere are 24 billion (5!⁵ = 24,883,200,000) possible solutions, so try ruling out as many solutions as possible.\n~~~~\n\n# Instructions append\n\n## Implementation\n\nDefine a single function, SolvePuzzle, which returns a solution\ncontaining two strings, whose values are the answers to the\nzebra-puzzle questions \"Who drinks water?\" and \"Who owns the Zebra?\".\nEach answer will be one of the resident's nationalities:\nEnglishman, Spaniard, Ukrainian, Norwegian, or Japanese.\n\nObviously, you could simply write a one-liner function\nif you peek at the test program to see the expected solution.\nBut the goal is to develop an algorithm which uses\nthe given facts and constraints for the puzzle\nand determines the two correct answers.\n"
+ },
+ {
+  "id": "pg-go-zipper",
+  "name": "polyglot/go: zipper",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "targets": [
+   "polyglot/go/zipper"
+  ],
+  "seed": "testdata/polyglot/go/zipper/seed",
+  "acceptance": "testdata/polyglot/go/zipper/suite",
+  "prompt": "Solve the Go exercise in polyglot/go/zipper. Its files are already there: implement them so the exercise is complete, keeping every existing function name and signature, and do not rename the files or move them. You may write your own tests; the exercise is graded by tests you will not see.\n\n## Instructions\n\n# Instructions\n\nCreating a zipper for a binary tree.\n\n[Zippers][zipper] are a purely functional way of navigating within a data structure and manipulating it.\nThey essentially contain a data structure and a pointer into that data structure (called the focus).\n\nFor example given a rose tree (where each node contains a value and a list of child nodes) a zipper might support these operations:\n\n- `from_tree` (get a zipper out of a rose tree, the focus is on the root node)\n- `to_tree` (get the rose tree out of the zipper)\n- `value` (get the value of the focus node)\n- `prev` (move the focus to the previous child of the same parent,\n  returns a new zipper)\n- `next` (move the focus to the next child of the same parent, returns a\n  new zipper)\n- `up` (move the focus to the parent, returns a new zipper)\n- `set_value` (set the value of the focus node, returns a new zipper)\n- `insert_before` (insert a new subtree before the focus node, it\n  becomes the `prev` of the focus node, returns a new zipper)\n- `insert_after` (insert a new subtree after the focus node, it becomes\n  the `next` of the focus node, returns a new zipper)\n- `delete` (removes the focus node and all subtrees, focus moves to the\n  `next` node if possible otherwise to the `prev` node if possible,\n  otherwise to the parent node, returns a new zipper)\n\n[zipper]: https://en.wikipedia.org/wiki/Zipper_%28data_structure%29\n\n# Append\n\n## Zipper Behavior\n\nThe Zipper provides a functional way to nagivate a `Node` tree.\n\nAll Zipper calls should return a _new_ Zipper object.\nIf the Zipper does not change values (i.e. no `Set*` method was called), the Zipper should use the same underlying tree.\nWhen a `Set*` method is called, the new Zipper should have a new tree, leaving the original tree unchanged.\n\nZipper calls that change the focus to an invalid `Node` should return an error.\n"
+ },
+ {
+  "id": "pg-python-all-your-base",
+  "name": "polyglot/python: all-your-base",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "targets": [
+   "polyglot/python/all-your-base"
+  ],
+  "seed": "testdata/polyglot/python/all-your-base/seed",
+  "acceptance": "testdata/polyglot/python/all-your-base/suite",
+  "prompt": "Solve the Python exercise in polyglot/python/all-your-base. Its files are already there: implement them so the exercise is complete, keeping every existing function name and signature, and do not rename the files or move them. You may write your own tests; the exercise is graded by tests you will not see.\n\n## Instructions\n\n# Instructions\n\nConvert a sequence of digits in one base, representing a number, into a sequence of digits in another base, representing the same number.\n\n~~~~exercism/note\nTry to implement the conversion yourself.\nDo not use something else to perform the conversion for you.\n~~~~\n\n## About [Positional Notation][positional-notation]\n\nIn positional notation, a number in base **b** can be understood as a linear combination of powers of **b**.\n\nThe number 42, _in base 10_, means:\n\n`(4 × 10¹) + (2 × 10⁰)`\n\nThe number 101010, _in base 2_, means:\n\n`(1 × 2⁵) + (0 × 2⁴) + (1 × 2³) + (0 × 2²) + (1 × 2¹) + (0 × 2⁰)`\n\nThe number 1120, _in base 3_, means:\n\n`(1 × 3³) + (1 × 3²) + (2 × 3¹) + (0 × 3⁰)`\n\n_Yes. Those three numbers above are exactly the same. Congratulations!_\n\n[positional-notation]: https://en.wikipedia.org/wiki/Positional_notation\n\n# Instructions append\n\n## Exception messages\n\nSometimes it is necessary to [raise an exception](https://docs.python.org/3/tutorial/errors.html#raising-exceptions). When you do this, you should always include a **meaningful error message** to indicate what the source of the error is. This makes your code more readable and helps significantly with debugging. For situations where you know that the error source will be a certain type, you can choose to raise one of the [built in error types](https://docs.python.org/3/library/exceptions.html#base-classes), but should still include a meaningful message.\n\nThis particular exercise requires that you use the [raise statement](https://docs.python.org/3/reference/simple_stmts.html#the-raise-statement) to \"throw\" a `ValueError` for different input and output bases. The tests will only pass if you both `raise` the `exception` and include a meaningful message with it.\n\nTo raise a `ValueError` with a message, write the message as an argument to the `exception` type:\n\n```python\n# for input.\nraise ValueError(\"input base must be >= 2\")\n\n# another example for input.\nraise ValueError(\"all digits must satisfy 0 <= d < input base\")\n\n# or, for output.\nraise ValueError(\"output base must be >= 2\")\n```\n"
+ },
+ {
+  "id": "pg-python-bob",
+  "name": "polyglot/python: bob",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "targets": [
+   "polyglot/python/bob"
+  ],
+  "seed": "testdata/polyglot/python/bob/seed",
+  "acceptance": "testdata/polyglot/python/bob/suite",
+  "prompt": "Solve the Python exercise in polyglot/python/bob. Its files are already there: implement them so the exercise is complete, keeping every existing function name and signature, and do not rename the files or move them. You may write your own tests; the exercise is graded by tests you will not see.\n\n## Instructions\n\n# Instructions\n\nYour task is to determine what Bob will reply to someone when they say something to him or ask him a question.\n\nBob only ever answers one of five things:\n\n- **\"Sure.\"**\n  This is his response if you ask him a question, such as \"How are you?\"\n  The convention used for questions is that it ends with a question mark.\n- **\"Whoa, chill out!\"**\n  This is his answer if you YELL AT HIM.\n  The convention used for yelling is ALL CAPITAL LETTERS.\n- **\"Calm down, I know what I'm doing!\"**\n  This is what he says if you yell a question at him.\n- **\"Fine. Be that way!\"**\n  This is how he responds to silence.\n  The convention used for silence is nothing, or various combinations of whitespace characters.\n- **\"Whatever.\"**\n  This is what he answers to anything else.\n"
+ },
+ {
+  "id": "pg-python-bowling",
+  "name": "polyglot/python: bowling",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "targets": [
+   "polyglot/python/bowling"
+  ],
+  "seed": "testdata/polyglot/python/bowling/seed",
+  "acceptance": "testdata/polyglot/python/bowling/suite",
+  "prompt": "Solve the Python exercise in polyglot/python/bowling. Its files are already there: implement them so the exercise is complete, keeping every existing function name and signature, and do not rename the files or move them. You may write your own tests; the exercise is graded by tests you will not see.\n\n## Instructions\n\n# Instructions\n\nScore a bowling game.\n\nBowling is a game where players roll a heavy ball to knock down pins arranged in a triangle.\nWrite code to keep track of the score of a game of bowling.\n\n## Scoring Bowling\n\nThe game consists of 10 frames.\nA frame is composed of one or two ball throws with 10 pins standing at frame initialization.\nThere are three cases for the tabulation of a frame.\n\n- An open frame is where a score of less than 10 is recorded for the frame.\n  In this case the score for the frame is the number of pins knocked down.\n\n- A spare is where all ten pins are knocked down by the second throw.\n  The total value of a spare is 10 plus the number of pins knocked down in their next throw.\n\n- A strike is where all ten pins are knocked down by the first throw.\n  The total value of a strike is 10 plus the number of pins knocked down in the next two throws.\n  If a strike is immediately followed by a second strike, then the value of the first strike cannot be determined until the ball is thrown one more time.\n\nHere is a three frame example:\n\n|  Frame 1   |  Frame 2   |     Frame 3      |\n| :--------: | :--------: | :--------------: |\n| X (strike) | 5/ (spare) | 9 0 (open frame) |\n\nFrame 1 is (10 + 5 + 5) = 20\n\nFrame 2 is (5 + 5 + 9) = 19\n\nFrame 3 is (9 + 0) = 9\n\nThis means the current running total is 48.\n\nThe tenth frame in the game is a special case.\nIf someone throws a spare or a strike then they get one or two fill balls respectively.\nFill balls exist to calculate the total of the 10th frame.\nScoring a strike or spare on the fill ball does not give the player more fill balls.\nThe total value of the 10th frame is the total number of pins knocked down.\n\nFor a tenth frame of X1/ (strike and a spare), the total value is 20.\n\nFor a tenth frame of XXX (three strikes), the total value is 30.\n\n## Requirements\n\nWrite code to keep track of the score of a game of bowling.\nIt should support two operations:\n\n- `roll(pins : int)` is called each time the player rolls a ball.\n  The argument is the number of pins knocked down.\n- `score() : int` is called only at the very end of the game.\n  It returns the total score for that game.\n\n# Instructions append\n\n## Exception messages\n\nSometimes it is necessary to [raise an exception](https://docs.python.org/3/tutorial/errors.html#raising-exceptions). When you do this, you should always include a **meaningful error message** to indicate what the source of the error is. This makes your code more readable and helps significantly with debugging. For situations where you know that the error source will be a certain type, you can choose to raise one of the [built in error types](https://docs.python.org/3/library/exceptions.html#base-classes), but should still include a meaningful message.\n\nThis particular exercise requires that you use the [raise statement](https://docs.python.org/3/reference/simple_stmts.html#the-raise-statement) to \"throw\" an error when the scoring or playing rules are not followed. The tests will only pass if you both `raise` the `exception` and include a message with it.\n\nTo raise a `ValueError` with a message, write the message as an argument to the `exception` type:\n\n```python\n# example when a bonus is attempted with an open frame\nraise IndexError(\"cannot throw bonus with an open tenth frame\")\n\n# example when fill balls are invalid\nraise ValueError(\"invalid fill balls\")\n```\n"
+ },
+ {
+  "id": "pg-python-collatz-conjecture",
+  "name": "polyglot/python: collatz-conjecture",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "targets": [
+   "polyglot/python/collatz-conjecture"
+  ],
+  "seed": "testdata/polyglot/python/collatz-conjecture/seed",
+  "acceptance": "testdata/polyglot/python/collatz-conjecture/suite",
+  "prompt": "Solve the Python exercise in polyglot/python/collatz-conjecture. Its files are already there: implement them so the exercise is complete, keeping every existing function name and signature, and do not rename the files or move them. You may write your own tests; the exercise is graded by tests you will not see.\n\n## Instructions\n\n# Instructions\n\nGiven a positive integer, return the number of steps it takes to reach 1 according to the rules of the Collatz Conjecture.\n\n# Instructions append\n\n## Exception messages\n\nSometimes it is necessary to [raise an exception](https://docs.python.org/3/tutorial/errors.html#raising-exceptions). When you do this, you should always include a **meaningful error message** to indicate what the source of the error is. This makes your code more readable and helps significantly with debugging. For situations where you know that the error source will be a certain type, you can choose to raise one of the [built in error types](https://docs.python.org/3/library/exceptions.html#base-classes), but should still include a meaningful message.\n\nThe Collatz Conjecture is only concerned with **strictly positive integers**, so this exercise expects you to use the [raise statement](https://docs.python.org/3/reference/simple_stmts.html#the-raise-statement) and \"throw\" a `ValueError` in your solution if the given value is zero or a negative integer. The tests will only pass if you both `raise` the `exception` and include a message with it.\n\nTo raise a `ValueError` with a message, write the message as an argument to the `exception` type:\n\n```python\n# example when argument is zero or a negative integer\nraise ValueError(\"Only positive integers are allowed\")\n```\n"
+ },
+ {
+  "id": "pg-python-darts",
+  "name": "polyglot/python: darts",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "targets": [
+   "polyglot/python/darts"
+  ],
+  "seed": "testdata/polyglot/python/darts/seed",
+  "acceptance": "testdata/polyglot/python/darts/suite",
+  "prompt": "Solve the Python exercise in polyglot/python/darts. Its files are already there: implement them so the exercise is complete, keeping every existing function name and signature, and do not rename the files or move them. You may write your own tests; the exercise is graded by tests you will not see.\n\n## Instructions\n\n# Instructions\n\nCalculate the points scored in a single toss of a Darts game.\n\n[Darts][darts] is a game where players throw darts at a [target][darts-target].\n\nIn our particular instance of the game, the target rewards 4 different amounts of points, depending on where the dart lands:\n\n![Our dart scoreboard with values from a complete miss to a bullseye](https://assets.exercism.org/images/exercises/darts/darts-scoreboard.svg)\n\n- If the dart lands outside the target, player earns no points (0 points).\n- If the dart lands in the outer circle of the target, player earns 1 point.\n- If the dart lands in the middle circle of the target, player earns 5 points.\n- If the dart lands in the inner circle of the target, player earns 10 points.\n\nThe outer circle has a radius of 10 units (this is equivalent to the total radius for the entire target), the middle circle a radius of 5 units, and the inner circle a radius of 1.\nOf course, they are all centered at the same point — that is, the circles are [concentric][] defined by the coordinates (0, 0).\n\nGiven a point in the target (defined by its [Cartesian coordinates][cartesian-coordinates] `x` and `y`, where `x` and `y` are [real][real-numbers]), calculate the correct score earned by a dart landing at that point.\n\n## Credit\n\nThe scoreboard image was created by [habere-et-dispertire][habere-et-dispertire] using [Inkscape][inkscape].\n\n[darts]: https://en.wikipedia.org/wiki/Darts\n[darts-target]: https://en.wikipedia.org/wiki/Darts#/media/File:Darts_in_a_dartboard.jpg\n[concentric]: https://mathworld.wolfram.com/ConcentricCircles.html\n[cartesian-coordinates]: https://www.mathsisfun.com/data/cartesian-coordinates.html\n[real-numbers]: https://www.mathsisfun.com/numbers/real-numbers.html\n[habere-et-dispertire]: https://exercism.org/profiles/habere-et-dispertire\n[inkscape]: https://en.wikipedia.org/wiki/Inkscape\n"
+ },
+ {
+  "id": "pg-python-diamond",
+  "name": "polyglot/python: diamond",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "targets": [
+   "polyglot/python/diamond"
+  ],
+  "seed": "testdata/polyglot/python/diamond/seed",
+  "acceptance": "testdata/polyglot/python/diamond/suite",
+  "prompt": "Solve the Python exercise in polyglot/python/diamond. Its files are already there: implement them so the exercise is complete, keeping every existing function name and signature, and do not rename the files or move them. You may write your own tests; the exercise is graded by tests you will not see.\n\n## Instructions\n\n# Instructions\n\nThe diamond kata takes as its input a letter, and outputs it in a diamond shape.\nGiven a letter, it prints a diamond starting with 'A', with the supplied letter at the widest point.\n\n## Requirements\n\n- The first row contains one 'A'.\n- The last row contains one 'A'.\n- All rows, except the first and last, have exactly two identical letters.\n- All rows have as many trailing spaces as leading spaces. (This might be 0).\n- The diamond is horizontally symmetric.\n- The diamond is vertically symmetric.\n- The diamond has a square shape (width equals height).\n- The letters form a diamond shape.\n- The top half has the letters in ascending order.\n- The bottom half has the letters in descending order.\n- The four corners (containing the spaces) are triangles.\n\n## Examples\n\nIn the following examples, spaces are indicated by `·` characters.\n\nDiamond for letter 'A':\n\n```text\nA\n```\n\nDiamond for letter 'C':\n\n```text\n··A··\n·B·B·\nC···C\n·B·B·\n··A··\n```\n\nDiamond for letter 'E':\n\n```text\n····A····\n···B·B···\n··C···C··\n·D·····D·\nE·······E\n·D·····D·\n··C···C··\n···B·B···\n····A····\n```\n"
+ },
+ {
+  "id": "pg-python-etl",
+  "name": "polyglot/python: etl",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "targets": [
+   "polyglot/python/etl"
+  ],
+  "seed": "testdata/polyglot/python/etl/seed",
+  "acceptance": "testdata/polyglot/python/etl/suite",
+  "prompt": "Solve the Python exercise in polyglot/python/etl. Its files are already there: implement them so the exercise is complete, keeping every existing function name and signature, and do not rename the files or move them. You may write your own tests; the exercise is graded by tests you will not see.\n\n## Instructions\n\n# Instructions\n\nYour task is to change the data format of letters and their point values in the game.\n\nCurrently, letters are stored in groups based on their score, in a one-to-many mapping.\n\n- 1 point: \"A\", \"E\", \"I\", \"O\", \"U\", \"L\", \"N\", \"R\", \"S\", \"T\",\n- 2 points: \"D\", \"G\",\n- 3 points: \"B\", \"C\", \"M\", \"P\",\n- 4 points: \"F\", \"H\", \"V\", \"W\", \"Y\",\n- 5 points: \"K\",\n- 8 points: \"J\", \"X\",\n- 10 points: \"Q\", \"Z\",\n\nThis needs to be changed to store each individual letter with its score in a one-to-one mapping.\n\n- \"a\" is worth 1 point.\n- \"b\" is worth 3 points.\n- \"c\" is worth 3 points.\n- \"d\" is worth 2 points.\n- etc.\n\nAs part of this change, the team has also decided to change the letters to be lower-case rather than upper-case.\n\n~~~~exercism/note\nIf you want to look at how the data was previously structured and how it needs to change, take a look at the examples in the test suite.\n~~~~\n"
+ },
+ {
+  "id": "pg-python-hangman",
+  "name": "polyglot/python: hangman",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "targets": [
+   "polyglot/python/hangman"
+  ],
+  "seed": "testdata/polyglot/python/hangman/seed",
+  "acceptance": "testdata/polyglot/python/hangman/suite",
+  "prompt": "Solve the Python exercise in polyglot/python/hangman. Its files are already there: implement them so the exercise is complete, keeping every existing function name and signature, and do not rename the files or move them. You may write your own tests; the exercise is graded by tests you will not see.\n\n## Instructions\n\n# Instructions\n\nImplement the logic of the hangman game using functional reactive programming.\n\n[Hangman][hangman] is a simple word guessing game.\n\n[Functional Reactive Programming][frp] is a way to write interactive programs.\nIt differs from the usual perspective in that instead of saying \"when the button is pressed increment the counter\", you write \"the value of the counter is the sum of the number of times the button is pressed.\"\n\nImplement the basic logic behind hangman using functional reactive programming.\nYou'll need to install an FRP library for this, this will be described in the language/track specific files of the exercise.\n\n[hangman]: https://en.wikipedia.org/wiki/Hangman_%28game%29\n[frp]: https://en.wikipedia.org/wiki/Functional_reactive_programming\n\n# Instructions append\n\n## Python Special Instructions\n\nA third party library **is not required** for this exercise.  Please ignore the instructions regarding **FRP library**.\n\n\n## Exception messages\n\nSometimes it is necessary to [raise an exception](https://docs.python.org/3/tutorial/errors.html#raising-exceptions). When you do this, you should always include a **meaningful error message** to indicate what the source of the error is. This makes your code more readable and helps significantly with debugging. For situations where you know that the error source will be a certain type, you can choose to raise one of the [built in error types](https://docs.python.org/3/library/exceptions.html#base-classes), but should still include a meaningful message.\n\nThis particular exercise requires that you use the [raise statement](https://docs.python.org/3/reference/simple_stmts.html#the-raise-statement) to \"throw\" a `ValueError` when the game has ended but the player tries to continue playing. The tests will only pass if you both `raise` the `exception` and include a message with it.\n\nTo raise a `ValueError` with a message, write the message as an argument to the `exception` type:\n\n```python\n# when player tries to play, but the game is already over.\nraise ValueError(\"The game has already ended.\")\n```\n"
+ },
+ {
+  "id": "pg-python-linked-list",
+  "name": "polyglot/python: linked-list",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "targets": [
+   "polyglot/python/linked-list"
+  ],
+  "seed": "testdata/polyglot/python/linked-list/seed",
+  "acceptance": "testdata/polyglot/python/linked-list/suite",
+  "prompt": "Solve the Python exercise in polyglot/python/linked-list. Its files are already there: implement them so the exercise is complete, keeping every existing function name and signature, and do not rename the files or move them. You may write your own tests; the exercise is graded by tests you will not see.\n\n## Instructions\n\n# Instructions\n\nYour team has decided to use a doubly linked list to represent each train route in the schedule.\nEach station along the train's route will be represented by a node in the linked list.\n\nYou don't need to worry about arrival and departure times at the stations.\nEach station will simply be represented by a number.\n\nRoutes can be extended, adding stations to the beginning or end of a route.\nThey can also be shortened by removing stations from the beginning or the end of a route.\n\nSometimes a station gets closed down, and in that case the station needs to be removed from the route, even if it is not at the beginning or end of the route.\n\nThe size of a route is measured not by how far the train travels, but by how many stations it stops at.\n\n~~~~exercism/note\nThe linked list is a fundamental data structure in computer science, often used in the implementation of other data structures.\nAs the name suggests, it is a list of nodes that are linked together.\nIt is a list of \"nodes\", where each node links to its neighbor or neighbors.\nIn a **singly linked list** each node links only to the node that follows it.\nIn a **doubly linked list** each node links to both the node that comes before, as well as the node that comes after.\n\nIf you want to dig deeper into linked lists, check out [this article][intro-linked-list] that explains it using nice drawings.\n\n[intro-linked-list]: https://medium.com/basecs/whats-a-linked-list-anyway-part-1-d8b7e6508b9d\n~~~~\n\n# Instructions append\n\n## How this Exercise is Structured in Python\n\nWhile linked lists can be implemented in a variety of ways with a variety of underlying data structures, we ask here that you implement your linked list in an OOP fashion.\n\nIn the stub file, you will see the start of a `Node` class, as well as a `LinkedList` class.\nYour `Node` class should keep track of its value, as well as which nodes precede or follow.\nYour `push`, `pop`, `shift`, `unshift`, and the special method for `len` should be implemented in the `LinkedList` class.\nYou might also find it useful to implement a special `iter` method for iteration.\n\nUnlike the core exercise, we will be testing error conditions by calling `pop` and `shift` on empty `LinkedLists`, so you will need to `raise` errors appropriately.\n\nFinally, we would like you to implement `delete` in addition to the methods outlined above.\n`delete` will take one argument, which is the value to be removed from the linked list.\nIf the value appears more than once, only the **first** occurrence should be removed.\n\n<br>\n\n## Exception Messages\n\nSometimes it is necessary to [raise an exception][raising]. When you do this, you should always include a **meaningful error message** to indicate what the source of the error is.\nThis makes your code more readable and helps significantly with debugging.\nFor situations where you know that the error source will be a certain type, you can choose to raise one of the [built in error types][error types], but should still include a meaningful message.\n\nThis particular exercise requires that you use the [raise statement][raise] to \"throw\" a `ValueError` when a node value being `delete()`-ed is not found in the linked list.\nAdditionally, an `IndexError` should be thrown if there are no nodes left to `pop()`.\nThe tests will only pass if you both `raise` these `exceptions` and include messages with them.\n\nTo raise a `ValueError` with a message, write the message as an argument to the `exception` type:\n\n```python\n# When the value passed to `delete()` is not found.\nif not found:\n    raise ValueError(\"Value not found\")\n\n```\n\nTo raise an `IndexError` with a message, write the message as an argument to the `exception` type:\n\n```python\n# When pop() is called and there are no nodes left in the linked list\nif self.length == 0:\n    raise IndexError(\"List is empty\")\n\n```\n\n\n## Special Methods in Python\n\nThe tests for this exercise will also be calling `len()` on your `LinkedList`.\nIn order for `len()` to work, you will need to create a `__len__` special method.\nFor details on implementing special or \"dunder\" methods in Python, see [Python Docs: Basic Object Customization][basic customization] and [Python Docs: object.__len__(self)][__len__].\n\nWe also recommend creating a special [`__iter__`][__iter__] method to help with iterating over your linked list.\n\n<br>\n\n[__iter__]: https://docs.python.org/3/reference/datamodel.html#object.__iter__\n[__len__]: https://docs.python.org/3/reference/datamodel.html#object.__len__\n[basic customization]: https://docs.python.org/3/reference/datamodel.html#basic-customization\n[error types]: https://docs.python.org/3/library/exceptions.html#base-classes\n[raise]: https://docs.python.org/3/reference/simple_stmts.html#the-raise-statement\n[raising]: https://docs.python.org/3/tutorial/errors.html#raising-exceptions\n"
+ },
+ {
+  "id": "pg-python-pangram",
+  "name": "polyglot/python: pangram",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "targets": [
+   "polyglot/python/pangram"
+  ],
+  "seed": "testdata/polyglot/python/pangram/seed",
+  "acceptance": "testdata/polyglot/python/pangram/suite",
+  "prompt": "Solve the Python exercise in polyglot/python/pangram. Its files are already there: implement them so the exercise is complete, keeping every existing function name and signature, and do not rename the files or move them. You may write your own tests; the exercise is graded by tests you will not see.\n\n## Instructions\n\n# Instructions\n\nYour task is to figure out if a sentence is a pangram.\n\nA pangram is a sentence using every letter of the alphabet at least once.\nIt is case insensitive, so it doesn't matter if a letter is lower-case (e.g. `k`) or upper-case (e.g. `K`).\n\nFor this exercise, a sentence is a pangram if it contains each of the 26 letters in the English alphabet.\n"
+ },
+ {
+  "id": "pg-python-pig-latin",
+  "name": "polyglot/python: pig-latin",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "targets": [
+   "polyglot/python/pig-latin"
+  ],
+  "seed": "testdata/polyglot/python/pig-latin/seed",
+  "acceptance": "testdata/polyglot/python/pig-latin/suite",
+  "prompt": "Solve the Python exercise in polyglot/python/pig-latin. Its files are already there: implement them so the exercise is complete, keeping every existing function name and signature, and do not rename the files or move them. You may write your own tests; the exercise is graded by tests you will not see.\n\n## Instructions\n\n# Instructions\n\nYour task is to translate text from English to Pig Latin.\nThe translation is defined using four rules, which look at the pattern of vowels and consonants at the beginning of a word.\nThese rules look at each word's use of vowels and consonants:\n\n- vowels: the letters `a`, `e`, `i`, `o`, and `u`\n- consonants: the other 21 letters of the English alphabet\n\n## Rule 1\n\nIf a word begins with a vowel, or starts with `\"xr\"` or `\"yt\"`, add an `\"ay\"` sound to the end of the word.\n\nFor example:\n\n- `\"apple\"` -> `\"appleay\"` (starts with vowel)\n- `\"xray\"` -> `\"xrayay\"` (starts with `\"xr\"`)\n- `\"yttria\"` -> `\"yttriaay\"` (starts with `\"yt\"`)\n\n## Rule 2\n\nIf a word begins with one or more consonants, first move those consonants to the end of the word and then add an `\"ay\"` sound to the end of the word.\n\nFor example:\n\n- `\"pig\"` -> `\"igp\"` -> `\"igpay\"` (starts with single consonant)\n- `\"chair\"` -> `\"airch\"` -> `\"airchay\"` (starts with multiple consonants)\n- `\"thrush\"` -> `\"ushthr\"` -> `\"ushthray\"` (starts with multiple consonants)\n\n## Rule 3\n\nIf a word starts with zero or more consonants followed by `\"qu\"`, first move those consonants (if any) and the `\"qu\"` part to the end of the word, and then add an `\"ay\"` sound to the end of the word.\n\nFor example:\n\n- `\"quick\"` -> `\"ickqu\"` -> `\"ickquay\"` (starts with `\"qu\"`, no preceding consonants)\n- `\"square\"` -> `\"aresqu\"` -> `\"aresquay\"` (starts with one consonant followed by `\"qu`\")\n\n## Rule 4\n\nIf a word starts with one or more consonants followed by `\"y\"`, first move the consonants preceding the `\"y\"`to the end of the word, and then add an `\"ay\"` sound to the end of the word.\n\nSome examples:\n\n- `\"my\"` -> `\"ym\"` -> `\"ymay\"` (starts with single consonant followed by `\"y\"`)\n- `\"rhythm\"` -> `\"ythmrh\"` -> `\"ythmrhay\"` (starts with multiple consonants followed by `\"y\"`)\n"
+ },
+ {
+  "id": "pg-python-poker",
+  "name": "polyglot/python: poker",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "targets": [
+   "polyglot/python/poker"
+  ],
+  "seed": "testdata/polyglot/python/poker/seed",
+  "acceptance": "testdata/polyglot/python/poker/suite",
+  "prompt": "Solve the Python exercise in polyglot/python/poker. Its files are already there: implement them so the exercise is complete, keeping every existing function name and signature, and do not rename the files or move them. You may write your own tests; the exercise is graded by tests you will not see.\n\n## Instructions\n\n# Instructions\n\nPick the best hand(s) from a list of poker hands.\n\nSee [Wikipedia][poker-hands] for an overview of poker hands.\n\n[poker-hands]: https://en.wikipedia.org/wiki/List_of_poker_hands\n"
+ },
+ {
+  "id": "pg-python-rational-numbers",
+  "name": "polyglot/python: rational-numbers",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "targets": [
+   "polyglot/python/rational-numbers"
+  ],
+  "seed": "testdata/polyglot/python/rational-numbers/seed",
+  "acceptance": "testdata/polyglot/python/rational-numbers/suite",
+  "prompt": "Solve the Python exercise in polyglot/python/rational-numbers. Its files are already there: implement them so the exercise is complete, keeping every existing function name and signature, and do not rename the files or move them. You may write your own tests; the exercise is graded by tests you will not see.\n\n## Instructions\n\n# Instructions\n\nA rational number is defined as the quotient of two integers `a` and `b`, called the numerator and denominator, respectively, where `b != 0`.\n\n~~~~exercism/note\nNote that mathematically, the denominator can't be zero.\nHowever in many implementations of rational numbers, you will find that the denominator is allowed to be zero with behaviour similar to positive or negative infinity in floating point numbers.\nIn those cases, the denominator and numerator generally still can't both be zero at once.\n~~~~\n\nThe absolute value `|r|` of the rational number `r = a/b` is equal to `|a|/|b|`.\n\nThe sum of two rational numbers `r₁ = a₁/b₁` and `r₂ = a₂/b₂` is `r₁ + r₂ = a₁/b₁ + a₂/b₂ = (a₁ * b₂ + a₂ * b₁) / (b₁ * b₂)`.\n\nThe difference of two rational numbers `r₁ = a₁/b₁` and `r₂ = a₂/b₂` is `r₁ - r₂ = a₁/b₁ - a₂/b₂ = (a₁ * b₂ - a₂ * b₁) / (b₁ * b₂)`.\n\nThe product (multiplication) of two rational numbers `r₁ = a₁/b₁` and `r₂ = a₂/b₂` is `r₁ * r₂ = (a₁ * a₂) / (b₁ * b₂)`.\n\nDividing a rational number `r₁ = a₁/b₁` by another `r₂ = a₂/b₂` is `r₁ / r₂ = (a₁ * b₂) / (a₂ * b₁)` if `a₂` is not zero.\n\nExponentiation of a rational number `r = a/b` to a non-negative integer power `n` is `r^n = (a^n)/(b^n)`.\n\nExponentiation of a rational number `r = a/b` to a negative integer power `n` is `r^n = (b^m)/(a^m)`, where `m = |n|`.\n\nExponentiation of a rational number `r = a/b` to a real (floating-point) number `x` is the quotient `(a^x)/(b^x)`, which is a real number.\n\nExponentiation of a real number `x` to a rational number `r = a/b` is `x^(a/b) = root(x^a, b)`, where `root(p, q)` is the `q`th root of `p`.\n\nImplement the following operations:\n\n- addition, subtraction, multiplication and division of two rational numbers,\n- absolute value, exponentiation of a given rational number to an integer power, exponentiation of a given rational number to a real (floating-point) power, exponentiation of a real number to a rational number.\n\nYour implementation of rational numbers should always be reduced to lowest terms.\nFor example, `4/4` should reduce to `1/1`, `30/60` should reduce to `1/2`, `12/8` should reduce to `3/2`, etc.\nTo reduce a rational number `r = a/b`, divide `a` and `b` by the greatest common divisor (gcd) of `a` and `b`.\nSo, for example, `gcd(12, 8) = 4`, so `r = 12/8` can be reduced to `(12/4)/(8/4) = 3/2`.\nThe reduced form of a rational number should be in \"standard form\" (the denominator should always be a positive integer).\nIf a denominator with a negative integer is present, multiply both numerator and denominator by `-1` to ensure standard form is reached.\nFor example, `3/-4` should be reduced to `-3/4`\n\nAssume that the programming language you are using does not have an implementation of rational numbers.\n"
+ },
+ {
+  "id": "pg-python-robot-simulator",
+  "name": "polyglot/python: robot-simulator",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "targets": [
+   "polyglot/python/robot-simulator"
+  ],
+  "seed": "testdata/polyglot/python/robot-simulator/seed",
+  "acceptance": "testdata/polyglot/python/robot-simulator/suite",
+  "prompt": "Solve the Python exercise in polyglot/python/robot-simulator. Its files are already there: implement them so the exercise is complete, keeping every existing function name and signature, and do not rename the files or move them. You may write your own tests; the exercise is graded by tests you will not see.\n\n## Instructions\n\n# Instructions\n\nWrite a robot simulator.\n\nA robot factory's test facility needs a program to verify robot movements.\n\nThe robots have three possible movements:\n\n- turn right\n- turn left\n- advance\n\nRobots are placed on a hypothetical infinite grid, facing a particular direction (north, east, south, or west) at a set of {x,y} coordinates,\ne.g., {3,8}, with coordinates increasing to the north and east.\n\nThe robot then receives a number of instructions, at which point the testing facility verifies the robot's new position, and in which direction it is pointing.\n\n- The letter-string \"RAALAL\" means:\n  - Turn right\n  - Advance twice\n  - Turn left\n  - Advance once\n  - Turn left yet again\n- Say a robot starts at {7, 3} facing north.\n  Then running this stream of instructions should leave it at {9, 4} facing west.\n"
+ },
+ {
+  "id": "pg-python-satellite",
+  "name": "polyglot/python: satellite",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "targets": [
+   "polyglot/python/satellite"
+  ],
+  "seed": "testdata/polyglot/python/satellite/seed",
+  "acceptance": "testdata/polyglot/python/satellite/suite",
+  "prompt": "Solve the Python exercise in polyglot/python/satellite. Its files are already there: implement them so the exercise is complete, keeping every existing function name and signature, and do not rename the files or move them. You may write your own tests; the exercise is graded by tests you will not see.\n\n## Instructions\n\n# Instructions\n\nImagine you need to transmit a binary tree to a satellite approaching Alpha Centauri and you have limited bandwidth.\nSince the tree has no repeating items it can be uniquely represented by its [pre-order and in-order traversals][wiki].\n\nWrite the software for the satellite to rebuild the tree from the traversals.\n\nA pre-order traversal reads the value of the current node before (hence \"pre\") reading the left subtree in pre-order.\nAfterwards the right subtree is read in pre-order.\n\nAn in-order traversal reads the left subtree in-order then the current node and finally the right subtree in-order.\nSo in order from left to right.\n\nFor example the pre-order traversal of this tree is [a, i, x, f, r].\nThe in-order traversal of this tree is [i, a, f, x, r]\n\n```text\n  a\n / \\\ni   x\n   / \\\n  f   r\n```\n\nNote: the first item in the pre-order traversal is always the root.\n\n[wiki]: https://en.wikipedia.org/wiki/Tree_traversal\n\n# Instructions append\n\n## Exception messages\n\nSometimes it is necessary to [raise an exception](https://docs.python.org/3/tutorial/errors.html#raising-exceptions). When you do this, you should always include a **meaningful error message** to indicate what the source of the error is. This makes your code more readable and helps significantly with debugging. For situations where you know that the error source will be a certain type, you can choose to raise one of the [built in error types](https://docs.python.org/3/library/exceptions.html#base-classes), but should still include a meaningful message.\n\nThis particular exercise requires that you use the [raise statement](https://docs.python.org/3/reference/simple_stmts.html#the-raise-statement) to \"throw\" a `ValueError` if the `preorder` and `inorder` arguments are mis-matched length-wise, element-wise, or the elements are not unique. The tests will only pass if you both `raise` the `exception` and include a message with it.\n\nTo raise a `ValueError` with a message, write the message as an argument to the `exception` type:\n\n```python\n# if preorder and inorder are not the same length\nraise ValueError(\"traversals must have the same length\")\n\n# if preorder and inorder do not share the same elements\nraise ValueError(\"traversals must have the same elements\")\n    \n# if element repeat (are not unique)    \nraise ValueError(\"traversals must contain unique items\")\n```\n"
+ },
+ {
+  "id": "pg-python-say",
+  "name": "polyglot/python: say",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "targets": [
+   "polyglot/python/say"
+  ],
+  "seed": "testdata/polyglot/python/say/seed",
+  "acceptance": "testdata/polyglot/python/say/suite",
+  "prompt": "Solve the Python exercise in polyglot/python/say. Its files are already there: implement them so the exercise is complete, keeping every existing function name and signature, and do not rename the files or move them. You may write your own tests; the exercise is graded by tests you will not see.\n\n## Instructions\n\n# Instructions\n\nGiven a number, your task is to express it in English words exactly as your friend should say it out loud.\nYaʻqūb expects to use numbers from 0 up to 999,999,999,999.\n\nExamples:\n\n- 0 → zero\n- 1 → one\n- 12 → twelve\n- 123 → one hundred twenty-three\n- 1,234 → one thousand two hundred thirty-four\n\n# Instructions append\n\n## Exception messages\n\nSometimes it is necessary to [raise an exception](https://docs.python.org/3/tutorial/errors.html#raising-exceptions). When you do this, you should always include a **meaningful error message** to indicate what the source of the error is. This makes your code more readable and helps significantly with debugging. For situations where you know that the error source will be a certain type, you can choose to raise one of the [built in error types](https://docs.python.org/3/library/exceptions.html#base-classes), but should still include a meaningful message.\n\nThis particular exercise requires that you use the [raise statement](https://docs.python.org/3/reference/simple_stmts.html#the-raise-statement) to \"throw\" a `ValueError` if the number input to `say()` is out of range. The tests will only pass if you both `raise` the `exception` and include a message with it.\n\nTo raise a `ValueError` with a message, write the message as an argument to the `exception` type:\n\n```python\n# if the number is negative\nraise ValueError(\"input out of range\")\n\n# if the number is larger than 999,999,999,999\nraise ValueError(\"input out of range\")\n```\n"
+ },
+ {
+  "id": "pg-python-spiral-matrix",
+  "name": "polyglot/python: spiral-matrix",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "targets": [
+   "polyglot/python/spiral-matrix"
+  ],
+  "seed": "testdata/polyglot/python/spiral-matrix/seed",
+  "acceptance": "testdata/polyglot/python/spiral-matrix/suite",
+  "prompt": "Solve the Python exercise in polyglot/python/spiral-matrix. Its files are already there: implement them so the exercise is complete, keeping every existing function name and signature, and do not rename the files or move them. You may write your own tests; the exercise is graded by tests you will not see.\n\n## Instructions\n\n# Instructions\n\nYour task is to return a square matrix of a given size.\n\nThe matrix should be filled with natural numbers, starting from 1 in the top-left corner, increasing in an inward, clockwise spiral order, like these examples:\n\n## Examples\n\n### Spiral matrix of size 3\n\n```text\n1 2 3\n8 9 4\n7 6 5\n```\n\n### Spiral matrix of size 4\n\n```text\n 1  2  3 4\n12 13 14 5\n11 16 15 6\n10  9  8 7\n```\n"
+ },
+ {
+  "id": "pg-python-twelve-days",
+  "name": "polyglot/python: twelve-days",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "targets": [
+   "polyglot/python/twelve-days"
+  ],
+  "seed": "testdata/polyglot/python/twelve-days/seed",
+  "acceptance": "testdata/polyglot/python/twelve-days/suite",
+  "prompt": "Solve the Python exercise in polyglot/python/twelve-days. Its files are already there: implement them so the exercise is complete, keeping every existing function name and signature, and do not rename the files or move them. You may write your own tests; the exercise is graded by tests you will not see.\n\n## Instructions\n\n# Instructions\n\nYour task in this exercise is to write code that returns the lyrics of the song: \"The Twelve Days of Christmas.\"\n\n\"The Twelve Days of Christmas\" is a common English Christmas carol.\nEach subsequent verse of the song builds on the previous verse.\n\nThe lyrics your code returns should _exactly_ match the full song text shown below.\n\n## Lyrics\n\n```text\nOn the first day of Christmas my true love gave to me: a Partridge in a Pear Tree.\n\nOn the second day of Christmas my true love gave to me: two Turtle Doves, and a Partridge in a Pear Tree.\n\nOn the third day of Christmas my true love gave to me: three French Hens, two Turtle Doves, and a Partridge in a Pear Tree.\n\nOn the fourth day of Christmas my true love gave to me: four Calling Birds, three French Hens, two Turtle Doves, and a Partridge in a Pear Tree.\n\nOn the fifth day of Christmas my true love gave to me: five Gold Rings, four Calling Birds, three French Hens, two Turtle Doves, and a Partridge in a Pear Tree.\n\nOn the sixth day of Christmas my true love gave to me: six Geese-a-Laying, five Gold Rings, four Calling Birds, three French Hens, two Turtle Doves, and a Partridge in a Pear Tree.\n\nOn the seventh day of Christmas my true love gave to me: seven Swans-a-Swimming, six Geese-a-Laying, five Gold Rings, four Calling Birds, three French Hens, two Turtle Doves, and a Partridge in a Pear Tree.\n\nOn the eighth day of Christmas my true love gave to me: eight Maids-a-Milking, seven Swans-a-Swimming, six Geese-a-Laying, five Gold Rings, four Calling Birds, three French Hens, two Turtle Doves, and a Partridge in a Pear Tree.\n\nOn the ninth day of Christmas my true love gave to me: nine Ladies Dancing, eight Maids-a-Milking, seven Swans-a-Swimming, six Geese-a-Laying, five Gold Rings, four Calling Birds, three French Hens, two Turtle Doves, and a Partridge in a Pear Tree.\n\nOn the tenth day of Christmas my true love gave to me: ten Lords-a-Leaping, nine Ladies Dancing, eight Maids-a-Milking, seven Swans-a-Swimming, six Geese-a-Laying, five Gold Rings, four Calling Birds, three French Hens, two Turtle Doves, and a Partridge in a Pear Tree.\n\nOn the eleventh day of Christmas my true love gave to me: eleven Pipers Piping, ten Lords-a-Leaping, nine Ladies Dancing, eight Maids-a-Milking, seven Swans-a-Swimming, six Geese-a-Laying, five Gold Rings, four Calling Birds, three French Hens, two Turtle Doves, and a Partridge in a Pear Tree.\n\nOn the twelfth day of Christmas my true love gave to me: twelve Drummers Drumming, eleven Pipers Piping, ten Lords-a-Leaping, nine Ladies Dancing, eight Maids-a-Milking, seven Swans-a-Swimming, six Geese-a-Laying, five Gold Rings, four Calling Birds, three French Hens, two Turtle Doves, and a Partridge in a Pear Tree.\n```\n\n# Instructions append\n\n## Test-driven development\n\n Be sure to check the comments at the top of the tests file.\n They will be helpful in understanding the expected output of your function.\n\nThis challenge _could_ be solved with a minimum of code and a lot of hardcoded text which is duplicated between the verses.\nHowever, this song is a type of [cumulative song][cumulative song], where each new verse builds on the verse that comes before it.\nFor more of a programming challenge, consider assembling each verse from its parts.\nFor example, for each verse, the day changes and the gift changes, and the rest of the verse is pretty much the same.\nWhat might be a good strategy for avoiding repetition?\n\n[cumulative song]: https://en.wikipedia.org/wiki/Cumulative_song\n"
+ },
+ {
+  "id": "pg-python-word-count",
+  "name": "polyglot/python: word-count",
+  "tier": "exploratory",
+  "workflow": "dev-pipeline",
+  "targets": [
+   "polyglot/python/word-count"
+  ],
+  "seed": "testdata/polyglot/python/word-count/seed",
+  "acceptance": "testdata/polyglot/python/word-count/suite",
+  "prompt": "Solve the Python exercise in polyglot/python/word-count. Its files are already there: implement them so the exercise is complete, keeping every existing function name and signature, and do not rename the files or move them. You may write your own tests; the exercise is graded by tests you will not see.\n\n## Instructions\n\n# Instructions\n\nYour task is to count how many times each word occurs in a subtitle of a drama.\n\nThe subtitles from these dramas use only ASCII characters.\n\nThe characters often speak in casual English, using contractions like _they're_ or _it's_.\nThough these contractions come from two words (e.g. _we are_), the contraction (_we're_) is considered a single word.\n\nWords can be separated by any form of punctuation (e.g. \":\", \"!\", or \"?\") or whitespace (e.g. \"\\t\", \"\\n\", or \" \").\nThe only punctuation that does not separate words is the apostrophe in contractions.\n\nNumbers are considered words.\nIf the subtitles say _It costs 100 dollars._ then _100_ will be its own word.\n\nWords are case insensitive.\nFor example, the word _you_ occurs three times in the following sentence:\n\n> You come back, you hear me? DO YOU HEAR ME?\n\nThe ordering of the word counts in the results doesn't matter.\n\nHere's an example that incorporates several of the elements discussed above:\n\n- simple words\n- contractions\n- numbers\n- case insensitive words\n- punctuation (including apostrophes) to separate words\n- different forms of whitespace to separate words\n\n`\"That's the password: 'PASSWORD 123'!\", cried the Special Agent.\\nSo I fled.`\n\nThe mapping for this subtitle would be:\n\n```text\n123: 1\nagent: 1\ncried: 1\nfled: 1\ni: 1\npassword: 2\nso: 1\nspecial: 1\nthat's: 1\nthe: 2\n```\n"
+ }
+]

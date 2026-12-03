@@ -47,31 +47,32 @@ own work. A score the system under test authors is refused as a gate metric.
    shows as a worse next row. `make lint` fails a change that edits or
    removes a published row of [results.md](results.md).
 
-## Release gate: PASS, FAIL or REFUSED
+## Comparing two runs
 
-Before a release, the candidate arm is compared with the baseline under a
-pre-registered gate policy. Two artifacts come first:
+`bench agent compare` sets two arms side by side and refuses a pair that
+differs in more than the axis you pre-registered: a refusal says the runs
+measured different things. Two tools help you judge a difference:
 
-- **Calibration** (`bench agent calibrate`), from a repeated run: every gate
-  task must pass on some repeats and fail on others. A task that passes every
-  repeat is saturated: it cannot show a regression. It moves to the
-  tripwire tier, or it gets harder. A tripwire task must always pass: any
-  failure alarms, and it never enters a score.
+- **Calibration** (`bench agent calibrate`), from a repeated run: a task that
+  passes every repeat is saturated and cannot show a difference; a tripwire
+  task must always pass, and any failure alarms.
 - **Noise floor** (`bench agent noise-floor`), from two arms with the same
   configuration: the difference two identical runs show by chance.
 
-`bench agent gate` then answers **PASS**, **FAIL** or **REFUSED**. REFUSED
-means the evidence cannot decide (too few runs, a saturated task, an
-incomparable arm), and it is reported as such, never as a pass.
+`bench agent gate` answers **PASS**, **FAIL** or **REFUSED** against a
+pre-registered policy, for anyone who wants a yes or no. REFUSED means the
+evidence cannot decide (too few runs, a saturated task, an incomparable arm),
+never a pass. Vornik does not gate its own releases on this benchmark: its
+tests and CI lanes do that.
 
 ## The task sets and contamination
 
 A published task set can be trained against, so a model released after it
-may have seen it. The sets in the repository are published. A new set is cut
-each year, or at a major release, and kept out of the open repository until
-its first use in a release gate. It is published then. Newer agent rows
-name the task set they came from: the 2026-10-31 rows ran `dev-swarm-tasks-v1`.
-The 2026.9.0 row predates that rule and does not name its set's version. The native memory gold set
+may have seen it. Every task set and its acceptance suites are published the
+day the set is cut; none is kept private. Each result names its task set, so
+you can compare the set's publication date with a model's training cutoff
+(a vendor's stated cutoff cannot be checked). Prefer the newest set for a
+decision. The native memory gold set
 is not published: it is built from private design documents. The public
 memory benchmarks are LongMemEval and LoCoMo.
 

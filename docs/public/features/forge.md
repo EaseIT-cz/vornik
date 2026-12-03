@@ -9,7 +9,7 @@ sources:
     - path: internal/forge/github/issues.go
       sha256: 54753008a7ec643cc98669ae659de12e2a0943ee8c6d158c1036f2935445846f
     - path: internal/api/forge_issues.go
-      sha256: 4d5e8a2d3a71171065605831f73206b4daf8b8ae7479690d3accfbf678b6458e
+      sha256: 9cdff71de050b5e43ce75c6f1ee36a71c12a2bd10d2985dcc4d21152919e57f1
     - path: internal/registry/project_forge_issues.go
       sha256: a22c50e92ac8e7b3d68233e92c968f035aaa4af78a436cf6d59e6bec489ae4d7
 ---
@@ -654,6 +654,10 @@ forge:
 - **What it counts.** `vornik_forge_grooming_writes_total{project, kind}`
   counts labels added and moved, comments, refusals, dry-run writes and
   errors.
+- **The report's numbers.** The report takes its counts of label writes and
+  comments from `forge_run_counts`, which reads Vornik's own record of the
+  run's writes, by operation and answer. It does not use the model's tally,
+  which can miss writes in a long run.
 
 Text in an issue can still steer the run. It may pick a wrong allowed label,
 a move between the two release labels, or a badly worded comment. Each stays

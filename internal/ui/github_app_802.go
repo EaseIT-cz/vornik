@@ -18,6 +18,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -37,15 +38,17 @@ type GitHubAppActions struct {
 	// Origin is the resolved public origin (Config.PublicOrigin:
 	// server.public_base_url, else auth.external_base_url).
 	Origin func() string
-	// Registration reads the registration as it is on disk now.
-	Registration func() config.GitHubAppRegistration
-	States       persistence.GitHubAppManifestStateRepository
+	// Registrations reads every registered App as the file is on disk now
+	// (GitHub #975: an install may hold several).
+	Registrations func() []config.GitHubAppRegistration
+	States        persistence.GitHubAppManifestStateRepository
 	// Convert calls GitHub's conversion through the dial-guarded client.
 	Convert func(ctx context.Context, apiBase, code string) (*github.ManifestApp, error)
 	// StoreReady reports whether the credential store can take the secret.
 	StoreReady func() bool
 	Register   func(ctx context.Context, app *github.ManifestApp, apiBase string, who persistence.AdminAuditEntry) error
-	Forget     func(ctx context.Context, who persistence.AdminAuditEntry) error
+	// Forget forgets one App; the others are untouched (#975).
+	Forget func(ctx context.Context, appID int64, who persistence.AdminAuditEntry) error
 	// Count records vornik_github_app_manifest_total{outcome}; nil is a no-op.
 	Count func(outcome string)
 	// Repos lists the bound repositories, SetRepoState moves one between
@@ -62,11 +65,17 @@ func WithGitHubApp(a *GitHubAppActions) ServerOption {
 	return func(s *Server) { s.githubApp = a }
 }
 
+// GitHubAppView is one registered App on the page.
+type GitHubAppView struct {
+	config.GitHubAppRegistration
+	InstallURL string
+}
+
 // GitHubAppPageData backs github_app.html.
 type GitHubAppPageData struct {
 	adminCommonData
-	Registration config.GitHubAppRegistration
-	InstallURL   string
+	// Apps are the registered Apps, in config order (GitHub #975).
+	Apps []GitHubAppView
 	// Problem, when set, is why the form is not offered.
 	Problem string
 	// Repos are the bound repositories (GitHub #800).
@@ -88,6 +97,14 @@ func (a *GitHubAppActions) now() time.Time {
 		return a.Now()
 	}
 	return time.Now()
+}
+
+// changed applies a registration change at once (design item 6): the
+// service rebuilds the App set and routes and wakes the reconciler.
+func (a *GitHubAppActions) changed() {
+	if a.Changed != nil {
+		a.Changed()
+	}
 }
 
 func (a *GitHubAppActions) count(outcome string) {
@@ -159,11 +176,17 @@ func (s *Server) githubAppRouterRest(w http.ResponseWriter, r *http.Request, a *
 			s.renderGitHubApp(w, r, http.StatusBadRequest, "", "Tick the box to confirm.")
 			return
 		}
-		if err := a.Forget(r.Context(), credentialsWho(r, credentialsActor(r))); err != nil {
-			s.logger.Warn().Err(err).Msg("github app: forget failed")
+		appID, err := strconv.ParseInt(r.PostFormValue("app_id"), 10, 64)
+		if err != nil || appID <= 0 {
+			s.renderGitHubApp(w, r, http.StatusBadRequest, "", "Choose the App to forget.")
+			return
+		}
+		if err := a.Forget(r.Context(), appID, credentialsWho(r, credentialsActor(r))); err != nil {
+			s.logger.Warn().Err(err).Int64("app_id", appID).Msg("github app: forget failed")
 			s.renderGitHubApp(w, r, http.StatusInternalServerError, "", "The App could not be forgotten; try again.")
 			return
 		}
+		a.changed()
 		http.Redirect(w, r, "/ui/github?forgotten=1", http.StatusSeeOther)
 	default:
 		http.NotFound(w, r)
@@ -198,24 +221,30 @@ func (s *Server) renderGitHubApp(w http.ResponseWriter, r *http.Request, status 
 	data := GitHubAppPageData{
 		adminCommonData: adminCommonData{Title: "GitHub", CurrentPage: "github",
 			IsAdmin: api.IsAdminClassRequest(r, s.operatorCapability.IsAdminKey)},
-		Registration: a.Registration(),
-		Flash:        flash,
-		Error:        errText,
+		Flash: flash,
+		Error: errText,
 	}
-	if data.Registration.Registered() {
-		if u := strings.TrimRight(data.Registration.HTMLURL, "/"); strings.HasPrefix(u, "https://") {
-			data.InstallURL = u + "/installations/new"
+	for _, reg := range a.Registrations() {
+		if !reg.Registered() {
+			continue
 		}
-		if a.Repos != nil {
-			repos, err := a.Repos(r.Context())
-			if err != nil {
-				s.logger.Warn().Err(err).Msg("github app: listing the bound repositories failed")
-			}
-			data.Repos = repos
+		v := GitHubAppView{GitHubAppRegistration: reg}
+		if u := strings.TrimRight(reg.HTMLURL, "/"); strings.HasPrefix(u, "https://") {
+			v.InstallURL = u + "/installations/new"
 		}
-	} else {
-		data.Problem = a.formProblem()
+		data.Apps = append(data.Apps, v)
 	}
+	// Bindings stay listed after the last App is forgotten, so what remains
+	// bound can still be seen and paused (review 1257 F6).
+	if a.Repos != nil {
+		repos, err := a.Repos(r.Context())
+		if err != nil {
+			s.logger.Warn().Err(err).Msg("github app: listing the bound repositories failed")
+		}
+		data.Repos = repos
+	}
+	// GitHub #975: another App can be created beside the registered ones.
+	data.Problem = a.formProblem()
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	if err := s.templates.ExecuteTemplate(w, "github_app.html", data); err != nil {
@@ -232,11 +261,6 @@ func (s *Server) githubAppManifest(w http.ResponseWriter, r *http.Request, a *Gi
 	session := api.SessionIDFromContext(r.Context())
 	if session == "" {
 		http.Error(w, "sign in to the console to create a GitHub App", http.StatusForbidden)
-		return
-	}
-	if a.Registration().Registered() {
-		a.count("exists")
-		s.renderGitHubApp(w, r, http.StatusConflict, "", "A GitHub App is already registered. Forget it first to create another.")
 		return
 	}
 	if p := a.formProblem(); p != "" {
@@ -314,11 +338,6 @@ func (s *Server) githubAppCallback(w http.ResponseWriter, r *http.Request, a *Gi
 		refused(string(class))
 		return
 	}
-	if a.Registration().Registered() {
-		a.count("exists")
-		s.renderGitHubApp(w, r, http.StatusConflict, "", "A GitHub App is already registered. Forget it first to create another.")
-		return
-	}
 	app, err := a.Convert(r.Context(), apiBase, code)
 	if err != nil {
 		a.count("conversion_failed")
@@ -329,8 +348,13 @@ func (s *Server) githubAppCallback(w http.ResponseWriter, r *http.Request, a *Gi
 	if err := a.Register(r.Context(), app, apiBase, credentialsWho(r, credentialsActor(r))); err != nil {
 		if errors.Is(err, integrations.ErrGitHubAppExists) {
 			a.count("exists")
+			s.renderGitHubApp(w, r, http.StatusConflict, "", "This GitHub App is already registered here, so the copy GitHub just created is not used. Delete it on GitHub ("+app.HTMLURL+").")
+			return
+		}
+		if errors.Is(err, integrations.ErrGitHubAppOtherAPI) {
+			a.count("other_api")
 			s.renderGitHubApp(w, r, http.StatusConflict, "",
-				"A GitHub App was registered meanwhile, so this new one is not used. Delete it on GitHub ("+app.HTMLURL+").")
+				"Every App on this instance must be on the same GitHub (github.com or one GitHub Enterprise server), so this new one is not used. Delete it on GitHub ("+app.HTMLURL+").")
 			return
 		}
 		a.count("store_failed")
@@ -340,6 +364,7 @@ func (s *Server) githubAppCallback(w http.ResponseWriter, r *http.Request, a *Gi
 		return
 	}
 	a.count("created")
+	a.changed()
 	s.logger.Info().Int64("app_id", app.ID).Str("slug", app.Slug).Msg("github app: registered")
 	http.Redirect(w, r, "/ui/github?created=1", http.StatusSeeOther)
 }

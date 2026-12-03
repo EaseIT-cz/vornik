@@ -141,6 +141,9 @@ func (r *TaskMessageRepository) List(ctx context.Context, filter persistence.Tas
 			args = append(args, id)
 		}
 	}
+	if filter.WithholdRestricted {
+		b.WriteString(" AND " + persistence.LinkedRowNotRestrictedSQL(persistence.TextTableTaskMessages, "task_messages.id"))
+	}
 	if filter.Newest {
 		b.WriteString(" ORDER BY created_at DESC, id DESC LIMIT ?")
 	} else {
@@ -294,4 +297,16 @@ func scanTaskMessage(scanner interface{ Scan(dest ...any) error }) (*persistence
 	}
 	m.CreatedAt = createdAt.Time
 	return &m, nil
+}
+
+// CountRestricted counts a task's messages under an active Art 18
+// restriction (GitHub #989): the number a withholding reader reports.
+func (r *TaskMessageRepository) CountRestricted(ctx context.Context, taskID string) (int, error) {
+	var n int
+	err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM task_messages WHERE task_id = ? AND NOT (`+
+		persistence.LinkedRowNotRestrictedSQL(persistence.TextTableTaskMessages, "task_messages.id")+`)`, taskID).Scan(&n)
+	if err != nil {
+		return 0, err
+	}
+	return n, nil
 }

@@ -31,10 +31,10 @@ func bindings973(t *testing.T) *githubAppBindings {
 	t.Helper()
 	db := sqlitetest.Memory(t)
 	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
-	_ = os.WriteFile(cfgPath, []byte("github_app_registration:\n  app_id: 7\n  private_key_path: /k.pem\n"), 0o600)
+	_ = os.WriteFile(cfgPath, []byte("github_app_registration:\n  app_id: 7\n  owner: grinco\n  private_key_path: /k.pem\n"), 0o600)
 	b := newGitHubAppBindings(sqlite.NewGitHubAppBindingRepository(db.DB), cfgPath, "", nil, registry.New(), nil, zerolog.Nop())
 	// The forgotten App's binding.
-	if err := b.onInstallationEvent(context.Background(), github.InstallationEvent{DeliveryID: "old", InstallationID: 187270951,
+	if err := b.onInstallationEvent(context.Background(), github.InstallationEvent{DeliveryID: "old", Account: "grinco", InstallationID: 187270951,
 		Action: "created", Added: []string{"grinco/headmatch"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -53,10 +53,10 @@ func state973(b *githubAppBindings, repo string) string {
 func TestGitHubApp973_TheReconcilerBindsWhatALostEventWouldHave(t *testing.T) {
 	ctx := context.Background()
 	b := bindings973(t)
-	b.list = func(context.Context) (github.AppListing, error) {
+	b.list = oneApp975(func(context.Context) (github.AppListing, error) {
 		return github.AppListing{Installations: map[int64][]string{187818226: {"Acme/Reviewed"}},
 			Failed: map[int64]bool{}, Complete: true}, nil
-	}
+	})
 	b.reconcileOnce(ctx)
 	if got := state973(b, "acme/reviewed"); got != persistence.GitHubAppRepoActive {
 		t.Fatalf("the repository a lost event named is %q after a reconcile, want active", got)
@@ -79,10 +79,10 @@ func TestGitHubApp973_AnIncompleteListingNeverUnbinds(t *testing.T) {
 	b := bindings973(t)
 	// The installation's repository listing failed: bind what others show,
 	// unbind nothing of that installation.
-	b.list = func(context.Context) (github.AppListing, error) {
+	b.list = oneApp975(func(context.Context) (github.AppListing, error) {
 		return github.AppListing{Installations: map[int64][]string{187270951: nil, 5: {"acme/new"}},
 			Failed: map[int64]bool{187270951: true}, Complete: false}, nil
-	}
+	})
 	b.reconcileOnce(ctx)
 	if got := state973(b, "grinco/headmatch"); got != persistence.GitHubAppRepoActive {
 		t.Fatalf("a failed installation listing unbound its repository: %q", got)
@@ -92,15 +92,15 @@ func TestGitHubApp973_AnIncompleteListingNeverUnbinds(t *testing.T) {
 	}
 	// An incomplete listing that lacks an installation entirely unbinds
 	// nothing either.
-	b.list = func(context.Context) (github.AppListing, error) {
+	b.list = oneApp975(func(context.Context) (github.AppListing, error) {
 		return github.AppListing{Installations: map[int64][]string{5: {"acme/new"}}, Failed: map[int64]bool{9: true}}, nil
-	}
+	})
 	b.reconcileOnce(ctx)
 	if got := state973(b, "grinco/headmatch"); got != persistence.GitHubAppRepoActive {
 		t.Fatalf("an incomplete listing unbound an installation it did not list: %q", got)
 	}
 	// The App-level listing failing writes nothing.
-	b.list = func(context.Context) (github.AppListing, error) { return github.AppListing{}, errors.New("HTTP 502") }
+	b.list = oneApp975(func(context.Context) (github.AppListing, error) { return github.AppListing{}, errors.New("HTTP 502") })
 	b.reconcileOnce(ctx)
 	if got := state973(b, "grinco/headmatch"); got != persistence.GitHubAppRepoActive {
 		t.Fatalf("a failed App listing unbound a repository: %q", got)
@@ -110,9 +110,9 @@ func TestGitHubApp973_AnIncompleteListingNeverUnbinds(t *testing.T) {
 func TestGitHubApp973_ARepositoryTheInstallationNoLongerListsIsRemoved(t *testing.T) {
 	ctx := context.Background()
 	b := bindings973(t)
-	b.list = func(context.Context) (github.AppListing, error) {
+	b.list = oneApp975(func(context.Context) (github.AppListing, error) {
 		return github.AppListing{Installations: map[int64][]string{187270951: {"grinco/other"}}, Failed: map[int64]bool{}, Complete: true}, nil
-	}
+	})
 	b.reconcileOnce(ctx)
 	if got := state973(b, "grinco/headmatch"); got != persistence.GitHubAppRepoRemoved {
 		t.Fatalf("a repository its installation no longer lists is %q, want removed", got)
@@ -127,9 +127,9 @@ func TestGitHubApp973_ARepositoryTheInstallationNoLongerListsIsRemoved(t *testin
 func TestGitHubApp973_AnEmptyInstallationListingNeverUnbinds(t *testing.T) {
 	ctx := context.Background()
 	b := bindings973(t)
-	b.list = func(context.Context) (github.AppListing, error) {
+	b.list = oneApp975(func(context.Context) (github.AppListing, error) {
 		return github.AppListing{Installations: map[int64][]string{187270951: nil}, Failed: map[int64]bool{}, Complete: true}, nil
-	}
+	})
 	b.reconcileOnce(ctx)
 	if got := state973(b, "grinco/headmatch"); got != persistence.GitHubAppRepoActive {
 		t.Fatalf("an empty listing of a listed installation unbound its repository: %q", got)

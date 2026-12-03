@@ -26,6 +26,7 @@ Vornik comes in two editions built from the same core:
 | Learning / “Instinct” layer (learned budgets) | — | ✅ |
 | Clustering / horizontal scale | — | ✅ |
 | Admin suite | — | ✅ |
+| Operator credential store (`vornikctl credential`, the console's Credentials page) | — | ✅ |
 | Memory firewall | ✅ | ✅ |
 | OIDC / SSO | — | ✅ |
 | Log shipping (Logship) | — | ✅ |

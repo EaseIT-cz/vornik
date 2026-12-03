@@ -32,7 +32,8 @@ type sseStream struct {
 	id      string
 	created int64
 	model   string
-	usage   bool // stream_options.include_usage: usage:null on every chunk before the usage chunk
+	usage   bool          // stream_options.include_usage: usage:null on every chunk before the usage chunk
+	enc     streamEncoder // the dialect's frames (GitHub #964, §9.1)
 
 	mu        sync.Mutex
 	started   bool
@@ -47,11 +48,11 @@ type sseStream struct {
 	closed bool
 }
 
-func newSSEStream(w http.ResponseWriter, model string, includeUsage bool) *sseStream {
+func newSSEStream(w http.ResponseWriter, model string, includeUsage bool, enc streamEncoder) *sseStream {
 	f, _ := w.(http.Flusher)
 	now := time.Now()
 	return &sseStream{w: w, flusher: f, id: fmt.Sprintf("chatcmpl-vornik-%d", now.UnixNano()),
-		created: now.Unix(), model: model, usage: includeUsage}
+		created: now.Unix(), model: model, usage: includeUsage, enc: enc}
 }
 
 // start writes the headers and the role chunk. Callers hold mu, or are the
@@ -65,7 +66,7 @@ func (st *sseStream) start() {
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("Cache-Control", "no-cache")
 	st.w.WriteHeader(http.StatusOK)
-	st.chunk(map[string]any{"role": "assistant"}, nil, nil)
+	st.enc.open(st)
 }
 
 // chunk writes one chat.completion.chunk (mu held, or st closed).
@@ -90,9 +91,22 @@ func (st *sseStream) frame(v any) {
 	if err != nil {
 		return
 	}
-	_, _ = st.w.Write([]byte("data: "))
-	_, _ = st.w.Write(b)
-	_, _ = st.w.Write([]byte("\n\n"))
+	st.raw("data: " + string(b) + "\n\n")
+}
+
+// event writes one named event (`event:` then `data:`), the framing of the
+// Anthropic and Responses streams (§9.3, §9.5); mu held, or st closed.
+func (st *sseStream) event(name string, v any) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return
+	}
+	st.raw("event: " + name + "\ndata: " + string(b) + "\n\n")
+}
+
+// raw writes text as it is and flushes (mu held, or st closed).
+func (st *sseStream) raw(text string) {
+	_, _ = st.w.Write([]byte(text))
 	if st.flusher != nil {
 		st.flusher.Flush()
 	}
@@ -120,7 +134,7 @@ func (st *sseStream) onText(cancel context.CancelFunc) chat.StreamCallback {
 		}
 		st.start()
 		st.sent.WriteString(delta)
-		st.chunk(map[string]any{"content": delta}, nil, nil)
+		st.enc.text(st, delta)
 	}
 }
 
@@ -138,7 +152,7 @@ func (s *Server) streamChatCompletion(w http.ResponseWriter, r *http.Request, ca
 		// signing or ledger failure can leave the last frame unmarked.
 		w.Header().Set("AI-Disclosure", "ai-generated")
 	}
-	st := newSSEStream(w, model, req.StreamOptions != nil && req.StreamOptions.IncludeUsage)
+	st := newSSEStream(w, model, req.StreamOptions != nil && req.StreamOptions.IncludeUsage, call.dialect.newStream())
 
 	// callCtx derives from the request, so a client that goes away stops
 	// the provider call; the handler's own cancel stops it on a rewrite.
@@ -203,13 +217,13 @@ func (s *Server) endStreamWithError(w http.ResponseWriter, r *http.Request, call
 		Bool("text_sent", st.started).Msg("chat proxy: stream ended with a provider error")
 	if !st.started {
 		w.Header().Del("AI-Disclosure") // no AI text was sent, so no intent header is owed
-		respondError(w, status, code, msg)
+		call.dialect.errorReply(w, status, code, msg)
 	} else {
-		f := map[string]any{"error": map[string]any{"code": code, "message": msg}}
+		var mark *aiGenerated
 		if compact := s.markOutput(detached, r, st.sent.String(), "chat_api"); compact != "" {
-			f["ai_generated"] = aiGenerated{Mark: compact}
+			mark = &aiGenerated{Mark: compact}
 		}
-		st.frame(f)
+		st.enc.fail(st, code, msg, mark)
 	}
 	if code != "ROUTE_OVERFLOW" && code != "MODEL_UNHEALTHY" {
 		s.emitLLMCallFinishedErr(detached, call.executionID, call.req.Model, err, time.Since(start))
@@ -248,44 +262,24 @@ func (s *Server) finishStream(r *http.Request, call *chatProxyCall, st *sseStrea
 	st.start()
 	if tail := s.streamTail(st.sent.String(), chatResponseText(resp), "chat proxy"); tail != "" {
 		st.sent.WriteString(tail)
-		st.chunk(map[string]any{"content": tail}, nil, nil)
+		st.enc.text(st, tail)
 	}
 	finish := "stop"
-	delta := map[string]any{}
-	if len(resp.Choices) > 0 {
-		c := resp.Choices[0]
-		if c.FinishReason != "" {
-			finish = c.FinishReason
-		}
-		if len(c.Message.ToolCalls) > 0 {
-			calls := make([]map[string]any, 0, len(c.Message.ToolCalls))
-			for i, tc := range c.Message.ToolCalls {
-				calls = append(calls, map[string]any{"index": i, "id": tc.ID, "type": tc.Type,
-					"function": map[string]any{"name": tc.Function.Name, "arguments": tc.Function.Arguments}})
-			}
-			delta["tool_calls"] = calls
-		}
+	if len(resp.Choices) > 0 && resp.Choices[0].FinishReason != "" {
+		finish = resp.Choices[0].FinishReason
 	}
 	if finish == "length" {
 		role, model := s.lengthCutoffLabels(call.projectID, r.Header.Get("X-Vornik-Role"), call.provider.Model())
 		s.apiMetrics.RecordChatProxyLengthCutoff(role, model)
 	}
 	_, _, _ = s.observeContextTier(call.projectID, resp)
-	var extra map[string]any
+	var mark *aiGenerated
 	// Detached: a provider can finish after the client left (§8.2), and the
 	// mark's ledger row must land with the spend it accompanies.
 	if compact := s.markOutput(context.WithoutCancel(call.ctx), r, st.sent.String(), "chat_api"); compact != "" {
-		extra = map[string]any{"ai_generated": aiGenerated{Mark: compact}}
+		mark = &aiGenerated{Mark: compact}
 	}
-	st.chunk(delta, &finish, extra)
-	if st.usage {
-		st.frame(map[string]any{"id": st.id, "object": "chat.completion.chunk", "created": st.created,
-			"model": st.model, "choices": []any{}, "usage": resp.Usage})
-	}
-	_, _ = st.w.Write([]byte("data: [DONE]\n\n"))
-	if st.flusher != nil {
-		st.flusher.Flush()
-	}
+	st.enc.finish(st, resp, finish, mark)
 
 	telemetryCtx := context.WithoutCancel(call.ctx)
 	cost := s.computeChatCallCost(call.req.Model, resp)

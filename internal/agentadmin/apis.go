@@ -10,6 +10,7 @@ import (
 
 	"vornik.io/vornik/internal/agentns"
 	"vornik.io/vornik/internal/integrations/dialguard"
+	"vornik.io/vornik/internal/registry"
 )
 
 // AddAPIInput is add_api (design §8.3; plan P4.5).
@@ -29,10 +30,31 @@ type AddAPIInput struct {
 
 // APIAuthInput names where a credential is injected.
 type APIAuthInput struct {
+	// Mode is "" or "static" (a header or query parameter carrying a stored
+	// credential) or "oauth2" (an OAuth 2.0 sign-in, GitHub #963, design
+	// part 6 §6.14).
+	Mode       string `json:"mode,omitempty"`
 	Header     string `json:"header,omitempty"`      // default Authorization
 	QueryParam string `json:"query_param,omitempty"` // e.g. "key" for legacy Google Maps
 	Credential string `json:"credential,omitempty"`  // the credential NAME; empty = none
 	Prefix     string `json:"prefix,omitempty"`      // e.g. "Bearer "; header auth only
+
+	// oauth2 only.
+	AuthorizationEndpoint  string            `json:"authorization_endpoint,omitempty"`
+	TokenEndpoint          string            `json:"token_endpoint,omitempty"`
+	Scopes                 []string          `json:"scopes,omitempty"`
+	ClientID               string            `json:"client_id,omitempty"`
+	ClientSecretCredential string            `json:"client_secret_credential,omitempty"` // a credential NAME; empty for a public client
+	SendResource           bool              `json:"send_resource,omitempty"`
+	AuthorizeParams        map[string]string `json:"authorize_params,omitempty"`
+	TokenParams            map[string]string `json:"token_params,omitempty"`
+	TokenResponsePath      string            `json:"token_response_path,omitempty"`
+}
+
+// oauthFieldsSet reports whether any oauth2-only field is set.
+func (a APIAuthInput) oauthFieldsSet() bool {
+	return a.AuthorizationEndpoint != "" || a.TokenEndpoint != "" || len(a.Scopes) > 0 || a.ClientID != "" ||
+		a.ClientSecretCredential != "" || a.SendResource || len(a.AuthorizeParams) > 0 || len(a.TokenParams) > 0 || a.TokenResponsePath != ""
 }
 
 // APIState is one project REST provider as rendered.
@@ -43,6 +65,8 @@ type APIState struct {
 	// Account is the connection's account label; "" is the default (design
 	// §22.2.1).
 	Account string
+	// OAuth is the API's OAuth 2.0 sign-in (§6.14); nil for static auth.
+	OAuth *registry.ProjectAPIOAuth
 }
 
 var (
@@ -119,8 +143,10 @@ func (r *Renderer) addAPI(st *State, raw json.RawMessage) (Change, error) {
 	read, write, _ := apiMethods(in.Methods)
 	next := *p
 	next.APIs = append(append([]APIState(nil), p.APIs...), api)
-	if cred := in.Auth.Credential; cred != "" && !contains(p.Secrets, ns+"/"+cred) {
-		next.Secrets = append(append([]string(nil), p.Secrets...), ns+"/"+cred)
+	for _, cred := range []string{in.Auth.Credential, in.Auth.ClientSecretCredential} {
+		if cred != "" && !contains(next.Secrets, ns+"/"+cred) {
+			next.Secrets = append(append([]string(nil), next.Secrets...), ns+"/"+cred)
+		}
 	}
 	yamlOut, err := r.renderProject(ns, &next)
 	if err != nil {
@@ -161,6 +187,16 @@ func apiStateFrom(ns string, in AddAPIInput) (APIState, string) {
 	}
 	api := APIState{Name: in.Name, BaseURL: strings.TrimRight(in.BaseURL, "/"), Methods: append(append([]string(nil), read...), write...), Writes: in.Writes}
 	a := in.Auth
+	switch a.Mode {
+	case "oauth2":
+		return apiOAuthState(ns, api, a)
+	case "", "static":
+		if a.oauthFieldsSet() {
+			return APIState{}, "the OAuth fields need auth mode oauth2"
+		}
+	default:
+		return APIState{}, fmt.Sprintf("auth mode %q must be static or oauth2", a.Mode)
+	}
 	if a.Credential == "" {
 		if a.Header != "" || a.QueryParam != "" || a.Prefix != "" {
 			return APIState{}, "auth needs a credential"
@@ -198,6 +234,45 @@ func apiStateFrom(ns string, in AddAPIInput) (APIState, string) {
 	return api, ""
 }
 
+// apiOAuthState is an oauth2 API's state (§6.14 items 1 to 3): the token goes
+// in Authorization: Bearer, so the static fields are refused, and the block
+// meets registry.ValidateAPIOAuth, the one check a hand-edited file meets too.
+func apiOAuthState(ns string, api APIState, a APIAuthInput) (APIState, string) {
+	if a.Credential != "" || a.Header != "" || a.QueryParam != "" || a.Prefix != "" {
+		return APIState{}, "auth mode oauth2 sends its token as a bearer; credential, header, query_param and prefix are not used with it"
+	}
+	for _, e := range []string{a.AuthorizationEndpoint, a.TokenEndpoint} {
+		if err := checkURL(e); err != nil {
+			return APIState{}, err.Error()
+		}
+	}
+	o := &registry.ProjectAPIOAuth{AuthorizationEndpoint: a.AuthorizationEndpoint, TokenEndpoint: a.TokenEndpoint,
+		Scopes: append([]string(nil), a.Scopes...), ClientID: a.ClientID, SendResource: a.SendResource,
+		AuthorizeParams: copyParams(a.AuthorizeParams), TokenParams: copyParams(a.TokenParams), TokenResponsePath: a.TokenResponsePath}
+	if c := a.ClientSecretCredential; c != "" {
+		if !credentialRe.MatchString(c) {
+			return APIState{}, fmt.Sprintf("client_secret_credential %q must be A-Z, 0-9 or _ and start with a letter", c)
+		}
+		o.ClientSecretFrom = "secret://" + ns + "/" + c
+	}
+	if err := registry.ValidateAPIOAuth(*o, nil); err != nil {
+		return APIState{}, err.Error()
+	}
+	api.OAuth = o
+	return api, ""
+}
+
+func copyParams(m map[string]string) map[string]string {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
+
 func apiSentence(ns, pid string, in AddAPIInput, read, write []string, phrase string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Your assistant (%s) wants the project %q to call the API %q at %s%s", ns, pid, in.Name, hostOf(in.BaseURL), asAccount(phrase))
@@ -206,6 +281,16 @@ func apiSentence(ns, pid string, in AddAPIInput, read, write []string, phrase st
 	}
 	if in.Auth.Credential != "" {
 		fmt.Fprintf(&b, ", using the credential %s", in.Auth.Credential)
+	}
+	if in.Auth.Mode == "oauth2" {
+		// Every host the sign-in touches, bare and in a fixed order (base,
+		// sign-in, token), so a lookalike is visible (§6.14 item 4).
+		fmt.Fprintf(&b, "; you sign in at %s", hostOf(in.Auth.AuthorizationEndpoint))
+		if c := in.Auth.ClientSecretCredential; c != "" {
+			fmt.Fprintf(&b, ", and the app's client secret %s is sent only to %s", c, hostOf(in.Auth.TokenEndpoint))
+		} else {
+			fmt.Fprintf(&b, ", completed at %s", hostOf(in.Auth.TokenEndpoint))
+		}
 	}
 	b.WriteString(".")
 	if len(write) > 0 {

@@ -541,6 +541,12 @@ type Config struct {
 	// https://docs.vornik.io, "One-click App
 	// creation".
 	GitHubAppRegistration GitHubAppRegistration `yaml:"github_app_registration" json:"github_app_registration"`
+	// GitHubAppRegistrations are further registered Apps (GitHub #975): an
+	// install may hold a personal account's App and an organisation's. Read
+	// together with the single github_app_registration block through
+	// Config.GitHubApps(). See the github-app-channel design, "Several Apps
+	// per install".
+	GitHubAppRegistrations []GitHubAppRegistration `yaml:"github_app_registrations,omitempty" json:"github_app_registrations,omitempty"`
 	// Gateway configures the local API gateway (Kong DB-less) that fronts
 	// authenticated third-party HTTP APIs for the query_api tool. See
 	// https://docs.vornik.io

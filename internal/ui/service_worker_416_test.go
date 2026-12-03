@@ -287,6 +287,10 @@ type cdpPage struct {
 
 var devtoolsRE = regexp.MustCompile(`DevTools listening on (ws://\S+)`)
 
+// chromeStartBudget bounds how long Chromium may take to print its DevTools
+// endpoint (GitHub #987); it stays inside startCDP's 90s context.
+const chromeStartBudget = 60 * time.Second
+
 func startCDP(t *testing.T, chrome string) *cdpBrowser {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
@@ -342,15 +346,20 @@ func startCDP(t *testing.T, chrome string) *cdpBrowser {
 		}
 		_, _ = io.Copy(io.Discard, stderr)
 	}()
+	// GitHub #987: a cold start on a loaded shared runner took more than 30s
+	// (the CE release of 2026.12.1). The start is measured and logged on every
+	// run so the bound rests on data; 60s stays inside the browser's 90s.
 	var u string
+	started := time.Now()
 	select {
 	case v, ok := <-wsURL:
 		if !ok {
 			t.Fatalf("%s exited without a DevTools endpoint", chrome)
 		}
 		u = v
-	case <-time.After(30 * time.Second):
-		t.Fatalf("%s printed no DevTools endpoint within 30s", chrome)
+		t.Logf("%s printed its DevTools endpoint after %s", chrome, time.Since(started).Round(time.Millisecond))
+	case <-time.After(chromeStartBudget):
+		t.Fatalf("%s printed no DevTools endpoint within %s", chrome, chromeStartBudget)
 	}
 	conn, _, err := websocket.Dial(ctx, u, nil)
 	if err != nil {

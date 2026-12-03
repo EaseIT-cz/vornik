@@ -85,7 +85,7 @@ func TestGitHubApp800_InstallProvisionsAndRoutesWithoutRestart(t *testing.T) {
 	_ = os.MkdirAll(filepath.Dir(keyPath), 0o700)
 	_ = os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}), 0o600)
 	cfgPath := filepath.Join(root, "config.yaml")
-	_ = os.WriteFile(cfgPath, []byte("github_app_registration:\n  app_id: 4242\n  slug: vornik-x\n  private_key_path: "+keyPath+"\n"), 0o600)
+	_ = os.WriteFile(cfgPath, []byte("github_app_registration:\n  app_id: 4242\n  slug: vornik-x\n  owner: acme\n  private_key_path: "+keyPath+"\n"), 0o600)
 
 	reg := registry.New()
 	if err := reg.Load(configs); err != nil {
@@ -106,7 +106,7 @@ func TestGitHubApp800_InstallProvisionsAndRoutesWithoutRestart(t *testing.T) {
 
 	w := httptest.NewRecorder()
 	ch.HandleWebhook(w, signed800("installation", "d-1",
-		`{"action":"created","installation":{"id":77},"repositories":[{"full_name":"Acme/Widgets"}]}`))
+		`{"action":"created","installation":{"id":77,"account":{"login":"Acme"}},"repositories":[{"full_name":"Acme/Widgets"}]}`))
 	if w.Code != http.StatusOK {
 		t.Fatalf("installation.created answered %d", w.Code)
 	}
@@ -196,10 +196,10 @@ func TestGitHubApp800_CollidingIDsAndTheResolversRepoCheck(t *testing.T) {
 	db := sqlitetest.Memory(t)
 	root := t.TempDir()
 	cfgPath := filepath.Join(root, "config.yaml")
-	_ = os.WriteFile(cfgPath, []byte("github_app_registration:\n  app_id: 7\n  private_key_path: /k.pem\n"), 0o600)
+	_ = os.WriteFile(cfgPath, []byte("github_app_registration:\n  app_id: 7\n  owner: acme\n  private_key_path: /k.pem\n"), 0o600)
 	reg := registry.New()
 	b := newGitHubAppBindings(sqlite.NewGitHubAppBindingRepository(db.DB), cfgPath, "", nil, reg, nil, zerolog.Nop())
-	if err := b.onInstallationEvent(context.Background(), github.InstallationEvent{DeliveryID: "d", InstallationID: 1, Action: "created",
+	if err := b.onInstallationEvent(context.Background(), github.InstallationEvent{DeliveryID: "d", Account: "acme", InstallationID: 1, Action: "created",
 		Added: []string{"acme/widgets-go", "acme/widgets.go"}}); err != nil {
 		t.Fatal(err)
 	}

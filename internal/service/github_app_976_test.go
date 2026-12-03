@@ -116,7 +116,7 @@ func TestGitHubApp976_SecondProjectOnABoundRepositoryResolvesItsForge(t *testing
 
 	root := t.TempDir()
 	cfgPath := filepath.Join(root, "config.yaml")
-	cfg := "github_app_registration:\n  app_id: 7\n  private_key_path: " + writeKey(t) + "\n  api_base_url: " + srv.URL + "\n"
+	cfg := "github_app_registration:\n  app_id: 7\n  owner: acme\n  private_key_path: " + writeKey(t) + "\n  api_base_url: " + srv.URL + "\n"
 	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +129,7 @@ func TestGitHubApp976_SecondProjectOnABoundRepositoryResolvesItsForge(t *testing
 	defer registry.SetGitHubAppResolver(nil)
 	defer registry.SetGitHubAppIssuesResolver(nil)
 
-	if err := b.onInstallationEvent(ctx, github.InstallationEvent{DeliveryID: "d976", InstallationID: 42, Action: "created",
+	if err := b.onInstallationEvent(ctx, github.InstallationEvent{DeliveryID: "d976", Account: "acme", InstallationID: 42, Action: "created",
 		Added: []string{"Acme/Groomed"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -181,10 +181,10 @@ func TestGitHubApp976_ABoundProjectGetsNothingFromTheIssuesResolver(t *testing.T
 	db := sqlitetest.Memory(t)
 	root := t.TempDir()
 	cfgPath := filepath.Join(root, "config.yaml")
-	_ = os.WriteFile(cfgPath, []byte("github_app_registration:\n  app_id: 7\n  private_key_path: /k.pem\n"), 0o600)
+	_ = os.WriteFile(cfgPath, []byte("github_app_registration:\n  app_id: 7\n  owner: acme\n  private_key_path: /k.pem\n"), 0o600)
 	repo := sqlite.NewGitHubAppBindingRepository(db.DB)
 	b := newGitHubAppBindings(repo, cfgPath, "", nil, registry.New(), nil, zerolog.Nop())
-	if err := b.onInstallationEvent(ctx, github.InstallationEvent{DeliveryID: "d", InstallationID: 1, Action: "created",
+	if err := b.onInstallationEvent(ctx, github.InstallationEvent{DeliveryID: "d", Account: "acme", InstallationID: 1, Action: "created",
 		Added: []string{"acme/widgets"}}); err != nil {
 		t.Fatal(err)
 	}

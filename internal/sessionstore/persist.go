@@ -27,6 +27,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -48,6 +49,13 @@ type Persister struct {
 	// OnFenceError is called when a freshness read fails (the
 	// vornik_channel_session_fence_errors_total counter). Nil is allowed.
 	OnFenceError func()
+	// Restricted, when set, reports whether the session row ("<kind>/<id>")
+	// is linked to a subject under an active Art 18 restriction (GitHub
+	// #990, GDPR design §4.28.2 item 2). Such a session goes to no model:
+	// Load returns only the withheld line, Fresh is false so no cached copy
+	// is served, and Save writes nothing over the stored history. A failed
+	// check counts as restricted.
+	Restricted func(ctx context.Context, rowID string) (bool, error)
 
 	mu sync.Mutex
 	// seen is the row state this process last read or wrote per session.
@@ -65,6 +73,12 @@ type rowState struct {
 // since this process last saw it: another node's turn, or an erasure. The
 // caller drops its in-memory copy; the next turn starts from the row.
 var ErrSessionMoved = errors.New("session_store: the stored session changed since it was loaded; not saved")
+
+// ErrSessionRestricted reports a save refused because the session is linked
+// to a subject under an active Art 18 restriction (GitHub #990). It wraps
+// ErrSessionMoved, so a caller that drops its copy on a move does the same
+// here, and says which it was (review 433a F2).
+var ErrSessionRestricted = fmt.Errorf("%w (restricted under Art 18)", ErrSessionMoved)
 
 // New constructs a Persister bound to a channel kind. The kind
 // goes into the (kind, session_id) composite PK so different
@@ -84,6 +98,10 @@ func New(repo persistence.ChannelSessionRepository, kind string, logger zerolog.
 func (p *Persister) Load(ctx context.Context, sessionID string) (history []chat.Message, activeProject string, found bool, err error) {
 	if p == nil || p.repo == nil {
 		return nil, "", false, nil
+	}
+	if p.withheld(ctx, sessionID) {
+		p.Forget(sessionID)
+		return []chat.Message{{Role: "system", Content: persistence.WithheldLine(1, "conversation history")}}, "", true, nil
 	}
 	row, err := p.repo.Load(ctx, p.kind, sessionID)
 	if err != nil {
@@ -123,6 +141,12 @@ func (p *Persister) Load(ctx context.Context, sessionID string) (history []chat.
 func (p *Persister) Save(ctx context.Context, sessionID, activeProject string, history []chat.Message) error {
 	if p == nil || p.repo == nil {
 		return nil
+	}
+	if p.withheld(ctx, sessionID) {
+		p.Forget(sessionID)
+		p.logger.Info().Str("kind", p.kind).Str("session_id", sessionID).
+			Msg("session_store: the session is restricted under Art 18; not saved over")
+		return ErrSessionRestricted
 	}
 	raw, err := json.Marshal(history)
 	if err != nil {
@@ -170,7 +194,14 @@ func (p *Persister) Save(ctx context.Context, sessionID, activeProject string, h
 // fresh (fail closed). Always true where nothing durable is stored (no repo,
 // or an unfenced one).
 func (p *Persister) Fresh(ctx context.Context, sessionID string) bool {
-	if p == nil || p.repo == nil || !p.repo.Fenced() {
+	if p == nil || p.repo == nil {
+		return true
+	}
+	if p.withheld(ctx, sessionID) {
+		p.Forget(sessionID)
+		return false
+	}
+	if !p.repo.Fenced() {
 		return true
 	}
 	found, v, err := p.repo.Version(ctx, p.kind, sessionID)
@@ -277,4 +308,19 @@ func (p *Persister) Delete(ctx context.Context, sessionID string) error {
 	// Our own clear: the row is absent and this process knows it.
 	p.see(sessionID, rowState{})
 	return nil
+}
+
+// withheld reports whether the session must go to no model: restricted, or
+// the check failed (fail closed). False when no check is wired.
+func (p *Persister) withheld(ctx context.Context, sessionID string) bool {
+	if p.Restricted == nil {
+		return false
+	}
+	restricted, err := p.Restricted(ctx, p.kind+"/"+sessionID)
+	if err != nil {
+		p.logger.Warn().Err(err).Str("kind", p.kind).Str("session_id", sessionID).
+			Msg("session_store: restriction check failed; withholding the session")
+		return true
+	}
+	return restricted
 }

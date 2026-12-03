@@ -7,6 +7,14 @@ content is read from the Exercism tracks (MIT, "Copyright (c) 2021 Exercism"),
 whose LICENSE is copied beside the set as its NOTICE.
 
     agentbench-import-polyglot.py --polyglot DIR --go DIR --python DIR --out DIR
+    agentbench-import-polyglot.py --set v3 --go DIR --python DIR --v2 V2.json \
+        [--admission-failures FILE] --seed N --out DIR
+
+v3 (benchmark design §12.45.1, GitHub #955) takes every active practice
+exercise of each track's config.json instead of Aider's list, carries v2's
+tasks verbatim (their files are not rewritten), records admission failures
+and the counts in testdata/polyglot/SOURCE-v3.json, and splits a seeded,
+stratified warm-up by largest remainder; the rest is the calibration set.
 
 Each DIR is a git clone; the commits are recorded in polyglot/SOURCE.json.
 Running it twice on the same commits writes the same files, so the task-set
@@ -23,6 +31,9 @@ and OUT/polyglot-go-python-v1.json, one exploratory dev-pipeline task each.
 
 import argparse
 import json
+import math
+import random
+from fractions import Fraction
 import re
 import shutil
 import subprocess
@@ -75,11 +86,79 @@ def prompt(lang: str, slug: str, ex: Path) -> str:
             f"not see.\n\n## Instructions\n\n{text}\n")
 
 
+BUILD_TOKEN = re.compile(r"\s*(\(|\)|!|&&|\|\||[A-Za-z0-9_.]+)")
+
+
+def compiled_untagged(src: str, go_version: str) -> bool:
+    """Whether the go tool compiles this file with no -tags set, as go/build
+    reads it: the //go:build line in the comment block before the package
+    clause, evaluated with only the toolchain's own tags true (review 5125 F1)."""
+    expr = None
+    for line in src.splitlines():
+        line = line.strip()
+        if line.startswith("package "):
+            break
+        if line.startswith("//go:build"):
+            expr = line[len("//go:build"):].strip()
+        elif line and not line.startswith("//"):
+            break
+    if expr is None:
+        return True
+    minor = int(go_version.split(".")[1])
+
+    def known(tag: str) -> bool:
+        m = re.fullmatch(r"go1\.(\d+)", tag)
+        return tag in ("linux", "unix", "gc", "amd64", "arm64") or bool(m and int(m.group(1)) <= minor)
+
+    toks, pos = [], 0
+    while pos < len(expr):
+        m = BUILD_TOKEN.match(expr, pos)
+        if not m:
+            raise SystemExit(f"cannot read build constraint {expr!r}")
+        toks.append(m.group(1))
+        pos = m.end()
+
+    def parse_or(i):
+        v, i = parse_and(i)
+        while i < len(toks) and toks[i] == "||":
+            w, i = parse_and(i + 1)
+            v = v or w
+        return v, i
+
+    def parse_and(i):
+        v, i = parse_not(i)
+        while i < len(toks) and toks[i] == "&&":
+            w, i = parse_not(i + 1)
+            v = v and w
+        return v, i
+
+    def parse_not(i):
+        if toks[i] == "!":
+            v, i = parse_not(i + 1)
+            return not v, i
+        if toks[i] == "(":
+            v, i = parse_or(i + 1)
+            return v, i + 1
+        return known(toks[i]), i + 1
+
+    return parse_or(0)[0]
+
+
 def import_exercise(lang: str, slug: str, ex: Path, out: Path, go_version: str) -> dict:
     cfg = json.loads(read(ex / ".meta" / "config.json"))["files"]
     dest = out / DATA / lang / slug
     shutil.rmtree(dest, ignore_errors=True)
     tests = set(cfg["test"])
+    if lang == "go":
+        # Every *_test.go is the suite's, listed or not: resistor-color-tolerance
+        # and save-the-cow keep their tables in a cases_test.go config.json does
+        # not list, so the suite did not build (§12.45.1 admission, #955). No v1
+        # exercise has an unlisted test file, so v1 imports the same files.
+        tests |= {p.name for p in ex.glob("*_test.go")}
+        # A test file whose build constraint is false with no tags set
+        # (series' first and asktoomuch extras) is never compiled: the
+        # grader sets no tags. It is not part of the suite.
+        tests = {t for t in tests if compiled_untagged(read(ex / t), go_version)}
     # Editor files are read-only support code the solution builds on (types,
     # interfaces). They are in the seed, so the agents see them, and in the
     # suite, so grading restores them whatever the pipeline did to them.
@@ -128,15 +207,118 @@ def import_exercise(lang: str, slug: str, ex: Path, out: Path, go_version: str) 
     }
 
 
+NOTICE_HEAD = (
+    "The exercises under this directory are from Exercism (https://exercism.org), used under the MIT\n"
+    "licence below. The v1 and v2 sets follow Aider's polyglot benchmark selection; v3 takes every active exercise\n"
+    "of the two tracks. The Go and Python tracks carry the same licence text.\n\n"
+)
+
+
+def bucket(difficulty: int) -> str:
+    """Exercism's per-track difficulty in §12.45's three buckets."""
+    return "1-3" if difficulty <= 3 else "4-7" if difficulty <= 7 else "8-10"
+
+
+def warmup_split(strata: dict, size: int, seed: int) -> dict:
+    """Largest-remainder quotas summing to size (ties by stratum name), each
+    stratum's quota taken from a shuffle seeded with the seed and the stratum.
+    Returns {stratum: {"n", "quota", "warmup"}} (design §12.45.1 rule 3)."""
+    total = sum(len(ids) for ids in strata.values())
+    exact = {k: Fraction(len(ids) * size, total) for k, ids in strata.items()}
+    quota = {k: math.floor(v) for k, v in exact.items()}
+    for k in sorted(exact, key=lambda k: (-(exact[k] - quota[k]), k))[:size - sum(quota.values())]:
+        quota[k] += 1
+    out = {}
+    for k in sorted(strata):
+        ids = sorted(strata[k])
+        random.Random(f"{seed}:{k}").shuffle(ids)
+        out[k] = {"n": len(ids), "quota": quota[k], "warmup": sorted(ids[:quota[k]])}
+    return out
+
+
+def import_v3(a) -> int:
+    v2 = {t["id"]: t for t in json.loads(read(a.v2))}
+    failures = json.loads(read(a.admission_failures)) if a.admission_failures else {}
+    tracks = {"go": a.go, "python": a.python}
+    counts = {"examined": 0, "deprecated": 0, "excluded_by_hand": 0, "excluded_by_admission": 0, "admitted": 0}
+    tasks, strata = [], {}
+    for lang in sorted(LANGS):
+        for e in json.loads(read(tracks[lang] / "config.json"))["exercises"]["practice"]:
+            slug, tid = e["slug"], f"pg-{lang}-{e['slug']}"
+            counts["examined"] += 1
+            if e.get("status") == "deprecated":
+                # Counted here even when also excluded by hand (go/counter is).
+                counts["deprecated"] += 1
+                continue
+            if f"{lang}/{slug}" in EXCLUDED:
+                counts["excluded_by_hand"] += 1
+                continue
+            if tid in failures:
+                counts["excluded_by_admission"] += 1
+                shutil.rmtree(a.out / DATA / lang / slug, ignore_errors=True)
+                continue
+            if tid in v2:
+                # Verbatim: id, prompt, seed (#956's corrections) and suite. Its
+                # files are not re-imported, so the Go suite rule below does not
+                # reach them; no v2 Go exercise has an unlisted or tagged test
+                # file (checked 2026-11-29), and admission runs on v3 as a whole.
+                task = v2[tid]
+            else:
+                ex = tracks[lang] / "exercises" / "practice" / slug
+                if not ex.is_dir():
+                    raise SystemExit(f"{lang}/{slug} is in the track's config.json but has no exercise directory")
+                task = import_exercise(lang, slug, ex, a.out, a.go_version)
+            counts["admitted"] += 1
+            tasks.append(task)
+            strata.setdefault(f"{lang}/{bucket(e['difficulty'])}", []).append(tid)
+    # A hand exclusion that names no exercise of its track is recorded, so
+    # the denominator says which exclusions applied (review 5125 F3).
+    unmatched = sorted(k for k in EXCLUDED if k.split("/", 1)[1] not in
+                       {e["slug"] for e in json.loads(read(tracks[k.split("/", 1)[0]] / "config.json"))["exercises"]["practice"]})
+    split = warmup_split(strata, a.warmup, a.seed)
+    warm = {i for s in split.values() for i in s["warmup"]}
+    tasks.sort(key=lambda t: t["id"])
+    base = "polyglot-go-python-v3"
+    write(a.out / f"{base}.json", json.dumps(tasks, indent=1, ensure_ascii=False) + "\n")
+    write(a.out / f"{base}-warmup.json", json.dumps([t for t in tasks if t["id"] in warm], indent=1, ensure_ascii=False) + "\n")
+    write(a.out / f"{base}-calibrate.json", json.dumps([t for t in tasks if t["id"] not in warm], indent=1, ensure_ascii=False) + "\n")
+    write(a.out / DATA / "NOTICE", NOTICE_HEAD + read(a.go / "LICENSE"))
+    source = {
+        "go": {"repository": "github.com/exercism/go", "commit": commit(a.go)},
+        "python": {"repository": "github.com/exercism/python", "commit": commit(a.python)},
+        "go_directive": a.go_version,
+        "excluded": EXCLUDED,
+        "excluded_by_admission": dict(sorted(failures.items())),
+        "excluded_unmatched": unmatched,
+        "counts": counts,
+        "split": {"seed": a.seed, "warmup": a.warmup, "strata": split},
+    }
+    write(a.out / DATA / "SOURCE-v3.json", json.dumps(source, indent=1) + "\n")
+    print(f"wrote {len(tasks)} tasks ({len(warm)} warm-up) to {a.out / (base + '.json')}")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--polyglot", required=True, type=Path)
+    ap.add_argument("--set", choices=["v1", "v3"], default="v1")
+    ap.add_argument("--polyglot", type=Path, help="Aider's polyglot clone (v1 only)")
+    ap.add_argument("--v2", type=Path, help="the v2 task set, carried verbatim (v3 only)")
+    ap.add_argument("--admission-failures", type=Path,
+                    help="JSON {task id: reason} from the admission tests, excluded and recorded (v3 only)")
+    ap.add_argument("--seed", type=int, default=0, help="the warm-up split's seed (v3 only)")
+    ap.add_argument("--warmup", type=int, default=40, help="the warm-up set's size (v3 only)")
     ap.add_argument("--go", required=True, type=Path)
     ap.add_argument("--python", required=True, type=Path)
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--go-version", default="1.26",
                     help="the go directive written into each exercise's go.mod: the agent image's Go")
     a = ap.parse_args()
+    if a.set == "v3":
+        if a.v2 is None:
+            ap.error("--set v3 needs --v2")
+        return import_v3(a)
+    if a.polyglot is None:
+        ap.error("--polyglot is required for v1")
     tracks = {"go": a.go, "python": a.python}
     tasks = []
     for lang in sorted(LANGS):
@@ -150,10 +332,7 @@ def main() -> int:
                 raise SystemExit(f"{lang}/{slug} is selected by the polyglot list but missing from the Exercism track")
             tasks.append(import_exercise(lang, slug, ex, a.out, a.go_version))
     write(a.out / SET_NAME, json.dumps(tasks, indent=1, ensure_ascii=False) + "\n")
-    write(a.out / DATA / "NOTICE",
-          "The exercises under this directory are from Exercism (https://exercism.org), used under the MIT\n"
-          "licence below; the selection follows Aider's polyglot benchmark. The Go and Python tracks carry\n"
-          "the same licence text.\n\n" + read(a.go / "LICENSE"))
+    write(a.out / DATA / "NOTICE", NOTICE_HEAD + read(a.go / "LICENSE"))
     source = {
         "selection": {"repository": "github.com/Aider-AI/polyglot-benchmark", "commit": commit(a.polyglot)},
         "go": {"repository": "github.com/exercism/go", "commit": commit(a.go)},

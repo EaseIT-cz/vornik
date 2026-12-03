@@ -1,0 +1,49 @@
+package runlengthencoding
+
+import "testing"
+
+func TestAcceptance_RunLengthEncode(t *testing.T) {
+	for _, tc := range encodeTests {
+		t.Run(tc.description, func(t *testing.T) {
+			if actual := RunLengthEncode(tc.input); actual != tc.expected {
+				t.Errorf("RunLengthEncode(%q) = %q, want: %q", tc.input, actual, tc.expected)
+			}
+		})
+	}
+}
+
+func TestAcceptance_RunLengthDecode(t *testing.T) {
+	for _, tc := range decodeTests {
+		t.Run(tc.description, func(t *testing.T) {
+			if actual := RunLengthDecode(tc.input); actual != tc.expected {
+				t.Errorf("RunLengthDecode(%q) = %q, want: %q", tc.input, actual, tc.expected)
+			}
+		})
+	}
+}
+
+func TestAcceptance_RunLengthEncodeDecode(t *testing.T) {
+	for _, tc := range encodeDecodeTests {
+		t.Run(tc.description, func(t *testing.T) {
+			if actual := RunLengthDecode(RunLengthEncode(tc.input)); actual != tc.expected {
+				t.Errorf("RunLengthDecode(RunLengthEncode(%q)) = %q, want: %q", tc.input, actual, tc.expected)
+			}
+		})
+	}
+}
+
+func BenchmarkRunLengthEncode(b *testing.B) {
+	for b.Loop() {
+		for _, test := range encodeTests {
+			RunLengthEncode(test.input)
+		}
+	}
+}
+
+func BenchmarkRunLengthDecode(b *testing.B) {
+	for b.Loop() {
+		for _, test := range decodeTests {
+			RunLengthDecode(test.input)
+		}
+	}
+}

@@ -17,7 +17,13 @@ import (
 // InstallationEvent is a signed installation or installation_repositories
 // delivery, reduced to what the bindings need.
 type InstallationEvent struct {
-	DeliveryID     string
+	DeliveryID string
+	// AppID is the App the delivery was verified with (GitHub #975); 0 when
+	// the channel serves no App set.
+	AppID int64
+	// Account is the login of the account the App is installed on (GitHub
+	// #972); "" when the delivery names none.
+	Account        string
 	InstallationID int64
 	Action         string
 	Added          []string // owner/name as GitHub sent it
@@ -114,7 +120,10 @@ func (c *Channel) dispatchRegistered(ctx context.Context, event, delivery string
 type installationPayload struct {
 	Action       string `json:"action"`
 	Installation struct {
-		ID int64 `json:"id"`
+		ID      int64 `json:"id"`
+		Account struct {
+			Login string `json:"login"`
+		} `json:"account"`
 	} `json:"installation"`
 	Repositories []struct {
 		FullName string `json:"full_name"`
@@ -148,7 +157,8 @@ func (c *Channel) handleInstallationEvent(w http.ResponseWriter, r *http.Request
 		}
 		return out
 	}
-	ev := InstallationEvent{DeliveryID: delivery, InstallationID: p.Installation.ID, Action: p.Action}
+	ev := InstallationEvent{DeliveryID: delivery, AppID: verifiedApp(r.Context()), Account: p.Installation.Account.Login,
+		InstallationID: p.Installation.ID, Action: p.Action}
 	switch {
 	case event == "installation" && p.Action == "created":
 		ev.Added = names(p.Repositories)

@@ -342,10 +342,22 @@ type RunManifest struct {
 	// uncommitted tree, whose numbers are not reproducible from any commit.
 	HarnessBuild string `json:"harnessBuild,omitempty"`
 
-	// TaskSetPublished marks a release-gate run on a task set outside
-	// tasksets/unreleased/ (GitHub #790): a model trained after the set was
-	// published may have seen it. The gate output says so.
+	// TaskSetPublished marks a gate run on a published task set: a model
+	// trained after the set was published may have seen it, and the gate
+	// output says so. Since GitHub #998 every set is published at cut, so a
+	// gate run records it rather than being refused (public agent benchmark
+	// design §2.1).
 	TaskSetPublished bool `json:"taskSetPublished,omitempty"`
+
+	// TaskSetCutDate is the day the run's task set was published (YYYY-MM-DD),
+	// from the embedded cut-dates file by the arm's task-set digest; empty for
+	// a set never published as it stands (GitHub #999, design §6).
+	TaskSetCutDate string `json:"taskSetCutDate,omitempty"`
+
+	// StartedOn is the UTC day the run started (YYYY-MM-DD), so a reader can
+	// see whether it began before the set was published. A merge keeps the
+	// earliest.
+	StartedOn string `json:"startedOn,omitempty"`
 
 	// DaemonBuild is the commit the daemon UNDER TEST was built from.
 	//
@@ -627,6 +639,7 @@ func MergeJournals(journals ...Journal) (Journal, error) {
 		// Untrustworthiness is contagious: a merged journal containing a
 		// degraded batch is degraded, and must say so rather than let the
 		// clean batches launder it.
+		out.Manifest.StartedOn = earlierDate(out.Manifest.StartedOn, j.Manifest.StartedOn)
 		if j.Manifest.Untrustworthy && !out.Manifest.Untrustworthy {
 			out.Manifest.Untrustworthy = true
 			out.Manifest.UntrustworthyReason = fmt.Sprintf("merged batch %q: %s",

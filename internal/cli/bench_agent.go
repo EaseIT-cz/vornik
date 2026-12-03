@@ -1231,6 +1231,7 @@ func runBenchAgentReport(cmd *cobra.Command, args []string) error {
 		_, _ = fmt.Fprintf(w, "\tPARTIAL — comparability unverified\n")
 	}
 	_, _ = fmt.Fprintf(w, "pre-registration\t%s\n", shortKey(j.Manifest.PreRegistrationHash))
+	_, _ = fmt.Fprintln(w, taskSetCutLine(j.Manifest))
 	_, _ = fmt.Fprintf(w, "executions\t%d\n", len(j.Records))
 	p := j.Manifest.Power
 	if p.SigmaD > 0 {
@@ -1422,26 +1423,39 @@ func runBenchAgentTaskSetHash(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	ids := make([]string, 0, len(tasks))
-	bodies := make(map[string]string, len(tasks))
-	for _, t := range tasks {
-		if _, dup := bodies[t.ID]; dup {
-			return fmt.Errorf("task id %q appears twice: the digest would silently "+
-				"cover only one of them", t.ID)
-		}
-		ids = append(ids, t.ID)
-		// The prompt AND the workflow are the task: the same prompt on a
-		// different workflow is a different experiment. A seed's files are
-		// part of it too (GitHub #650): agentbench.TaskBody.
-		body, err := agentbench.TaskBody(t)
-		if err != nil {
-			return err
-		}
-		bodies[t.ID] = body
+	// The prompt AND the workflow are the task, and a seed's files are part
+	// of it too (GitHub #650): agentbench.DigestTasks over agentbench.TaskBody.
+	digest, err := agentbench.DigestTasks(tasks)
+	if err != nil {
+		return err
 	}
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s  %d task(s)\n",
-		agentbench.TaskSetDigest(ids, bodies), len(tasks))
+	cut := "not a published set (no cut date)"
+	if e, ok := agentbench.CutDate(digest); ok {
+		cut = "cut " + e.Cut
+	}
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s  %d task(s)  %s\n", digest, len(tasks), cut)
 	return nil
+}
+
+// taskSetCutLine is the report's line on when the task set was published and
+// whether the run began before that (GitHub #999, public agent benchmark
+// design §6).
+func taskSetCutLine(m agentbench.RunManifest) string {
+	if m.TaskSetCutDate == "" && m.StartedOn == "" {
+		// Written before cut dates were recorded: look the set up by the
+		// arm's digest instead of calling a published set unpublished.
+		if e, ok := agentbench.CutDate(m.Arm.TaskSetSHA256); ok {
+			return "task set cut\t" + e.Cut + " (looked up: the journal predates cut-date recording)"
+		}
+		return "task set cut\tnot recorded (the journal predates cut-date recording)"
+	}
+	if m.TaskSetCutDate == "" {
+		return "task set\tnot a published set (no cut date)"
+	}
+	if m.StartedOn != "" && m.StartedOn < m.TaskSetCutDate {
+		return "task set cut\t" + m.TaskSetCutDate + " (the run began before it)"
+	}
+	return "task set cut\t" + m.TaskSetCutDate
 }
 
 func runBenchAgentCompare(cmd *cobra.Command, args []string) error {

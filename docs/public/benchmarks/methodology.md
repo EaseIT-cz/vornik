@@ -69,9 +69,11 @@ tests and CI lanes do that.
 
 A published task set can be trained against, so a model released after it
 may have seen it. Every task set and its acceptance suites are published the
-day the set is cut; none is kept private. Each result names its task set, so
-you can compare the set's publication date with a model's training cutoff
-(a vendor's stated cutoff cannot be checked). Prefer the newest set for a
+day the set is cut; none is kept private. Every run records the day its set
+was published (its cut date), and `bench agent report` prints it, with a note
+when the run began before it, so you can compare it with a model's training
+cutoff (a vendor's stated cutoff cannot be checked). A set you edited has no
+cut date: that content was never published. Prefer the newest set for a
 decision. The native memory gold set
 is not published: it is built from private design documents. The public
 memory benchmarks are LongMemEval and LoCoMo.

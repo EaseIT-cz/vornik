@@ -230,6 +230,8 @@ func (r *Runner) Run(ctx context.Context, cfg RunConfig) (Journal, error) {
 		Phase:               cfg.Phase,
 		TaskSetPublished:    cfg.TaskSetPublished,
 	}}
+	dates := newRunManifestDates(cfg.Arm.TaskSetSHA256, time.Now().UTC().Format(time.DateOnly))
+	j.Manifest.TaskSetCutDate, j.Manifest.StartedOn = dates.TaskSetCutDate, dates.StartedOn
 	if r.Workspace != nil {
 		j.Manifest.WorkspaceReset = WorkspaceResetBaseline
 	}

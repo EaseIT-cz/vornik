@@ -38,6 +38,14 @@ Do not compute it as a sha256 of the file: the digest is order-independent and
 length-prefixed, so a reordered file hashes the same and a rename cannot
 compensate for an edit.
 
+**Cut dates.** `cut-dates.json` maps each published set's digest to its file
+and the day it was published. A run's journal records that date, and
+`bench agent report` prints it, with a note when the run began before it, so a
+reader can compare it with a model's training cutoff. A new set gets an entry
+the day it is added here; a test fails when a set has no entry or an entry no
+longer matches its set's digest. A copy of a published set keeps its date; a
+set whose tasks you edited has none, because that content was never published.
+
 **Use a current binary, and check what you captured.** `bench agent` ships in
 every edition since 2026.11; an older binary does not have it. A binary without it prints this command group's HELP
 to **stdout** and exits **0**, so a pipeline like

@@ -1,0 +1,112 @@
+{
+ "0b8f17c413afa8b30c6ba170bd470dcd38a9e2803f585d6ec1c9a5eaa31db595": {
+  "file": "assistant-swarm-tasks-v1.json",
+  "cut": "2026-11-17",
+  "firstCommit": "286e751deae5553e63d8ee967d8befa25c08238d"
+ },
+ "71f5fa1d7fb574aec096fcf52a7625975e76675fe72452ba5e5ec32732fe85ab": {
+  "file": "assistant-swarm-tripwire-v1.json",
+  "cut": "2026-11-17",
+  "firstCommit": "286e751deae5553e63d8ee967d8befa25c08238d"
+ },
+ "5f3dbde741f3866fbd3b5646eaa61e14bafb73a4de0e80d5271e9074d2a71feb": {
+  "file": "companion-swarm-tasks-v1.json",
+  "cut": "2026-08-14",
+  "firstCommit": "32b0a1025603e9c746a14301668eee676a4fc981"
+ },
+ "d67c0f30732518d09ef803459528753addcc4dfb5c7d75a5868d319d9f9b1772": {
+  "file": "companion-swarm-tasks-v2.json",
+  "cut": "2026-11-17",
+  "firstCommit": "286e751deae5553e63d8ee967d8befa25c08238d"
+ },
+ "bc25df27b4549b85446324a12ef219456058ac0361c2ec75ef65f5b4ed66ead4": {
+  "file": "companion-swarm-tripwire-v1.json",
+  "cut": "2026-11-17",
+  "firstCommit": "286e751deae5553e63d8ee967d8befa25c08238d"
+ },
+ "ccd86404d7094ce4d5576191c97d22e4599701b6f392aece4ba8b43b407da436": {
+  "file": "dev-swarm-extra-tasks-v1.json",
+  "cut": "2026-11-17",
+  "firstCommit": "286e751deae5553e63d8ee967d8befa25c08238d"
+ },
+ "9f63196ea38cde3588516673c364f8623f0e72027e13c9917acb01ce3626869e": {
+  "file": "dev-swarm-hard-v1.json",
+  "cut": "2026-11-17",
+  "firstCommit": "286e751deae5553e63d8ee967d8befa25c08238d"
+ },
+ "13b640bc149c1723a60ce838898c283821aec29b2a2bc46b14595f46d14710a0": {
+  "file": "dev-swarm-longhorizon-v1.json",
+  "cut": "2026-11-17",
+  "firstCommit": "286e751deae5553e63d8ee967d8befa25c08238d"
+ },
+ "0a3161472a282aa02ea006d71657ddb4326af6c51c1ebbff84c39f585df0d3f4": {
+  "file": "dev-swarm-rework-2026.json",
+  "cut": "2026-12-03",
+  "firstCommit": "ae4127f6694fdd61eef41f900b5661d494773223"
+ },
+ "1c8b92c0b716d1ea583e3236c861dccb08175e5020e81fc98a8c6597dfa58de8": {
+  "file": "dev-swarm-tasks-v1.json",
+  "cut": "2026-08-14",
+  "firstCommit": "32b0a1025603e9c746a14301668eee676a4fc981"
+ },
+ "b67ddc015e11777da8522121abf7c6cdf7699c2b591a9af10df1e1e85fa2e476": {
+  "file": "dev-swarm-tripwire-v1.json",
+  "cut": "2026-11-17",
+  "firstCommit": "286e751deae5553e63d8ee967d8befa25c08238d"
+ },
+ "37f4475792d372d7827947782a0e673c7d10c2973ae1fcb1d8d68507d744e4ca": {
+  "file": "ingest-vision-tripwire-v1.json",
+  "cut": "2026-11-17",
+  "firstCommit": "286e751deae5553e63d8ee967d8befa25c08238d"
+ },
+ "c85350c286c3e4c2e9029ec72b812418ccb9e0f010fb6a0448af520bd1efbc94": {
+  "file": "polyglot-go-python-v1-measure.json",
+  "cut": "2026-11-19",
+  "firstCommit": "bf7e11b2094a9b0cbd2a6bdb849113c7ecaf09c0"
+ },
+ "441456344bcf7bf142e412dad0838ff2d4bb26776861a5e3e18ef057a0fb62db": {
+  "file": "polyglot-go-python-v1-warmup.json",
+  "cut": "2026-11-19",
+  "firstCommit": "bf7e11b2094a9b0cbd2a6bdb849113c7ecaf09c0"
+ },
+ "48d19397a379831795d9cd59a55750bd44271666f1525ae4efab692c17d015db": {
+  "file": "polyglot-go-python-v1.json",
+  "cut": "2026-11-17",
+  "firstCommit": "286e751deae5553e63d8ee967d8befa25c08238d"
+ },
+ "acc6d1027af1bc4604f3d5e9fb422ee3c078a8761a6e956cca262807e65d10ed": {
+  "file": "polyglot-go-python-v2-measure.json",
+  "cut": "2026-12-01",
+  "firstCommit": "10d7924874b7a970863bbd4f051b161c2dca9bdb"
+ },
+ "5f762b689e1465a6b26613f12a911ca2fbb42cd960e727bcfa2e3feb3a1d8919": {
+  "file": "polyglot-go-python-v2-warmup.json",
+  "cut": "2026-12-01",
+  "firstCommit": "10d7924874b7a970863bbd4f051b161c2dca9bdb"
+ },
+ "6e151206353e15313a14cbfd736b4a2dd4a30a37bdc59204c87951a2952930e5": {
+  "file": "polyglot-go-python-v2.json",
+  "cut": "2026-12-01",
+  "firstCommit": "10d7924874b7a970863bbd4f051b161c2dca9bdb"
+ },
+ "91ba17aeb336f6d10f31222ba3c76b3a6547084f3422bcf9627afd187b1bc93a": {
+  "file": "polyglot-go-python-v3-calibrate.json",
+  "cut": "2026-12-03",
+  "firstCommit": "ae4127f6694fdd61eef41f900b5661d494773223"
+ },
+ "d0f8e66e49ce252540effa6c7eade5a93a5c65b3f896c670e074a3be25d88e02": {
+  "file": "polyglot-go-python-v3-measure.json",
+  "cut": "2026-12-03",
+  "firstCommit": "ae4127f6694fdd61eef41f900b5661d494773223"
+ },
+ "2ce2107dbee0cc768d1dd2841ad9880ad4ae56281a311f0d413f9668e57d56a5": {
+  "file": "polyglot-go-python-v3-warmup.json",
+  "cut": "2026-12-03",
+  "firstCommit": "ae4127f6694fdd61eef41f900b5661d494773223"
+ },
+ "319dc2243c0bd2454710e4667d5b11c0b91e75f6c5fdbaedb7628286188637df": {
+  "file": "polyglot-go-python-v3.json",
+  "cut": "2026-12-03",
+  "firstCommit": "ae4127f6694fdd61eef41f900b5661d494773223"
+ }
+}

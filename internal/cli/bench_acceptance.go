@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -219,4 +220,93 @@ func acceptanceLine(j agentbench.Journal) string {
 	return fmt.Sprintf("graded %d of %d, passed %d (failed %d, timeout %d, does not compile %d, pipeline failed %d), harness errors %d (not graded); descriptive, n=%d",
 		graded, total, passed, byOutcome[agentbench.AcceptanceFailed], byOutcome[agentbench.AcceptanceTimeout],
 		byOutcome[agentbench.AcceptanceDoesNotCompile], byOutcome[agentbench.AcceptancePipelineFailed], harness, graded)
+}
+
+// acceptancePassRateMetric is the hidden-test pass rate, the figure a model
+// comparison most needs (GitHub #1000): passed over graded task runs, harness
+// errors and not-graded runs excluded, as acceptanceLine counts them.
+const acceptancePassRateMetric = "acceptance_pass_rate"
+
+// acceptancePassRate returns passed/graded and whether any run was graded.
+func acceptancePassRate(j agentbench.Journal) (float64, bool) {
+	graded, passed := 0, 0
+	for _, run := range j.TaskRuns {
+		if run.Acceptance == nil {
+			continue
+		}
+		switch run.Acceptance.Outcome {
+		case agentbench.AcceptanceNotGraded, agentbench.AcceptanceError:
+		default:
+			graded++
+			if run.Acceptance.Outcome == agentbench.AcceptancePassed {
+				passed++
+			}
+		}
+	}
+	if graded == 0 {
+		return 0, false
+	}
+	return float64(passed) / float64(graded), true
+}
+
+// compareMetricDelta is rollupMetricDelta plus the metrics read from the
+// journals themselves rather than their rollups.
+func compareMetricDelta(metric string, a, b agentbench.Journal, ra, rb agentbench.Rollup) (float64, string, error) {
+	if metric == acceptancePassRateMetric {
+		av, aok := acceptancePassRate(a)
+		bv, bok := acceptancePassRate(b)
+		if !aok || !bok {
+			return 0, "", fmt.Errorf("acceptance pass rate is not defined in both journals: an arm graded no task (no suites or no --acceptance-image)")
+		}
+		return bv - av, "acceptance pass rate", nil
+	}
+	return rollupMetricDelta(metric, ra, rb)
+}
+
+// callFailuresLine is the rollup's and compare's line on failed model calls
+// (GitHub #996, agent-quality benchmark design §12.46.6): how many task runs
+// hit upstream errors, the counts by code, and the other call errors; or
+// that the record was not examined, which is not the same as none.
+func callFailuresLine(j agentbench.Journal) string {
+	if !j.Manifest.CallFailuresExamined {
+		return "not examined (the bench daemon has no failed-call record)"
+	}
+	upstream, other := map[string]int{}, map[string]int{}
+	hit := 0
+	for _, run := range j.TaskRuns {
+		if len(run.UpstreamErrors) > 0 {
+			hit++
+		}
+		for c, n := range run.UpstreamErrors {
+			upstream[c] += n
+		}
+		for c, n := range run.OtherCallErrors {
+			other[c] += n
+		}
+	}
+	if hit == 0 && len(other) == 0 {
+		return fmt.Sprintf("none in %d task runs", len(j.TaskRuns))
+	}
+	line := fmt.Sprintf("%d of %d task runs hit upstream errors", hit, len(j.TaskRuns))
+	if len(upstream) > 0 {
+		line += " (" + codeCounts(upstream) + ")"
+	}
+	if len(other) > 0 {
+		line += "; other call errors: " + codeCounts(other)
+	}
+	return line
+}
+
+// codeCounts renders code counts sorted by code: "A 2, B 1".
+func codeCounts(m map[string]int) string {
+	codes := make([]string, 0, len(m))
+	for c := range m {
+		codes = append(codes, c)
+	}
+	sort.Strings(codes)
+	parts := make([]string, 0, len(codes))
+	for _, c := range codes {
+		parts = append(parts, fmt.Sprintf("%s %d", c, m[c]))
+	}
+	return strings.Join(parts, ", ")
 }

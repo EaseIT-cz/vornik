@@ -6,12 +6,16 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
+
+	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/subjectresolve"
 
 	"github.com/spf13/cobra"
 
@@ -193,7 +197,19 @@ func runSubjectErase(_ *cobra.Command, args []string) error {
 		return err
 	}
 	res, execErr := exec.Execute(ctx, plan)
+	// GitHub #961: recorded right after the erasure runs, completed or not:
+	// rows a partial run deleted are gone, and a deletion of personal data
+	// with no record of it is the gap (GDPR design §4.29, the §4.13 rule).
+	if err := auditSubjectChange(ctx, deps.Audit, "erase", req.ID, map[string]any{
+		"actions": len(plan.Actions), "delete": plan.DeleteCount(), "redact": plan.RedactCount(),
+		"completed": execErr == nil}); err != nil {
+		if execErr != nil {
+			return errors.Join(execErr, err)
+		}
+		return err
+	}
 	if res != nil {
+		attachErasureResiduals(ctx, deps, req, plan, res)
 		printErasureResult(res)
 		if err := writeErasureReport(ctx, plan, res, &req, deps.Repo); err != nil {
 			return err
@@ -340,6 +356,8 @@ func writeErasureReport(
 type erasureDeps struct {
 	Repo *postgres.DataSubjectRepository
 	DB   *sql.DB
+	// Audit records who ran the erasure (GitHub #961, GDPR design §4.29).
+	Audit persistence.AdminAuditRepository
 	// Cfg is the loaded daemon config, kept so the redaction path can build its
 	// rewrite client from the same chat settings the daemon uses.
 	Cfg  *config.Config
@@ -372,10 +390,11 @@ func openErasureDeps(ctx context.Context) (*erasureDeps, func(), error) {
 			"storage.artifacts_path is not configured; refusing to erase files without a containment root")
 	}
 	return &erasureDeps{
-		Repo: postgres.NewDataSubjectRepository(db),
-		DB:   db,
-		Root: root,
-		Cfg:  cfg,
+		Repo:  postgres.NewDataSubjectRepository(db),
+		DB:    db,
+		Audit: postgres.NewAdminAuditRepository(db),
+		Root:  root,
+		Cfg:   cfg,
 	}, closeFn, nil
 }
 
@@ -486,3 +505,101 @@ func assessResidual(plan *datasubject.ErasurePlan, text, by string, now time.Tim
 	plan.ResidualAssessment = &datasubject.ResidualAssessment{Text: text, By: by, At: now}
 	return nil
 }
+
+// unlinkableLister is the audit-table listing an erasure reads (GitHub #990).
+type unlinkableLister interface {
+	FindUnlinkableMentions(ctx context.Context, term, projectID string, limit int) ([]persistence.UnlinkableMention, error)
+}
+
+// erasureResidualLimit bounds each term's listing per table.
+const erasureResidualLimit = 500
+
+// listErasureResiduals lists, across every project, the recall queries and
+// autonomy decisions whose text contains one of the subject's terms (GDPR
+// design §4.28.2 item 4), de-duplicated, in the order found. A failed listing
+// is an error, never an empty list.
+func listErasureResiduals(ctx context.Context, src unlinkableLister, terms []string) ([]datasubject.UnlinkableResidual, bool, error) {
+	seen := map[string]bool{}
+	var out []datasubject.UnlinkableResidual
+	truncated := false
+	for _, term := range terms {
+		got, err := src.FindUnlinkableMentions(ctx, term, "", erasureResidualLimit)
+		if err != nil {
+			return nil, false, err
+		}
+		// The limit is per table: a table that filled it may hold more
+		// (review a8d6 F3). Row ids are each table's primary key, so table
+		// and id identify a row across projects.
+		perTable := map[string]int{}
+		for _, m := range got {
+			perTable[m.Table]++
+		}
+		for _, n := range perTable {
+			if n >= erasureResidualLimit {
+				truncated = true
+			}
+		}
+		for _, m := range got {
+			if key := m.Table + ":" + m.RowID; !seen[key] {
+				seen[key] = true
+				out = append(out, datasubject.UnlinkableResidual{Table: m.Table, RowID: m.RowID, ProjectID: m.ProjectID})
+			}
+		}
+	}
+	return out, truncated, nil
+}
+
+// attachErasureResiduals names, in the result, the recall queries and
+// autonomy decisions that mention the subject (GitHub #990, GDPR design
+// §4.28.2 item 4), searched for the subject's display name and identifier
+// values across every project. A failed listing does not undo the erasure;
+// the report then says the logs were not searched, so a failure never reads
+// as "no residuals".
+func attachErasureResiduals(ctx context.Context, deps *erasureDeps, req datasubject.Request, plan *datasubject.ErasurePlan, res *datasubject.ErasureResult) {
+	notSearched := func(err error) {
+		fmt.Fprintf(os.Stderr, "warning: the recall-query and autonomy-decision listing failed: %v\n", err)
+		plan.Limitations = append(plan.Limitations, LimitationResidualsNotSearched)
+	}
+	// A failed lookup of the search terms is a failed listing too, never "no
+	// residuals" (review a8d6 F1).
+	subj, err := deps.Repo.GetSubject(ctx, req.SubjectID)
+	if err != nil {
+		notSearched(err)
+		return
+	}
+	ids, err := deps.Repo.ListIdentifiers(ctx, req.SubjectID)
+	if err != nil {
+		notSearched(err)
+		return
+	}
+	names := []string{subj.DisplayName}
+	for _, id := range ids {
+		names = append(names, id.Value)
+	}
+	residuals, truncated, err := listErasureResiduals(ctx, persistence.NewSQLSubjectTextSearch(deps.DB), subjectresolve.SearchTerms("", names))
+	if err != nil {
+		notSearched(err)
+		return
+	}
+	if truncated {
+		plan.Limitations = append(plan.Limitations, LimitationResidualsTruncated)
+	}
+	res.UnlinkableResiduals = residuals
+	if len(residuals) > 0 {
+		fmt.Printf("\n%d internal log entr(ies) mention the subject but cannot be linked: they remain until the "+
+			"retention purge (at least 180 days after each was written) or until removed by hand:\n", len(residuals))
+		for _, r := range residuals {
+			fmt.Printf("  %-24s %s (project %s)\n", r.Table, r.RowID, r.ProjectID)
+		}
+	}
+}
+
+// LimitationResidualsTruncated is the report's line when a listing filled its
+// limit, so more log entries may mention the subject than are listed.
+const LimitationResidualsTruncated = "More internal log entries may mention you than are listed; " +
+	"an operator will check the rest."
+
+// LimitationResidualsNotSearched is the report's line when the internal logs
+// could not be searched for the subject (GitHub #990).
+const LimitationResidualsNotSearched = "The internal logs (search queries and automated decisions) " +
+	"could not be searched for your name during this erasure; an operator will check them."

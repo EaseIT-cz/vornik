@@ -925,6 +925,17 @@ CREATE TABLE IF NOT EXISTS llm_exchanges (
     recorded_at       TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_llm_exchanges_exec_step ON llm_exchanges (execution_id, step_id, seq);
+
+-- Migration 269 parity (GitHub #996): one row per failed model call of an
+-- execution, code and step only. Retention step 5f deletes orphans.
+CREATE TABLE IF NOT EXISTS llm_call_failures (
+    id           TEXT PRIMARY KEY,
+    execution_id TEXT NOT NULL REFERENCES executions(id) ON DELETE CASCADE,
+    step_id      TEXT NOT NULL DEFAULT '',
+    error_code   TEXT NOT NULL,
+    recorded_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_llm_call_failures_exec ON llm_call_failures (execution_id);
 CREATE INDEX IF NOT EXISTS idx_step_outcomes_project_time ON execution_step_outcomes(project_id, recorded_at DESC);
 CREATE INDEX IF NOT EXISTS idx_step_outcomes_pending
   ON execution_step_outcomes(execution_id, step_id) WHERE outcome = 'pending_validation';

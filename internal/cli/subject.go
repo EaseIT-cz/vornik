@@ -5,11 +5,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"strings"
 	"time"
+
+	"vornik.io/vornik/internal/persistence"
 
 	"github.com/spf13/cobra"
 
@@ -188,21 +191,33 @@ func init() {
 
 // openSubjectRepo wires the repository on either driver (GitHub #355), or
 // explains why it cannot.
-func openSubjectRepo(ctx context.Context) (*subjectstore.Repository, func(), error) {
+// openSubjectRepo opens the subject store and the admin_audit store every
+// verb records itself in (GitHub #961, GDPR design §4.29). A variable so a
+// test can hand a verb its own stores.
+var openSubjectRepo = func(ctx context.Context) (*subjectstore.Repository, persistence.AdminAuditRepository, func(), error) {
 	cfg, _, err := config.Load()
 	if err != nil {
-		return nil, nil, fmt.Errorf("load config: %w", err)
+		return nil, nil, nil, fmt.Errorf("load config: %w", err)
 	}
 	backend, err := storage.Open(ctx, cfg.Database)
 	if err != nil {
-		return nil, nil, fmt.Errorf("open database: %w", err)
+		return nil, nil, nil, fmt.Errorf("open database: %w", err)
 	}
 	repo, err := subjectStoreFor(backend, "subject")
 	if err != nil {
 		_ = backend.Close()
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return repo, func() { _ = backend.Close() }, nil
+	return repo, backendAudit(backend), func() { _ = backend.Close() }, nil
+}
+
+// backendAudit is the backend's admin_audit store, nil when it has none
+// (auditSubjectVerb then refuses rather than skipping).
+func backendAudit(backend *storage.Backend) persistence.AdminAuditRepository {
+	if backend == nil || backend.Repos == nil {
+		return nil
+	}
+	return backend.Repos.AdminAudit
 }
 
 func runSubjectCreate(_ *cobra.Command, _ []string) error {
@@ -211,7 +226,7 @@ func runSubjectCreate(_ *cobra.Command, _ []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	repo, closeFn, err := openSubjectRepo(ctx)
+	repo, audit, closeFn, err := openSubjectRepo(ctx)
 	if err != nil {
 		return err
 	}
@@ -219,6 +234,9 @@ func runSubjectCreate(_ *cobra.Command, _ []string) error {
 
 	s := datasubject.Subject{ID: newSubjectID(), DisplayName: subjectName}
 	if err := repo.CreateSubject(ctx, s); err != nil {
+		return err
+	}
+	if err := auditSubjectChange(ctx, audit, "create", s.ID, nil); err != nil {
 		return err
 	}
 	fmt.Printf("data subject registered: %s (%s)\n", s.ID, s.DisplayName)
@@ -240,7 +258,7 @@ func runSubjectIdentify(_ *cobra.Command, args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	repo, closeFn, err := openSubjectRepo(ctx)
+	repo, audit, closeFn, err := openSubjectRepo(ctx)
 	if err != nil {
 		return err
 	}
@@ -262,6 +280,10 @@ func runSubjectIdentify(_ *cobra.Command, args []string) error {
 		Source: datasubject.SourceOperatorAsserted, Confidence: datasubject.ConfidenceCertain,
 	}
 	if err := repo.AddIdentifier(ctx, args[0], id); err != nil {
+		return err
+	}
+	// The kind, never the value (GDPR design §4.29).
+	if err := auditSubjectChange(ctx, audit, "identify", args[0], map[string]any{"kind": id.Kind}); err != nil {
 		return err
 	}
 	fmt.Printf("identifier recorded: %s=%s (source=operator_asserted)\n", id.Kind, id.Value)
@@ -291,12 +313,16 @@ func runSubjectLink(_ *cobra.Command, args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	repo, closeFn, err := openSubjectRepo(ctx)
+	repo, audit, closeFn, err := openSubjectRepo(ctx)
 	if err != nil {
 		return err
 	}
 	defer closeFn()
 	if err := repo.AddLink(ctx, args[0], link); err != nil {
+		return err
+	}
+	if err := auditSubjectChange(ctx, audit, "link", args[0], map[string]any{
+		"table": string(link.Table), "row": link.RowID, "exclusivity": string(link.Exclusivity)}); err != nil {
 		return err
 	}
 	fmt.Printf("linked %s row %s to subject %s (%s)\n", link.Table, link.RowID, args[0], link.Exclusivity)
@@ -329,7 +355,7 @@ func runSubjectRequest(_ *cobra.Command, args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	repo, closeFn, err := openSubjectRepo(ctx)
+	repo, audit, closeFn, err := openSubjectRepo(ctx)
 	if err != nil {
 		return err
 	}
@@ -341,6 +367,9 @@ func runSubjectRequest(_ *cobra.Command, args []string) error {
 		ErasureGround: ground,
 	}
 	if err := repo.CreateRequest(ctx, req); err != nil {
+		return err
+	}
+	if err := auditSubjectChange(ctx, audit, "request", req.ID, map[string]any{"subject": req.SubjectID, "kind": string(req.Kind)}); err != nil {
 		return err
 	}
 	fmt.Printf("request opened: %s (%s) for subject %s\n", req.ID, req.Kind, req.SubjectID)
@@ -369,7 +398,7 @@ func receivedAt(flag string, now time.Time) (time.Time, error) {
 func runSubjectVerify(_ *cobra.Command, args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	repo, closeFn, err := openSubjectRepo(ctx)
+	repo, audit, closeFn, err := openSubjectRepo(ctx)
 	if err != nil {
 		return err
 	}
@@ -385,6 +414,9 @@ func runSubjectVerify(_ *cobra.Command, args []string) error {
 	if err := repo.SaveRequest(ctx, req); err != nil {
 		return err
 	}
+	if err := auditSubjectChange(ctx, audit, "verify", req.ID, nil); err != nil {
+		return err
+	}
 	fmt.Printf("request %s verified by %q (%s)\n", req.ID, req.VerifiedBy, req.VerifiedHow)
 	return nil
 }
@@ -392,7 +424,7 @@ func runSubjectVerify(_ *cobra.Command, args []string) error {
 func runSubjectRefuse(_ *cobra.Command, args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	repo, closeFn, err := openSubjectRepo(ctx)
+	repo, audit, closeFn, err := openSubjectRepo(ctx)
 	if err != nil {
 		return err
 	}
@@ -408,6 +440,9 @@ func runSubjectRefuse(_ *cobra.Command, args []string) error {
 	if err := repo.SaveRequest(ctx, req); err != nil {
 		return err
 	}
+	if err := auditSubjectChange(ctx, audit, "refuse", req.ID, nil); err != nil {
+		return err
+	}
 	fmt.Printf("request %s refused: %s\n", req.ID, req.RefusedReason)
 	fmt.Println("Tell the subject this ground — Article 12(4) requires it, and an unexplained refusal reads as obstruction.")
 	return nil
@@ -416,7 +451,7 @@ func runSubjectRefuse(_ *cobra.Command, args []string) error {
 func runSubjectExport(_ *cobra.Command, args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
-	repo, closeFn, err := openSubjectRepo(ctx)
+	repo, audit, closeFn, err := openSubjectRepo(ctx)
 	if err != nil {
 		return err
 	}
@@ -433,9 +468,20 @@ func runSubjectExport(_ *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	// GitHub #961: recorded before anything is printed or written, and
+	// refused when it cannot be: a disclosure with no record is the gap.
+	if err := auditSubjectVerb(ctx, audit, "export", req.ID, map[string]any{
+		"items": len(exp.Items), "withheld": countWithheld(exp), "report_hash": hash}); err != nil {
+		return fmt.Errorf("export not written: %w", err)
+	}
 
 	if subjectOutPath != "" {
 		if err := os.WriteFile(subjectOutPath, blob, 0o600); err != nil {
+			// The disclosure was recorded but did not happen: say so in the
+			// trail too (review 32d6 F3).
+			if aerr := auditSubjectChange(ctx, audit, "export-undelivered", req.ID, map[string]any{"report_hash": hash}); aerr != nil {
+				return errors.Join(err, aerr)
+			}
 			return err
 		}
 		fmt.Printf("report written to %s\n", subjectOutPath)
@@ -579,7 +625,7 @@ func countWithheld(e *datasubject.Export) int {
 func runSubjectRequests(_ *cobra.Command, _ []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	repo, closeFn, err := openSubjectRepo(ctx)
+	repo, _, closeFn, err := openSubjectRepo(ctx) // lists ids and states only: not audited (§4.29)
 	if err != nil {
 		return err
 	}

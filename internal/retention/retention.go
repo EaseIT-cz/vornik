@@ -445,9 +445,12 @@ type Counts struct {
 	ChatSystemPrompts int
 	// LLMExchanges is the count of llm_exchanges rows whose execution no
 	// longer exists. Like StepPrompts, reference-bound, no horizon of its own.
-	LLMExchanges  int
-	Artifacts     int
-	ArtifactFiles int
+	LLMExchanges int
+	// LLMCallFailures is the count of llm_call_failures rows whose execution
+	// no longer exists (step 5f, GitHub #996).
+	LLMCallFailures int
+	Artifacts       int
+	ArtifactFiles   int
 	// TaskMessages is the count of rows pruned from task_messages
 	// by the independent prune. Zero when TaskMessagesDays is 0 or
 	// nothing matched.
@@ -1356,13 +1359,26 @@ func (s *Sweeper) run(ctx context.Context, p Policy, previewOnly bool) (Counts, 
 	//     foreign key, which SQLite does not enforce — is what removes the
 	//     rows whose execution step 5 (or any other path) deleted. Project-
 	//     agnostic: an orphan is an orphan whichever project owned it.
-	if n, err := s.pruneOrphanedLLMExchanges(ctx, previewOnly); err != nil {
+	if n, err := s.pruneExecutionOrphans(ctx, "llm_exchanges", previewOnly); err != nil {
 		s.warn("llm_exchanges", err)
 		if firstErr == nil {
 			firstErr = err
 		}
 	} else {
 		counts.LLMExchanges = n
+	}
+
+	// 5f. llm_call_failures — one row per failed model call of an execution
+	//     (GitHub #996, agent-quality benchmark design §12.46.6): code and
+	//     step only. The same rule as 5e: a row lives as long as its
+	//     execution, and this sweep removes the rows whose execution is gone.
+	if n, err := s.pruneExecutionOrphans(ctx, "llm_call_failures", previewOnly); err != nil {
+		s.warn("llm_call_failures", err)
+		if firstErr == nil {
+			firstErr = err
+		}
+	} else {
+		counts.LLMCallFailures = n
 	}
 
 	// 6. task_messages — independent prune, only when explicitly
@@ -2281,24 +2297,28 @@ func (s *Sweeper) pruneUnreferencedStepPrompts(ctx context.Context, previewOnly 
 	return int(n), nil
 }
 
-// llmExchangesOrphanedWhere selects exchanges whose execution row is gone.
-const llmExchangesOrphanedWhere = ` NOT EXISTS (SELECT 1 FROM executions e WHERE e.id = llm_exchanges.execution_id)`
+// executionOrphanedWhere selects a table's rows whose execution row is gone.
+// table is one of the constant names the sweep passes, never input.
+func executionOrphanedWhere(table string) string {
+	return ` NOT EXISTS (SELECT 1 FROM executions e WHERE e.id = ` + table + `.execution_id)`
+}
 
-// pruneOrphanedLLMExchanges is retention step 5e: reference-bound, on both
-// backends, guarded by to_regclass-free syntax so a database predating
-// migration 177 that somehow lacks the table fails loudly rather than
-// silently reporting zero.
-func (s *Sweeper) pruneOrphanedLLMExchanges(ctx context.Context, previewOnly bool) (int, error) {
+// pruneExecutionOrphans is retention steps 5e (llm_exchanges) and 5f
+// (llm_call_failures, GitHub #996): reference-bound, on both backends,
+// guarded by to_regclass-free syntax so a database that somehow lacks the
+// table fails loudly rather than silently reporting zero.
+func (s *Sweeper) pruneExecutionOrphans(ctx context.Context, table string, previewOnly bool) (int, error) {
+	where := executionOrphanedWhere(table)
 	if previewOnly {
 		var n int
-		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM llm_exchanges WHERE`+llmExchangesOrphanedWhere).Scan(&n); err != nil {
-			return 0, fmt.Errorf("count orphaned llm_exchanges: %w", err)
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table+` WHERE`+where).Scan(&n); err != nil {
+			return 0, fmt.Errorf("count orphaned %s: %w", table, err)
 		}
 		return n, nil
 	}
-	res, err := s.db.ExecContext(ctx, `DELETE FROM llm_exchanges WHERE`+llmExchangesOrphanedWhere)
+	res, err := s.db.ExecContext(ctx, `DELETE FROM `+table+` WHERE`+where)
 	if err != nil {
-		return 0, fmt.Errorf("delete orphaned llm_exchanges: %w", err)
+		return 0, fmt.Errorf("delete orphaned %s: %w", table, err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {

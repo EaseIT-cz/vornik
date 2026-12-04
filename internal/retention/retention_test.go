@@ -607,6 +607,8 @@ func TestSweep_OptInFieldsOffSkipsExtraQueries(t *testing.T) {
 	mock.ExpectQuery("SELECT COUNT.*FROM chat_system_prompts WHERE").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
 	// 5e — llm_exchanges whose execution is gone, always on (by reference, no horizon).
 	mock.ExpectQuery("SELECT COUNT.*FROM llm_exchanges WHERE NOT EXISTS").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
+	// 5f — llm_call_failures whose execution is gone (GitHub #996), the same rule.
+	mock.ExpectQuery("SELECT COUNT.*FROM llm_call_failures WHERE NOT EXISTS").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
 	// The expires_at sweep is ALWAYS-ON (TTL-verified-to-DELETE, §6.4), so even
 	// with MemoryChunksDays==0 project_memory_chunks IS queried — by expires_at,
 	// not by the created_at operator cap (which stays off).
@@ -662,6 +664,8 @@ func TestSweep_OptInFieldsOnIssuesExtraQueries(t *testing.T) {
 	mock.ExpectQuery("SELECT COUNT.*FROM chat_system_prompts WHERE").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
 	// 5e — llm_exchanges whose execution is gone, always on (by reference, no horizon).
 	mock.ExpectQuery("SELECT COUNT.*FROM llm_exchanges WHERE NOT EXISTS").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
+	// 5f — llm_call_failures whose execution is gone (GitHub #996), the same rule.
+	mock.ExpectQuery("SELECT COUNT.*FROM llm_call_failures WHERE NOT EXISTS").WillReturnRows(sqlmock.NewRows([]string{"n"}).AddRow(0))
 
 	// Opt-in prune queries, gated on TaskMessagesDays > 0 and
 	// MemoryChunksDays > 0.
@@ -1643,13 +1647,13 @@ func TestPruneOrphanedLLMExchanges(t *testing.T) {
 
 	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM llm_exchanges WHERE NOT EXISTS \(SELECT 1 FROM executions e WHERE e\.id = llm_exchanges\.execution_id\)`).
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(2))
-	n, err := s.pruneOrphanedLLMExchanges(context.Background(), true)
+	n, err := s.pruneExecutionOrphans(context.Background(), "llm_exchanges", true)
 	if err != nil || n != 2 {
 		t.Fatalf("preview = %d, %v; want 2 rows counted and no error", n, err)
 	}
 	mock.ExpectExec(`DELETE FROM llm_exchanges WHERE NOT EXISTS \(SELECT 1 FROM executions e WHERE e\.id = llm_exchanges\.execution_id\)`).
 		WillReturnResult(sqlmock.NewResult(0, 2))
-	n, err = s.pruneOrphanedLLMExchanges(context.Background(), false)
+	n, err = s.pruneExecutionOrphans(context.Background(), "llm_exchanges", false)
 	if err != nil || n != 2 {
 		t.Fatalf("apply = %d, %v; want 2 rows removed", n, err)
 	}
@@ -1658,6 +1662,36 @@ func TestPruneOrphanedLLMExchanges(t *testing.T) {
 	}
 	if evidenceTables["llm_exchanges"] {
 		t.Fatal("llm_exchanges must not be an evidence table: its rows are pruned by reference")
+	}
+}
+
+// TestPruneOrphanedLLMCallFailures996 — retention step 5f (GitHub #996):
+// a failed-call row lives exactly as long as its execution, on both backends.
+func TestPruneOrphanedLLMCallFailures996(t *testing.T) {
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
+	if err != nil {
+		t.Fatalf("sqlmock.New: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	s := New(db, zerolog.Nop())
+
+	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM llm_call_failures WHERE NOT EXISTS \(SELECT 1 FROM executions e WHERE e\.id = llm_call_failures\.execution_id\)`).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(2))
+	n, err := s.pruneExecutionOrphans(context.Background(), "llm_call_failures", true)
+	if err != nil || n != 2 {
+		t.Fatalf("preview = %d, %v; want 2 rows counted and no error", n, err)
+	}
+	mock.ExpectExec(`DELETE FROM llm_call_failures WHERE NOT EXISTS \(SELECT 1 FROM executions e WHERE e\.id = llm_call_failures\.execution_id\)`).
+		WillReturnResult(sqlmock.NewResult(0, 2))
+	n, err = s.pruneExecutionOrphans(context.Background(), "llm_call_failures", false)
+	if err != nil || n != 2 {
+		t.Fatalf("apply = %d, %v; want 2 rows removed", n, err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+	if evidenceTables["llm_call_failures"] {
+		t.Fatal("llm_call_failures must not be an evidence table: its rows are pruned by reference")
 	}
 }
 

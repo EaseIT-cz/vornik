@@ -52,13 +52,44 @@ edited after the run.
 
 ## 4. Run both arms
 
-Configure the bench daemon's agent model for the first arm, then run it;
-change the model, restart the bench daemon, run the second. Each run writes
-its journals under `./agentbench-runs` (`--out` moves it):
+**One command, when one endpoint serves both models.** When the bench
+daemon's agent endpoint (`VORNIK_BENCH_MODEL_ENDPOINT`, …/v1) serves both
+models, as a LiteLLM proxy or another gateway does, one command runs both
+arms and compares them:
 
 ```bash
-scripts/agentbench-reproduce.sh --arm baseline  --preregistration my-prereg.json --repeats 10
-scripts/agentbench-reproduce.sh --arm candidate --preregistration my-prereg.json --repeats 10
+export VORNIK_BENCH_MODEL_ENDPOINT=http://<gateway>/v1
+export VORNIK_BENCH_MODEL_API_KEY=<key, if the endpoint needs one>
+scripts/agentbench-reproduce.sh --compare-models <model-a> <model-b> \
+    --tasks <the task set, e.g. polyglot-go-python-v3-measure.json> --repeats 10 --out runs/compare
+```
+
+It checks that the endpoint serves both models, then, for each arm, pins
+every role of the bench swarm to that model, reloads the bench daemon,
+runs the arm, and restores the swarm file. After every batch it checks
+that the endpoint really served the pinned model, and stops if not. When
+both arms finish it runs `compare` and saves the result as `compare.txt`.
+Without `--preregistration` it writes one, sized from `--target-delta`
+(default 0.10). Unless you give `--sigma-d` and `--sigma-n` from your own
+noise floor, it borrows the noise measured on the v3 set and says so. To
+resume after an interruption, run the same command again with the same
+`--out`: finished batches are kept. After a hard kill, the swarm file is still pinned; restore it
+before other work:
+
+```bash
+vornikctl bench agent pin-swarm --swarm-file <bench config>/configs/swarms/dev-swarm.md \
+    --keep <out dir>/swarm.orig.md --restore
+vornikctl config reload
+```
+
+**By hand, when a server holds one model at a time.** Configure the bench
+daemon's agent model for the first arm and run it; change the model,
+restart the bench daemon (or the model server), and run the second. Each
+run writes its journals under `./agentbench-runs` (`--out` moves it):
+
+```bash
+scripts/agentbench-reproduce.sh --arm baseline  --preregistration my-prereg.json --repeats 10 --out runs/baseline
+scripts/agentbench-reproduce.sh --arm candidate --preregistration my-prereg.json --repeats 10 --out runs/candidate
 ```
 
 `--repeat-batch` splits a long pass into chunks that journal separately, and
@@ -67,15 +98,20 @@ script's header lists every option.
 
 ## 5. Read the result
 
+An arm is a directory of batch journals, one per task batch. Every reader
+takes them:
+
 ```bash
-vornikctl bench agent report  <journal>               # one arm's scoreboard
-vornikctl bench agent rollup  <journal>...            # cost, efficiency, accuracy, success rate
-vornikctl bench agent compare <journal-a> <journal-b> # the difference, or a refusal
+vornikctl bench agent report  <journal>                    # one batch's scoreboard
+vornikctl bench agent rollup  runs/baseline               # one arm: cost, efficiency, accuracy, success rate
+vornikctl bench agent compare runs/baseline runs/candidate # the difference, or a refusal
 ```
 
-`compare` refuses two arms that differ in more than the axis you
-pre-registered. A refusal is a result: it says the runs measured different
-things.
+`compare` merges each directory's journals first and refuses two arms that
+differ in more than the axis you pre-registered. A refusal is a result: it
+says the runs measured different things. Metric `acceptance_pass_rate`
+compares the share of task runs that pass the hidden tests;
+`task_success_rate` compares runs the workflow finished.
 
 ## What a comparison does not tell you
 

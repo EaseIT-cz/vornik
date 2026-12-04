@@ -1256,8 +1256,11 @@ type Server struct {
 	stepPromptRepo   persistence.StepPromptRepository
 	// llmExchangeRepo and exchangeRedactor are the recorder's store and
 	// redaction seam (chat_proxy_exchange.go); nil means no recording.
-	llmExchangeRepo  persistence.LLMExchangeRepository
-	exchangeRedactor ExchangeRedactor
+	llmExchangeRepo persistence.LLMExchangeRepository
+	// llmCallFailureRepo stores one row per failed model call of a checked
+	// execution (GitHub #996): code and step only, for every agent call.
+	llmCallFailureRepo persistence.LLMCallFailureRepository
+	exchangeRedactor   ExchangeRedactor
 	// aiDisclosure supplies the EU AI Act Art 50(1) notice for gateway
 	// providers marked as publication surfaces (G6 finding B). Nil makes any
 	// write to such a provider refuse — see agentPublicationRefusal.

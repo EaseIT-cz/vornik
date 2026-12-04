@@ -38,6 +38,14 @@ const (
 	NarrativeCollisionDeleted = "This record was removed in full; once your data was " +
 		"removed from it, it duplicated another record we already hold."
 
+	// NarrativeUnlinkedResidual — an internal log entry that mentions the
+	// subject but cannot be linked to them (GitHub #990, design §4.28.2
+	// item 4): not erased with the rest, purged on a fixed window.
+	NarrativeUnlinkedResidual = "This is an internal log entry that mentions you. It cannot be " +
+		"linked to you, so it was not erased with your other records. It is deleted automatically " +
+		"once it is older than the retention window, at least 180 days after it was written, or " +
+		"sooner by an operator. Only the operator sees it."
+
 	// NarrativeDeferred — named, never hidden. A subject told "erased" while records
 	// remain has been misled, which is worse than being told the work is unfinished.
 	NarrativeDeferred = "We could not safely remove your data from this record " +
@@ -173,6 +181,12 @@ func (r *ErasureResult) Narrative(plan *ErasurePlan) SubjectNarrative {
 			Outcome: NarrativeCollisionDeleted,
 		})
 	}
+	for _, a := range r.UnlinkableResiduals {
+		n.Entries = append(n.Entries, NarrativeEntry{
+			Table: LinkableTable(a.Table), RowID: a.RowID, What: describeResidual(a.Table),
+			Outcome: NarrativeUnlinkedResidual,
+		})
+	}
 	for _, a := range r.Deferred {
 		n.Entries = append(n.Entries, NarrativeEntry{
 			Table: a.Table, RowID: a.RowID, What: describeTable(a.Table),
@@ -191,10 +205,20 @@ func (r *ErasureResult) Narrative(plan *ErasurePlan) SubjectNarrative {
 // summarySentence refuses to claim completion that did not happen.
 func (r *ErasureResult) summarySentence() string {
 	if r.Complete() {
-		return fmt.Sprintf("Every record we identified was actioned: %d removed in full, "+
+		s := fmt.Sprintf("Every record we identified was actioned: %d removed in full, "+
 			"%d rewritten to remove your data while preserving other people's, and %d removed "+
 			"because they duplicated an existing record once your data was taken out.",
 			r.RowsDeleted, len(r.Redacted), len(r.CollisionDeleted))
+		if n := len(r.UnlinkableResiduals); n > 0 {
+			plural := "ies"
+			if n == 1 {
+				plural = "y"
+			}
+			s += fmt.Sprintf(" %d internal log entr%s that mention you could not be linked to you "+
+				"and remain until the retention purge deletes them, at least 180 days after each was "+
+				"written; each is listed with the records below.", n, plural)
+		}
+		return s
 	}
 	return fmt.Sprintf("This request is NOT yet complete. %d record(s) were removed in full "+
 		"and %d were rewritten, but %d could not be actioned automatically and %d failed with "+
@@ -204,6 +228,22 @@ func (r *ErasureResult) summarySentence() string {
 
 // describeTable renders a table name in terms a subject can act on, falling back to
 // the raw name rather than inventing a description for an unknown table.
+// residualDescriptions names the unlinkable audit tables in plain words
+// (GitHub #990).
+var residualDescriptions = map[string]string{
+	"memory_retrieval_audit": "a search the assistant ran over stored notes, whose query contains your name",
+	"autonomy_evaluations":   "the recorded reason for an automated decision, which contains your name",
+}
+
+// describeResidual is residualDescriptions with the raw table name as the
+// fallback, as describeTable does (review a8d6 F5).
+func describeResidual(table string) string {
+	if d, ok := residualDescriptions[table]; ok {
+		return d
+	}
+	return table
+}
+
 func describeTable(t LinkableTable) string {
 	if d, ok := linkableTables[t]; ok {
 		return d

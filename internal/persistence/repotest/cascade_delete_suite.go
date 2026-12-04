@@ -184,6 +184,10 @@ var cascadeChildSeeders = map[string]func(f *cascadeFixture, r cascadeRow) error
 			response_json, recorded_at)
 			VALUES ($1, $2, 's', $3, 'h', '{}', '{}', $4)`, r.id, r.exec, r.n%1_000_000_000, f.ts()) // seq is INTEGER on Postgres
 	},
+	"llm_call_failures": func(f *cascadeFixture, r cascadeRow) error { // GitHub #996
+		return f.exec(`INSERT INTO llm_call_failures (id, execution_id, step_id, error_code, recorded_at)
+			VALUES ($1, $2, 's', 'PROVIDER_ERROR', $3)`, r.id, r.exec, f.ts())
+	},
 	"corpus_epochs": func(f *cascadeFixture, r cascadeRow) error {
 		return f.exec(`INSERT INTO corpus_epochs (id, project_id, ingest_execution_id, created_at)
 			VALUES ($1, $2, $3, $4)`, r.id, r.project, r.exec, f.ts())

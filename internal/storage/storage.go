@@ -168,9 +168,12 @@ type Repositories struct {
 	// recorded at the chat proxy when the project opted in (llm-exchange
 	// record/replay design §3). Bodies are redacted by the recorder before
 	// they reach the store.
-	LLMExchanges  persistence.LLMExchangeRepository
-	JudgeVerdicts persistence.TaskJudgeVerdictRepository
-	PostMortems   persistence.TaskPostMortemRepository
+	LLMExchanges persistence.LLMExchangeRepository
+	// LLMCallFailures is one row per failed model call of an execution
+	// (GitHub #996): code and step only, written for every agent call.
+	LLMCallFailures persistence.LLMCallFailureRepository
+	JudgeVerdicts   persistence.TaskJudgeVerdictRepository
+	PostMortems     persistence.TaskPostMortemRepository
 	// Instincts backs the continuous-learning instinct layer
 	// (migrations 85/86). Wired on both backends; the extraction
 	// worker (internal/instinct) is gated behind instinct.enabled
@@ -555,6 +558,7 @@ func buildSQLiteRepositories(db *sql.DB) *Repositories {
 		StepOutcomes:         sqlite.NewExecutionStepOutcomeRepository(db),
 		StepPrompts:          sqlite.NewStepPromptRepository(db),
 		LLMExchanges:         sqlite.NewLLMExchangeRepository(db),
+		LLMCallFailures:      sqlite.NewLLMCallFailureRepository(db),
 		KnowledgeEntities:    sqlite.NewKnowledgeEntityRepository(db),
 		KnowledgeEdges:       sqlite.NewKnowledgeEdgeRepository(db),
 		EntityMentions:       sqlite.NewEntityMentionRepository(db),
@@ -780,6 +784,7 @@ func withPostgresRedactedStores(r *Repositories, dbtx persistence.DBTX) {
 	r.ToolAudit = postgres.NewToolAuditRepository(dbtx)
 	r.StepPrompts = postgres.NewStepPromptRepository(dbtx)
 	r.LLMExchanges = postgres.NewLLMExchangeRepository(dbtx)
+	r.LLMCallFailures = postgres.NewLLMCallFailureRepository(dbtx)
 }
 
 // OpenReadOnly connects and builds the repository set WITHOUT running

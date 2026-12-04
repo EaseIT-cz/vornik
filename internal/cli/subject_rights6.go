@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/subjectresolve"
 
@@ -162,12 +163,12 @@ func liftAffirmationLine(by string) string {
 // need only the store and run on either driver (GitHub #355); a verb whose
 // machinery is Postgres-only passes that machinery as pgOnly and is refused on
 // SQLite by name. The returned *sql.DB is the backend's handle.
-func openSubjectDB(ctx context.Context, verb, pgOnly string) (*subjectstore.Repository, *sql.DB, func(), error) {
+func openSubjectDB(ctx context.Context, verb, pgOnly string) (*subjectstore.Repository, *sql.DB, persistence.AdminAuditRepository, func(), error) {
 	repo, backend, err := openSubjectBackend(ctx, verb, pgOnly)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
-	return repo, backend.DB, func() { _ = backend.Close() }, nil
+	return repo, backend.DB, backendAudit(backend), func() { _ = backend.Close() }, nil
 }
 
 // openSubjectBackend is openSubjectDB returning the whole backend, for a verb
@@ -247,7 +248,7 @@ func runSubjectRestrict(_ *cobra.Command, args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	repo, _, closeFn, err := openSubjectDB(ctx, "subject restrict", "")
+	repo, _, audit, closeFn, err := openSubjectDB(ctx, "subject restrict", "")
 	if err != nil {
 		return err
 	}
@@ -285,6 +286,10 @@ func runSubjectRestrict(_ *cobra.Command, args []string) error {
 		return nil
 	}
 	if err := repo.CreateRestriction(ctx, res); err != nil {
+		return err
+	}
+	if err := auditSubjectChange(ctx, audit, "restrict", req.ID, map[string]any{
+		"restriction": res.ID, "subject": res.SubjectID, "rows_examined": rep.RowsExamined}); err != nil {
 		return err
 	}
 	fmt.Printf("\nrestriction %s in force for subject %s from %s\n",
@@ -356,6 +361,9 @@ func runSubjectLiftRestriction(_ *cobra.Command, args []string) error {
 		return err
 	}
 	if err := repo.SaveRestrictionLift(ctx, res); err != nil {
+		return err
+	}
+	if err := auditSubjectChange(ctx, backendAudit(backend), "lift-restriction", args[0], map[string]any{"restriction": res.ID}); err != nil {
 		return err
 	}
 	fmt.Printf("restriction %s on subject %s lifted at %s\n", res.ID, res.SubjectID, res.LiftedAt.Format(time.RFC3339))
@@ -434,7 +442,7 @@ func runSubjectRectify(_ *cobra.Command, args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Second)
 	defer cancel()
-	repo, db, closeFn, err := openSubjectDB(ctx, "subject rectify",
+	repo, db, audit, closeFn, err := openSubjectDB(ctx, "subject rectify",
 		"Art 16 rectification (the chunk redactor with re-embed and the entity rectifier)")
 	if err != nil {
 		return err
@@ -445,7 +453,14 @@ func runSubjectRectify(_ *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	return rectifyRequest(ctx, repo, db, req, correction, subjectRectifyReviewer)
+	// GitHub #961: recorded completed or not, since chunks a partial run
+	// rewrote stay rewritten (review 32d6 F1); the correction's text is never
+	// recorded, only that it ran.
+	rectErr := rectifyRequest(ctx, repo, db, req, correction, subjectRectifyReviewer)
+	if err := auditSubjectChange(ctx, audit, "rectify", req.ID, map[string]any{"completed": rectErr == nil}); err != nil {
+		return errors.Join(rectErr, err)
+	}
+	return rectErr
 }
 
 // rectifyRequest is runSubjectRectify after the database is open: plan, review,

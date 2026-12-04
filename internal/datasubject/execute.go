@@ -145,6 +145,13 @@ type ErasureResult struct {
 	SubjectID string `json:"subject_id"`
 	RequestID string `json:"request_id"`
 
+	// UnlinkableResiduals are the recall queries and autonomy decisions that
+	// mention the subject (GitHub #990, GDPR design §4.28.2 item 4). They
+	// cannot be linked, so erasure does not reach them; each is named here
+	// and in the narrative, and they are purged on tool_audit_log's window
+	// (180-day floor) or removed by hand. Not a failure: Complete ignores them.
+	UnlinkableResiduals []UnlinkableResidual `json:"unlinkable_residuals,omitempty"`
+
 	// RowsDeleted counts rows actually removed. Deferred and failed rows are
 	// never included.
 	RowsDeleted int `json:"rows_deleted"`
@@ -435,4 +442,12 @@ func (e *Executor) applyDelete(ctx context.Context, a Action, res *ErasureResult
 	}
 	res.RowsDeleted++
 	res.Deleted = append(res.Deleted, DeletedRecord{Table: a.Table, RowID: a.RowID})
+}
+
+// UnlinkableResidual is one audit row that mentions the subject but cannot be
+// linked to them (GitHub #990): its table, id and project, never its text.
+type UnlinkableResidual struct {
+	Table     string `json:"table"`
+	RowID     string `json:"row_id"`
+	ProjectID string `json:"project_id"`
 }

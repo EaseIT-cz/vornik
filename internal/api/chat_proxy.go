@@ -411,6 +411,7 @@ func (s *Server) serveBufferedChat(w http.ResponseWriter, r *http.Request, call 
 			Int("message_count", len(req.Messages)).
 			Int("tool_count", len(req.Tools)).
 			Msg("chat proxy: provider returned nil response")
+		s.recordCallFailure(call.ctx, r, call.executionID, "PROVIDER_ERROR") // GitHub #996
 		call.dialect.errorReply(w, http.StatusBadGateway, "PROVIDER_ERROR", "provider returned nil response")
 		return
 	}
@@ -700,6 +701,7 @@ func (s *Server) replyChatProviderError(w http.ResponseWriter, r *http.Request, 
 	// routing info, account names, and occasionally credentials from
 	// misconfigured auth middleware.
 	status, code, msg := providerErrorReply(err)
+	s.recordCallFailure(ctx, r, executionID, code) // GitHub #996
 	s.logger.Warn().Err(err).
 		Str("client_model", req.Model).
 		Str("code", code).

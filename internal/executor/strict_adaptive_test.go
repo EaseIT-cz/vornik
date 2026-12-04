@@ -512,7 +512,7 @@ func TestResumeAfterChildren_PublishSystemStepRuns(t *testing.T) {
 	assert.Eventually(t, func() bool {
 		task, _ := tr.Get(context.Background(), parentID)
 		return task != nil && task.Status == persistence.TaskStatusCompleted
-	}, 2*time.Second, 10*time.Millisecond,
+	}, 15*time.Second, 10*time.Millisecond, // 2 s timed out on a loaded CI VM, 2026-12-03
 		"resumed parent must reach COMPLETED via publish→done")
 
 	assert.Equal(t, int32(1), publish.calls.Load(),

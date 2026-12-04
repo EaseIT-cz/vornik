@@ -57,13 +57,16 @@ type requestStore interface {
 func runSubjectExtend(_ *cobra.Command, args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	repo, closeFn, err := openSubjectRepo(ctx)
+	repo, audit, closeFn, err := openSubjectRepo(ctx)
 	if err != nil {
 		return err
 	}
 	defer closeFn()
 	req, err := extendRequest(ctx, repo, args[0], subjectExtendReason, subjectExtendNotifiedAt, time.Now().UTC())
 	if err != nil {
+		return err
+	}
+	if err := auditSubjectChange(ctx, audit, "extend", req.ID, nil); err != nil {
 		return err
 	}
 	fmt.Printf("request %s extended: deadline %s (subject told %s)\n", req.ID,

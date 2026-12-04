@@ -57,7 +57,7 @@ set -euo pipefail
 
 TASKS="internal/agentbench/tasksets/dev-swarm-tasks-v1.json"
 PROJECT="agentbench"; SWARM="dev-swarm"
-ARM=""; PREREG=""; POLICY=""; GOLD=""; RUNS=3; REPEATS=1; BATCH=3; RBATCH=0; BUDGET=0
+ARM=""; PREREG=""; POLICY=""; GOLD=""; RUNS=3; REPEATS=1; BATCH=3; RBATCH=0; BUDGET=0; UPSTREAM_RETRIES=2
 # Task batching for a SCORED ARM. A 30-task arm is ~7h and, unbatched, journals
 # once at the very end — an interruption at hour six lost everything, twice, on
 # 2026-08-28. Batching by task caps that loss to one batch, which is what the
@@ -106,6 +106,8 @@ DAEMON_BINARY="${VORNIK_BENCH_BINARY:-$HOME/.local/bin/vornik-enterprise-bench}"
 DAEMON_CONFIG="${VORNIK_BENCH_CONFIG:-$HOME/.config/vornik-bench/config.yaml}"
 WORKSPACE="${VORNIK_BENCH_WORKSPACE:-$HOME/.local/share/vornik-bench/workspaces/agentbench}"
 
+ORIG_ARGS=("$@")
+OUT_GIVEN=""; CMP_A=""; CMP_B=""; EXPECT_MODEL=""; PINNED_SHA=""; CMP_DELTA="0.10"; CMP_SIGMA_D=""; CMP_SIGMA_N=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --smoke)           MODE="smoke"; shift ;;
@@ -126,12 +128,23 @@ while [ $# -gt 0 ]; do
         --repeats)         REPEATS="$2"; shift 2 ;;
         --repeat-batch)    RBATCH="$2"; shift 2 ;;
         --budget-tokens)   BUDGET="$2"; shift 2 ;;
+        --upstream-retries) UPSTREAM_RETRIES="$2"; shift 2 ;;
         --project)         PROJECT="$2"; shift 2 ;;
         --swarm)           SWARM="$2"; shift 2 ;;
         --daemon-binary)   DAEMON_BINARY="$2"; shift 2 ;;
         --daemon-config)   DAEMON_CONFIG="$2"; shift 2 ;;
         --workspace)       WORKSPACE="$2"; shift 2 ;;
-        --out)             OUTDIR="$2"; shift 2 ;;
+        --out)             OUTDIR="$2"; OUT_GIVEN=1; shift 2 ;;
+        # Two-model comparison (GitHub #1000, public agent benchmark design
+        # §7.5). The compare mode re-runs this script once per arm with
+        # --expect-model; every other option passes through.
+        --compare-models)  [ $# -ge 3 ] || { echo "--compare-models needs two model ids" >&2; exit 2; }
+                           CMP_A="$2"; CMP_B="$3"; shift 3 ;;
+        --expect-model)    EXPECT_MODEL="$2"; shift 2 ;;
+        --pinned-swarm-sha256) PINNED_SHA="$2"; shift 2 ;;
+        --target-delta)    CMP_DELTA="$2"; shift 2 ;;
+        --sigma-d)         CMP_SIGMA_D="$2"; shift 2 ;;
+        --sigma-n)         CMP_SIGMA_N="$2"; shift 2 ;;
         *) echo "unknown flag: $1" >&2; exit 2 ;;
     esac
 done
@@ -222,6 +235,82 @@ command -v "$VORNIKCTL" >/dev/null || fail "vornikctl not found: $VORNIKCTL (set
       go build -o /tmp/vornikctl ./cmd/vornikctl
       export VORNIK_CTL=/tmp/vornikctl
   Without this the run dies partway through on 'unknown flag: --project'."
+
+# TWO-MODEL COMPARISON (GitHub #1000, public agent benchmark design §7.5).
+# Each arm pins every role of the bench swarm to its model, reloads, probes
+# the endpoint, and runs through this script's ordinary path (all of the
+# preflight below) with --expect-model; the swarm file is restored at exit.
+if [ -n "$CMP_A" ]; then
+    [ -n "$CMP_B" ] || fail "--compare-models needs two model ids"
+    [ "$CMP_A" != "$CMP_B" ] || fail "--compare-models was given $CMP_A twice: a comparison needs two models"
+    [ -n "${VORNIK_BENCH_MODEL_ENDPOINT:-}" ] || fail "--compare-models needs VORNIK_BENCH_MODEL_ENDPOINT, the bench daemon's agent endpoint (…/v1)"
+    [ -z "$ARM" ] || fail "--compare-models names its own arms; drop --arm"
+    SWARM_FILE="$(dirname "$DAEMON_CONFIG")/configs/swarms/$SWARM.md"
+    [ -f "$SWARM_FILE" ] || fail "swarm file not found: $SWARM_FILE (from --daemon-config and --swarm)"
+    # Required, not defaulted: a resumed run must find the same directory, and a
+    # timestamped default would start over while the message says it resumes.
+    [ -n "$OUT_GIVEN" ] || fail "--compare-models needs --out <dir>: re-running with the same --out resumes"
+    mkdir -p "$OUTDIR"
+    KEEP="$OUTDIR/swarm.orig.md"
+    export VORNIK_CTL="$VORNIKCTL"
+    arm_name() { printf 'cmp-%s' "$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '-')"; }
+    ARM_A=$(arm_name "$CMP_A"); ARM_B=$(arm_name "$CMP_B")
+    [ "$ARM_A" != "$ARM_B" ] || fail "the two model ids map to one arm name ($ARM_A)"
+
+    # The arms reuse every option but these, which the mode sets itself.
+    PASS=(); i=0
+    while [ $i -lt ${#ORIG_ARGS[@]} ]; do
+        case "${ORIG_ARGS[$i]}" in
+            --compare-models) i=$((i+3)) ;;
+            --target-delta|--sigma-d|--sigma-n|--out|--preregistration|--arm) i=$((i+2)) ;;
+            *) PASS+=("${ORIG_ARGS[$i]}"); i=$((i+1)) ;;
+        esac
+    done
+
+    echo ">> compare: $CMP_A vs $CMP_B on $(basename "$TASKS"), results in $OUTDIR"
+    for m in "$CMP_A" "$CMP_B"; do
+        "$VORNIKCTL" bench agent probe-model --endpoint "$VORNIK_BENCH_MODEL_ENDPOINT" --model "$m" \
+            || fail "the endpoint cannot serve $m; nothing has run"
+    done
+    if [ -z "$PREREG" ]; then
+        PREREG="$OUTDIR/prereg.json"
+        [ -f "$PREREG" ] || "$VORNIKCTL" bench agent comparison-preregistration \
+            --arms "$ARM_A,$ARM_B" --tasks "$TASKS" --repeats "$REPEATS" --target-delta "$CMP_DELTA" \
+            ${CMP_SIGMA_D:+--sigma-d "$CMP_SIGMA_D"} ${CMP_SIGMA_N:+--sigma-n "$CMP_SIGMA_N"} --out "$PREREG" \
+            || fail "could not write the pre-registration"
+    fi
+
+    reload_checked() {
+        "$VORNIKCTL" config reload >/dev/null || return 1
+        "$VORNIKCTL" config reload-status --json | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(1 if d.get("has_errors") or d.get("blocked") else 0)'
+    }
+    restore_swarm() {
+        [ -f "$KEEP" ] || return 0
+        "$VORNIKCTL" bench agent pin-swarm --swarm-file "$SWARM_FILE" --keep "$KEEP" --restore \
+            && reload_checked && echo "   swarm file restored and reloaded"
+    }
+    trap restore_swarm EXIT
+    trap 'exit 130' INT TERM
+
+    for pair in "$ARM_A=$CMP_A" "$ARM_B=$CMP_B"; do
+        arm="${pair%%=*}"; model="${pair#*=}"
+        echo ">> arm $arm: pin every role to $model"
+        sha=$("$VORNIKCTL" bench agent pin-swarm --swarm-file "$SWARM_FILE" --keep "$KEEP" --model "$model") \
+            || fail "could not pin the swarm"
+        reload_checked || fail "the bench daemon did not reload the pinned swarm cleanly (vornikctl config reload-status)"
+        "$VORNIKCTL" bench agent probe-model --endpoint "$VORNIK_BENCH_MODEL_ENDPOINT" --model "$model" \
+            || fail "the endpoint stopped serving $model"
+        # AGENTBENCH_ARM_RUNNER is a test seam (scripts/agentbench-compare-models_test.sh):
+        # it replaces this script's own per-arm run with a recording stub.
+        ${AGENTBENCH_ARM_RUNNER:-bash "$0"} "${PASS[@]}" --arm "$arm" --preregistration "$PREREG" --out "$OUTDIR/$arm" \
+            --expect-model "$model" --pinned-swarm-sha256 "$sha" \
+            || fail "arm $arm failed; re-run the same command: finished batches are kept"
+        restore_swarm || fail "could not restore $SWARM_FILE from $KEEP"
+    done
+    echo ">> compare"
+    "$VORNIKCTL" bench agent compare "$OUTDIR/$ARM_A" "$OUTDIR/$ARM_B" | tee "$OUTDIR/compare.txt"
+    exit "${PIPESTATUS[0]}"
+fi
 
 echo ">> preflight"
 
@@ -804,8 +893,24 @@ JOURNALS=(); DONE_CHUNKS=0
 # its arm key is not PARTIAL. A PARTIAL journal is moved aside and re-run: the
 # closing merge refuses it, and skipping it stopped arm C after the whole
 # warm-up pass (GitHub #924).
-journal_usable() { [ -f "$1" ] && python3 -c 'import json,sys; sys.exit(1 if json.load(open(sys.argv[1])).get("manifest",{}).get("armPartial") else 0)' "$1" 2>/dev/null; }
-set_aside_partial() { [ -f "$1" ] || return 0; local to; to="$1.partial-$(date +%s)"; mv "$1" "$to"; echo "   $2: journal unusable (PARTIAL arm key or unreadable), moved to $to; re-running"; }
+# wrong_model <journal>: exit 0 when the journal records a pinned model
+# (--expect-model, GitHub #1000) and a role was served another. Such a batch
+# is kept as evidence and counted as an attempted run; compare refuses it
+# from its own pinned model whatever it is called (public benchmark design §7.5).
+wrong_model() { python3 -c 'import json,sys; m=json.load(open(sys.argv[1])).get("manifest",{}); pin=m.get("pinnedModel"); sys.exit(0 if pin and any(v!=pin for v in (m.get("arm",{}).get("models") or {}).values()) else 1)' "$1" 2>/dev/null; }
+# An upstream outage is a named fault (GitHub #996, agent-quality benchmark
+# design §12.46.6): a MEASURED batch whose journal records upstream errors
+# (rate limit, provider error, open circuit) is set aside as
+# <batch>-<time>.upstream.json and re-run, at most --upstream-retries times.
+# The set-aside files on disk are the count, so a resumed run keeps it. A
+# batch still affected after the last retry is kept and flagged, never
+# dropped; a warm-up batch is never re-run (its learning is already applied).
+has_upstream() { python3 -c 'import json,sys; sys.exit(0 if any(r.get("upstreamErrors") for r in (json.load(open(sys.argv[1])).get("taskRuns") or [])) else 1)' "$1" 2>/dev/null; }
+upstream_tries() { local n=0 f; for f in "${1%.json}"-*.upstream.json; do [ -e "$f" ] && n=$((n+1)); done; echo "$n"; }
+upstream_retry_due() { [ "${PHASE:-}" != warmup ] && [ -f "$1" ] && has_upstream "$1" && [ "$(upstream_tries "$1")" -lt "$UPSTREAM_RETRIES" ]; }
+journal_usable() { [ -f "$1" ] && ! wrong_model "$1" && ! upstream_retry_due "$1" && python3 -c 'import json,sys; sys.exit(1 if json.load(open(sys.argv[1])).get("manifest",{}).get("armPartial") else 0)' "$1" 2>/dev/null; }
+set_aside_partial() { [ -f "$1" ] || return 0; local to; if wrong_model "$1"; then to="${1%.json}-$(date +%s)-$$-$RANDOM.wrong-model.json"; mv "$1" "$to"; echo "   $2: a role was served another model than the pin; kept as $to; re-running"; return 0; fi; if upstream_retry_due "$1"; then to="${1%.json}-$(date +%s)-$$-$RANDOM.upstream.json"; mv "$1" "$to"; echo "   $2: upstream errors (a named fault), kept as $to; re-run $(upstream_tries "$1") of $UPSTREAM_RETRIES"; return 0; fi; to="$1.partial-$(date +%s)"; mv "$1" "$to"; echo "   $2: journal unusable (PARTIAL arm key or unreadable), moved to $to; re-running"; }
+flag_upstream() { [ "${PHASE:-}" != warmup ] && has_upstream "$1" && echo "   $2: upstream errors remain after $(upstream_tries "$1") re-run(s); kept and flagged"; return 0; }
 for ((c=0; c<NCHUNK; c++)); do
     # The last chunk carries the remainder, so --repeats 10 --repeat-batch 3
     # is 3+3+3+1 rather than 3+3+3+3 = 12 runs nobody asked for.
@@ -873,6 +978,7 @@ for ((c=0; c<NCHUNK; c++)); do
             JOURNALS+=("$TBJOURNAL")
             if journal_usable "$TBJOURNAL"; then
                 echo "   task batch $tb: already journaled, skipping"
+                flag_upstream "$TBJOURNAL" "task batch $tb"
                 continue
             fi
             set_aside_partial "$TBJOURNAL" "task batch $tb"
@@ -897,9 +1003,17 @@ print('   task batch $tb:', ', '.join(x['id'] for x in t[$tb*$TBATCH:($tb+1)*$TB
                 ${CALIBRATION:+--calibration "$CALIBRATION"} \
                 --arm "$ARM" --run-id "$ARM-c$c-tb$tb-$(date -u +%s)" --repeats "$THIS" \
                 --repeat-offset "$ROFFSET" \
+                ${EXPECT_MODEL:+--expect-model "$EXPECT_MODEL"} ${PINNED_SHA:+--pinned-swarm-sha256 "$PINNED_SHA"} \
                 --journal "$TBJOURNAL" || fail "chunk $c task batch $tb failed. Fix, then
   re-run: completed batches are skipped, so only batch $tb and later are repeated."
             echo "   task batch $tb: journaled"
+            # GitHub #996: an upstream outage re-runs this batch (the loop's
+            # next pass sets the journal aside), up to --upstream-retries.
+            if upstream_retry_due "$TBJOURNAL"; then
+                tb=$((tb - 1))
+                continue
+            fi
+            flag_upstream "$TBJOURNAL" "task batch $tb"
             # The blackbox arms' auto mode (GitHub #809): during the warm-up
             # pass, after every AUTOPILOT_EVERY task batches. VORNIK_API_KEY
             # must be the bench daemon's admin key.
@@ -929,6 +1043,7 @@ print('   task batch $tb:', ', '.join(x['id'] for x in t[$tb*$TBATCH:($tb+1)*$TB
         ${CALIBRATION:+--calibration "$CALIBRATION"} \
         --arm "$ARM" --run-id "$ARM-c$c-$(date -u +%s)" --repeats "$THIS" \
         --repeat-offset "$ROFFSET" \
+        ${EXPECT_MODEL:+--expect-model "$EXPECT_MODEL"} ${PINNED_SHA:+--pinned-swarm-sha256 "$PINNED_SHA"} \
         --journal "$JOURNAL" || fail "chunk $c failed. Fix, then re-run: completed chunks
   are skipped, so only chunk $c and later are repeated."
     fi

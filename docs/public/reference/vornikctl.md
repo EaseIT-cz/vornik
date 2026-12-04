@@ -242,13 +242,40 @@ vornikctl bench agent calibrate <journal>... [flags]
 
 Diff two runs, refusing incomparable arms
 
+Each argument is one journal, or a directory of one arm's batch journals,
+which are merged first (refusing batches of different arms). A journal that
+records a pinned model is refused when a role was served another model.
+
 ```
-vornikctl bench agent compare <journal-a> <journal-b> [flags]
+vornikctl bench agent compare <journal-or-dir-a> <journal-or-dir-b> [flags]
 ```
 
 | Flag | Default | Description |
 |---|---|---|
 | `--json` | `false` | emit JSON instead of a table |
+
+## vornikctl bench agent comparison-preregistration
+
+Write the pre-registration for a two-model comparison
+
+Writes a comparison pre-registration for two arms that differ only in their
+model: metric acceptance_pass_rate, axis models, the pairs needed for
+--target-delta. Without --sigma-d and --sigma-n it inherits the noise of the
+v10 calibration on the v3 measured set and says so in its rationale.
+
+```
+vornikctl bench agent comparison-preregistration [flags]
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--arms` | `[]` | the two arm names, comma-separated |
+| `--out` | `prereg.json` | where to write it |
+| `--repeats` | `1` | runs per task in each arm |
+| `--sigma-d` | `0` | your measured paired noise (0: inherit, see help) |
+| `--sigma-n` | `0` | the pairs sigma-d was measured over |
+| `--target-delta` | `0.1` | the difference in pass rate worth detecting |
+| `--tasks` |  | the task set the arms run |
 
 ## vornikctl bench agent freeze
 
@@ -357,6 +384,47 @@ vornikctl bench agent noise-floor <same-config-journal-a> <same-config-journal-b
 |---|---|---|
 | `--out` | `noise-floor.json` | where to write the immutable noise-floor artifact |
 
+## vornikctl bench agent pin-swarm
+
+Pin every role of a swarm file to one model, or restore the original
+
+Writes the swarm file with every role's model set to --model and its
+modelFallback and modelTier removed, so a comparison arm runs exactly one
+model. The original is kept at --keep; --restore writes it back.
+
+It is stateless: it refuses a swarm file that is neither the kept original
+nor the pin it would write, so a hand edit or another arm's pin is never
+overwritten. It prints the pinned file's sha256.
+
+```
+vornikctl bench agent pin-swarm [flags]
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--keep` |  | where the original is kept (required) |
+| `--model` |  | the model every role is pinned to |
+| `--restore` | `false` | write the kept original back and remove it |
+| `--swarm-file` |  | the bench swarm file to pin (required) |
+
+## vornikctl bench agent probe-model
+
+Check that an OpenAI-compatible endpoint lists and serves a model
+
+GET <endpoint>/models must list --model, and one short completion must
+answer under that id: a router that lists a model it cannot serve now
+fails here, before a comparison arm spends hours on it. The key is read
+from VORNIK_BENCH_MODEL_API_KEY, as bench agent bare reads it.
+
+```
+vornikctl bench agent probe-model [flags]
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--endpoint` |  | OpenAI-compatible endpoint (…/v1) |
+| `--model` |  | the model id to probe |
+
 ## vornikctl bench agent release-preregistration
 
 Derive the shared release pre-registration from reviewed gate artifacts
@@ -422,7 +490,7 @@ Several journals are merged before rolling up, and merging REFUSES arms
 that disagree — a batched pass is one experiment or it is not a pass.
 
 ```
-vornikctl bench agent rollup <journal>... [flags]
+vornikctl bench agent rollup <journal-or-dir>... [flags]
 ```
 
 | Flag | Default | Description |
@@ -447,6 +515,7 @@ vornikctl bench agent run [flags]
 | `--daemon-binary` |  | path to the daemon binary under test; hashed into the arm key so a release change refuses comparison instead of silently producing one |
 | `--daemon-config` |  | path to the config the daemon reads; hashed into the arm key |
 | `--database` |  | target database |
+| `--expect-model` |  | the model every role is pinned to: recorded in the journal, and the run fails after writing it when a role was served another model |
 | `--gate-policy` |  | release gate policy pinned by the pre-registration |
 | `--gold` |  | pinned gold manifest; omit to run only the probes that need none |
 | `--i-know-this-is-unreproducible` | `false` | score with a dirty or unstamped harness. The resulting figures cannot be regenerated from any commit and must not be published |
@@ -454,6 +523,7 @@ vornikctl bench agent run [flags]
 | `--journal` | `journal.json` | where to write the run journal |
 | `--noise-floor` |  | release noise-floor artifact pinned by the pre-registration |
 | `--phase` |  | "warmup" for a learning study's warm-up pass: journaled, and refused by every scoring reader unless --include-warmup |
+| `--pinned-swarm-sha256` |  | the pinned swarm file's sha256 (from bench agent pin-swarm), recorded in the journal |
 | `--preregistration` |  | REQUIRED: committed manifest stating the run kind, arms, metric, intended delta and computed n. A comparison (the default) names two or more arms; a calibration or noise_floor pass names one and declares no sigma. --arm must be a declared arm |
 | `--project` |  | project to run in |
 | `--published-task-set` | `false` | deprecated, does nothing: every task set is published, and a gate run records that itself |

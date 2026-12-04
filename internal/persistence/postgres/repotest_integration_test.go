@@ -1356,6 +1356,13 @@ func TestTaskCredential_PostgresContract(t *testing.T) {
 	repotest.RunTaskCredentialSuite(t, NewTaskCredentialRepository(db.DB), NewTaskRepository(db.DB))
 }
 
+// TestLLMCallFailure_PostgresContract — the same contract on the production
+// lane (GitHub #996).
+func TestLLMCallFailure_PostgresContract(t *testing.T) {
+	db := newIntegrationDB(t)
+	repotest.RunLLMCallFailureSuite(t, NewLLMCallFailureRepository(db.DB), NewExecutionRepository(db.DB), NewTaskRepository(db.DB))
+}
+
 // TestLLMExchange_PostgresContract — the same contract on the production lane.
 func TestLLMExchange_PostgresContract(t *testing.T) {
 	db := newIntegrationDB(t)

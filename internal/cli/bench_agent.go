@@ -117,7 +117,7 @@ var benchAgentReportCmd = &cobra.Command{
 }
 
 var benchAgentRollupCmd = &cobra.Command{
-	Use:   "rollup <journal>...",
+	Use:   "rollup <journal-or-dir>...",
 	Short: "Print the customer figures: cost, efficiency, accuracy, success rate",
 	Long: "Print the customer figures for one run, or for several batches of one run.\n\n" +
 		"Several journals are merged before rolling up, and merging REFUSES arms\n" +
@@ -166,10 +166,13 @@ var benchAgentTaskSetHashCmd = &cobra.Command{
 }
 
 var benchAgentCompareCmd = &cobra.Command{
-	Use:   "compare <journal-a> <journal-b>",
+	Use:   "compare <journal-or-dir-a> <journal-or-dir-b>",
 	Short: "Diff two runs, refusing incomparable arms",
-	Args:  cobra.ExactArgs(2),
-	RunE:  runBenchAgentCompare,
+	Long: "Each argument is one journal, or a directory of one arm's batch journals,\n" +
+		"which are merged first (refusing batches of different arms). A journal that\n" +
+		"records a pinned model is refused when a role was served another model.",
+	Args: cobra.ExactArgs(2),
+	RunE: runBenchAgentCompare,
 }
 
 var benchAgentCalibrateCmd = &cobra.Command{
@@ -720,6 +723,10 @@ func runBenchAgentRun(cmd *cobra.Command, _ []string) error {
 
 	stampObservedModels(cmd.Context(), store, &journal)
 	stampObservedAgentImages(cmd.Context(), store, &journal)
+	// GitHub #1000: the pin is recorded, and a mismatch is reported after
+	// the journal is written, so the evidence is kept.
+	pinErr := stampPin(&journal, benchAgentExpectModel, benchAgentPinnedSwarmSHA256)
+	stampCallFailures(cmd.Context(), store, &journal)
 
 	f, err := os.Create(filepath.Clean(benchAgentJournalPath))
 	if err != nil {
@@ -731,7 +738,7 @@ func runBenchAgentRun(cmd *cobra.Command, _ []string) error {
 	}
 
 	reportRunWritten(cmd, journal)
-	return nil
+	return pinErr
 }
 
 // reportRunWritten prints the warning BEFORE the confirmation, so a degraded
@@ -790,6 +797,25 @@ func stampObservedModels(ctx context.Context, store *agentbench.SQLTraceStore, j
 	journal.Manifest.Arm.Models = observed
 	journal.Manifest.ArmKey = journal.Manifest.Arm.Key()
 	journal.Manifest.ArmPartial = journal.Manifest.Arm.Partial()
+}
+
+// stampCallFailures gives each task run its own executions' failed model
+// calls, split into upstream and other codes (GitHub #996, design §12.46.6).
+// A store without the record (an older bench daemon) leaves the manifest's
+// CallFailuresExamined false, so the journal says the counts were not read.
+func stampCallFailures(ctx context.Context, store *agentbench.SQLTraceStore, journal *agentbench.Journal) {
+	for i := range journal.TaskRuns {
+		counts, err := store.CallFailures(ctx, journal.TaskRuns[i].ExecutionIDs)
+		if err != nil {
+			for j := range journal.TaskRuns {
+				journal.TaskRuns[j].UpstreamErrors, journal.TaskRuns[j].OtherCallErrors = nil, nil
+			}
+			journal.Manifest.CallFailuresExamined = false
+			return
+		}
+		journal.TaskRuns[i].UpstreamErrors, journal.TaskRuns[i].OtherCallErrors = agentbench.ClassifyCallFailures(counts)
+	}
+	journal.Manifest.CallFailuresExamined = true
 }
 
 // stampObservedAgentImages fills the arm from immutable runtime IDs persisted
@@ -1276,7 +1302,9 @@ func printScoreCoverage(w io.Writer, scores []agentbench.TaskScore) {
 func loadMergedJournal(cmd *cobra.Command, paths []string) (agentbench.Journal, error) {
 	journals := make([]agentbench.Journal, 0, len(paths))
 	for _, path := range paths {
-		loaded, err := loadJournal(path)
+		// A path may be an arm's directory of batch journals, and a pinned
+		// journal is re-checked against its pin (GitHub #1000).
+		loaded, err := loadComparedArm(path)
 		if err != nil {
 			return agentbench.Journal{}, err
 		}
@@ -1331,6 +1359,7 @@ func runBenchAgentRollup(cmd *cobra.Command, args []string) error {
 	}
 	_, _ = fmt.Fprintf(w, "workspace\t%s\n", workspaceLine(j))
 	_, _ = fmt.Fprintf(w, "acceptance\t%s\n", acceptanceLine(j))
+	_, _ = fmt.Fprintf(w, "call failures\t%s\n", callFailuresLine(j)) // GitHub #996
 	for _, class := range []agentbench.FailureClass{
 		agentbench.FailureTask, agentbench.FailureContextOverflow,
 		agentbench.FailureInfra, agentbench.FailureHarness,
@@ -1459,11 +1488,11 @@ func taskSetCutLine(m agentbench.RunManifest) string {
 }
 
 func runBenchAgentCompare(cmd *cobra.Command, args []string) error {
-	a, err := loadJournal(args[0])
+	a, err := loadComparedArm(args[0])
 	if err != nil {
 		return err
 	}
-	b, err := loadJournal(args[1])
+	b, err := loadComparedArm(args[1])
 	if err != nil {
 		return err
 	}
@@ -1503,7 +1532,7 @@ func runBenchAgentCompare(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
-	observed, label, err := rollupMetricDelta(metricA, ra, rb)
+	observed, label, err := compareMetricDelta(metricA, a, b, ra, rb)
 	if err != nil {
 		return err
 	}
@@ -1522,6 +1551,9 @@ func runBenchAgentCompare(cmd *cobra.Command, args []string) error {
 func printAcceptanceComparison(cmd *cobra.Command, armA string, a agentbench.Journal, armB string, b agentbench.Journal) {
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "acceptance (descriptive, not a gate):\n  %s: %s\n  %s: %s\n",
 		armA, acceptanceLine(a), armB, acceptanceLine(b))
+	// GitHub #996: the endpoint's reliability beside the result.
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "call failures:\n  %s: %s\n  %s: %s\n",
+		armA, callFailuresLine(a), armB, callFailuresLine(b))
 }
 
 func runBenchAgentCalibrate(cmd *cobra.Command, args []string) error {

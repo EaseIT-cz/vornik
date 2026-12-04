@@ -47,6 +47,20 @@ own work. A score the system under test authors is refused as a gate metric.
    shows as a worse next row. `make lint` fails a change that edits or
    removes a published row of [results.md](results.md).
 
+## An endpoint outage is not the model's failure
+
+A run whose model calls hit a rate limit, a provider error or an open
+circuit breaker is recorded with those failures, by code, from the daemon's
+own record of each failed call; nothing a provider wrote is stored. The
+reproduce script re-runs a measured batch that hit one, up to
+`--upstream-retries` times (2 by default), and keeps the set-aside journal
+beside the batch as evidence. A batch still affected after that is kept in
+the result and flagged, never dropped, because dropping it would favour the
+tasks the endpoint served easily. A warm-up batch is never re-run. `rollup`
+and `compare` print how many task runs hit upstream errors, or that a run
+was made on a daemon too old to record them. Name this rule in your
+pre-registration, so a re-run is decided before the result.
+
 ## Comparing two runs
 
 `bench agent compare` sets two arms side by side and refuses a pair that

@@ -354,6 +354,23 @@ type RunManifest struct {
 	// a set never published as it stands (GitHub #999, design §6).
 	TaskSetCutDate string `json:"taskSetCutDate,omitempty"`
 
+	// PinnedModel is the model every role was pinned to for this run
+	// (`bench agent run --expect-model`, GitHub #1000, public agent benchmark
+	// design §7.5). A reader re-checks the observed models against it
+	// (CheckPinnedModel), so a wrong-model batch is refused whatever its file
+	// is called; a merge refuses batches pinned to different models.
+	PinnedModel string `json:"pinnedModel,omitempty"`
+
+	// PinnedSwarmSHA256 is the sha256 of the pinned swarm file the run
+	// used: a record for audit, not an arm-key axis, since the pin is derived
+	// deterministically from the original swarm (design §7.2, review 8e53).
+	PinnedSwarmSHA256 string `json:"pinnedSwarmSha256,omitempty"`
+	// CallFailuresExamined is true when the run read the chat proxy's
+	// failed-call record (GitHub #996). False means a bench daemon without
+	// the record: the runs' failure counts were not examined, which is not
+	// the same as none (AGENTS.md §4).
+	CallFailuresExamined bool `json:"callFailuresExamined,omitempty"`
+
 	// StartedOn is the UTC day the run started (YYYY-MM-DD), so a reader can
 	// see whether it began before the set was published. A merge keeps the
 	// earliest.
@@ -639,7 +656,13 @@ func MergeJournals(journals ...Journal) (Journal, error) {
 		// Untrustworthiness is contagious: a merged journal containing a
 		// degraded batch is degraded, and must say so rather than let the
 		// clean batches launder it.
+		if j.Manifest.PinnedModel != out.Manifest.PinnedModel {
+			return Journal{}, fmt.Errorf("batch %q was pinned to %q and batch %q to %q: "+
+				"batches pinned to different models are two arms, not one run",
+				j.Manifest.RunID, j.Manifest.PinnedModel, out.Manifest.RunID, out.Manifest.PinnedModel)
+		}
 		out.Manifest.StartedOn = earlierDate(out.Manifest.StartedOn, j.Manifest.StartedOn)
+		out.Manifest.CallFailuresExamined = out.Manifest.CallFailuresExamined && j.Manifest.CallFailuresExamined
 		if j.Manifest.Untrustworthy && !out.Manifest.Untrustworthy {
 			out.Manifest.Untrustworthy = true
 			out.Manifest.UntrustworthyReason = fmt.Sprintf("merged batch %q: %s",

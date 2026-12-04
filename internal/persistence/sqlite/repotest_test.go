@@ -694,6 +694,13 @@ func TestTaskCredential_Contract(t *testing.T) {
 	repotest.RunTaskCredentialSuite(t, sqlite.NewTaskCredentialRepository(db.DB), sqlite.NewTaskRepository(db.DB))
 }
 
+// TestLLMCallFailure_Contract — the failed model calls of an execution
+// (GitHub #996).
+func TestLLMCallFailure_Contract(t *testing.T) {
+	db := newTestDB(t)
+	repotest.RunLLMCallFailureSuite(t, sqlite.NewLLMCallFailureRepository(db.DB), sqlite.NewExecutionRepository(db.DB), sqlite.NewTaskRepository(db.DB))
+}
+
 // TestLLMExchange_Contract — the recorded model exchanges of an agent step
 // (llm-exchange record/replay design §3).
 func TestLLMExchange_Contract(t *testing.T) {

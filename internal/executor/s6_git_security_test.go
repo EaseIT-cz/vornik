@@ -288,7 +288,9 @@ func s6RunD1(t *testing.T, root string, maxAttempts int, onWait func(int) error)
 			return true
 		}
 		return false
-	}, 10*time.Second, 20*time.Millisecond)
+		// 30 s: 10 s timed out under a full parallel go test on the CI VM
+		// (2026-12-03); Eventually returns as soon as the run settles.
+	}, 30*time.Second, 20*time.Millisecond)
 	return rt, final
 }
 

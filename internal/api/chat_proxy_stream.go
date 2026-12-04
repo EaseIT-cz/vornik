@@ -206,6 +206,9 @@ func (s *Server) streamTail(sent, final, surface string) string {
 // on a context the client's leaving cannot cancel. st is closed.
 func (s *Server) endStreamWithError(w http.ResponseWriter, r *http.Request, call *chatProxyCall, st *sseStream, err error, start time.Time) {
 	status, code, msg := providerErrorReply(err)
+	// GitHub #996: recorded before the overrides below, so a restarted
+	// stream counts as the upstream PROVIDER_ERROR it is (design §12.46.7).
+	s.recordCallFailure(call.ctx, r, call.executionID, code)
 	switch {
 	case errors.Is(err, errStreamRestarted):
 		code, msg = streamRestartedCode, "the model's output was rewritten after part of it was sent; retry"

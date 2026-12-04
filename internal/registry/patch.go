@@ -375,3 +375,71 @@ func marshalYAML(doc *yaml.Node, indent int) ([]byte, error) {
 	}
 	return buf.Bytes(), nil
 }
+
+// PinSwarmRoleModels returns a swarm file with every role pinned to model:
+// `model` set, `modelFallback` and `modelTier` removed (GitHub #1000, public
+// agent benchmark design §7.2 step 3). A comparison arm needs exactly one
+// model per role: a fallback fires more often for a weaker model and would
+// mix a second model into the compared axis, and a tier is resolved at load.
+// Comments and the body are kept; the result is round-tripped through the
+// swarm parser before it is returned.
+func PinSwarmRoleModels(data []byte, model string) ([]byte, error) {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return nil, fmt.Errorf("pin swarm: no model given")
+	}
+	frontmatter, body, err := splitFrontmatter(data, swarmKindLabel, "swarm")
+	if err != nil {
+		return nil, err
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(frontmatter, &doc); err != nil {
+		return nil, fmt.Errorf("pin swarm: parse YAML: %w", err)
+	}
+	preserveBlockScalars(&doc)
+	if doc.Kind != yaml.DocumentNode || len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+		return nil, fmt.Errorf("pin swarm: expected a mapping at the YAML root")
+	}
+	roles := yamlMappingValue(doc.Content[0], "roles")
+	if roles == nil || roles.Kind != yaml.SequenceNode || len(roles.Content) == 0 {
+		return nil, fmt.Errorf("pin swarm: no roles list")
+	}
+	for _, role := range roles.Content {
+		if role.Kind != yaml.MappingNode {
+			return nil, fmt.Errorf("pin swarm: a role is not a mapping")
+		}
+		pinRoleModel(role, model)
+	}
+	fm, err := marshalYAML(&doc, detectYAMLIndent(frontmatter))
+	if err != nil {
+		return nil, err
+	}
+	out := assembleMarkdown(fm, body)
+	if _, err := ParseSwarmMarkdown(out, "swarm.md"); err != nil {
+		return nil, fmt.Errorf("pinned swarm failed round-trip parse: %w", err)
+	}
+	return out, nil
+}
+
+// pinRoleModel sets one role mapping's model and drops its fallback and tier.
+func pinRoleModel(role *yaml.Node, model string) {
+	kept := role.Content[:0]
+	set := false
+	for i := 0; i+1 < len(role.Content); i += 2 {
+		k, v := role.Content[i], role.Content[i+1]
+		switch k.Value {
+		case "modelFallback", "modelTier":
+			continue
+		case "model":
+			v.Kind, v.Tag, v.Value, v.Style = yaml.ScalarNode, "!!str", model, 0
+			set = true
+		}
+		kept = append(kept, k, v)
+	}
+	role.Content = kept
+	if !set {
+		role.Content = append(role.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "model"},
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: model})
+	}
+}

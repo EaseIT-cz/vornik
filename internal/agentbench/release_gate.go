@@ -33,6 +33,14 @@ type TaskRun struct {
 	Succeeded    bool     `json:"succeeded"`
 	ErrorText    string   `json:"errorText,omitempty"`
 	ExecutionIDs []string `json:"executionIds,omitempty"`
+	// UpstreamErrors and OtherCallErrors count this repeat's failed model
+	// calls by code, from the chat proxy's llm_call_failures record (GitHub
+	// #996, agent-quality benchmark design §12.46.6): upstream codes (a rate
+	// limit, a provider error, an open circuit) make a measured run a named
+	// fault the script re-runs; the others are reported only. Absent when the
+	// repeat had none, or when the manifest's CallFailuresExamined is false.
+	UpstreamErrors  map[string]int `json:"upstreamErrors,omitempty"`
+	OtherCallErrors map[string]int `json:"otherCallErrors,omitempty"`
 	// ClearCommit is the workspace commit that removed this repeat's targets
 	// before it ran; TargetsProduced is, per target, whether it existed at
 	// the workspace HEAD afterwards (benchmark LLD §12.23).

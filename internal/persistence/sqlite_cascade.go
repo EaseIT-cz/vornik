@@ -81,6 +81,7 @@ var SQLiteCascadeGraph = []FKEdge{
 	{Child: "execution_narration", Column: "execution_id", Parent: "executions", Action: FKCascade},
 	{Child: "execution_quality_scores", Column: "execution_id", Parent: "executions", Action: FKCascade},
 	{Child: "llm_exchanges", Column: "execution_id", Parent: "executions", Action: FKCascade},
+	{Child: "llm_call_failures", Column: "execution_id", Parent: "executions", Action: FKCascade}, // GitHub #996
 	{Child: "task_messages", Column: "execution_id", Parent: "executions", Action: FKSetNull},
 	{Child: "task_scratchpad", Column: "last_execution_id", Parent: "executions", Action: FKSetNull, PostgresOnly: true},
 	{Child: "corpus_epochs", Column: "ingest_execution_id", Parent: "executions", Action: FKSetNull},

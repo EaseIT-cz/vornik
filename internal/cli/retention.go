@@ -204,7 +204,7 @@ func runRetention(cmd *cobra.Command, args []string) error {
 	// preview every pass measures the same untouched set, so they are all the
 	// same number; under --apply the first pass deletes them and the rest
 	// legitimately find nothing, so the sum is what was actually removed.
-	var globalStepPrompts, globalChatPrompts, globalLLMExchanges int
+	var globalStepPrompts, globalChatPrompts, globalLLMExchanges, globalLLMCallFailures int
 	rows := make([]projectCounts, 0, len(projects))
 	for _, p := range projects {
 		policy := retentionProjectPolicy(p, defaults)
@@ -239,6 +239,7 @@ func runRetention(cmd *cobra.Command, args []string) error {
 		globalStepPrompts = accumulateGlobal(globalStepPrompts, counts.StepPrompts, retentionApply)
 		globalChatPrompts = accumulateGlobal(globalChatPrompts, counts.ChatSystemPrompts, retentionApply)
 		globalLLMExchanges = accumulateGlobal(globalLLMExchanges, counts.LLMExchanges, retentionApply)
+		globalLLMCallFailures = accumulateGlobal(globalLLMCallFailures, counts.LLMCallFailures, retentionApply)
 		if sErr != nil {
 			row.Error = sErr.Error()
 			if !retentionJSON {
@@ -261,6 +262,7 @@ func runRetention(cmd *cobra.Command, args []string) error {
 				StepPrompts:       globalStepPrompts,
 				ChatSystemPrompts: globalChatPrompts,
 				LLMExchanges:      globalLLMExchanges,
+				LLMCallFailures:   globalLLMCallFailures,
 			},
 			Projects: rows,
 		}
@@ -296,8 +298,8 @@ func runRetention(cmd *cobra.Command, args []string) error {
 	// shared across projects and pruned by reference.
 	_, _ = fmt.Fprintf(os.Stdout,
 		"\ncontent-addressed prompt bodies nothing references (GLOBAL, not per project):\n"+
-			"  step_prompts %d  •  chat_system_prompts %d  •  llm_exchanges (execution gone) %d\n",
-		globalStepPrompts, globalChatPrompts, globalLLMExchanges)
+			"  step_prompts %d  •  chat_system_prompts %d  •  llm_exchanges (execution gone) %d  •  llm_call_failures (execution gone) %d\n",
+		globalStepPrompts, globalChatPrompts, globalLLMExchanges, globalLLMCallFailures)
 	return nil
 }
 
@@ -324,6 +326,7 @@ type globalCounts struct {
 	StepPrompts       int `json:"step_prompts"`
 	ChatSystemPrompts int `json:"chat_system_prompts"`
 	LLMExchanges      int `json:"llm_exchanges"`
+	LLMCallFailures   int `json:"llm_call_failures"`
 }
 
 // retentionDefaults is the daemon-wide default policy `vornikctl retention`

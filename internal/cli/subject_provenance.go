@@ -50,27 +50,35 @@ func runSubjectProvenance(_ *cobra.Command, _ []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	repo, closeFn, err := openSubjectRepo(ctx)
+	repo, audit, closeFn, err := openSubjectRepo(ctx)
 	if err != nil {
 		return err
 	}
 	defer closeFn()
+	// GitHub #961: everything is read, then recorded, then printed; a
+	// listing that cannot be recorded is refused (GDPR design §4.29).
 	if provenanceSubject != "" {
 		items, err := repo.Provenance(ctx, provenanceSubject)
 		if err != nil {
 			return err
 		}
-		printSubjectProvenance(os.Stdout, provenanceSubject, items)
 		reach, err := repo.Reach(ctx, provenanceSubject)
 		if err != nil {
 			return err
 		}
+		if err := auditSubjectVerb(ctx, audit, "provenance", provenanceSubject, map[string]any{"items": len(items)}); err != nil {
+			return fmt.Errorf("provenance not shown: %w", err)
+		}
+		printSubjectProvenance(os.Stdout, provenanceSubject, items)
 		printReach(os.Stdout, reach)
 		return nil
 	}
 	subs, err := repo.SubjectsForArtifact(ctx, provenanceArtifact)
 	if err != nil {
 		return err
+	}
+	if err := auditSubjectVerb(ctx, audit, "provenance", provenanceArtifact, map[string]any{"subjects": len(subs)}); err != nil {
+		return fmt.Errorf("provenance not shown: %w", err)
 	}
 	printArtifactSubjects(os.Stdout, provenanceArtifact, subs)
 	return nil

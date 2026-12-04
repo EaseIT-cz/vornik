@@ -10195,4 +10195,27 @@ ALTER TABLE github_app_installations DROP COLUMN IF EXISTS app_id;
 ALTER TABLE github_app_repositories DROP COLUMN IF EXISTS app_id;
 `,
 	},
+	{
+		Version: 269,
+		Name:    "llm_call_failures",
+		// GitHub #996 (agent-quality benchmark design §12.46.6): one row per
+		// failed model call of an execution, its code and step only, never the
+		// provider's text. Written by the chat proxy for every internal agent
+		// call (no opt-in). The FK is a belt here; retention step 5f deletes
+		// orphans on both backends (SQLite runs with foreign keys off).
+		Up: `
+CREATE TABLE IF NOT EXISTS llm_call_failures (
+    id           TEXT PRIMARY KEY,
+    execution_id TEXT NOT NULL REFERENCES executions(id) ON DELETE CASCADE,
+    step_id      TEXT NOT NULL DEFAULT '',
+    error_code   TEXT NOT NULL,
+    recorded_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_llm_call_failures_exec ON llm_call_failures (execution_id);
+`,
+		Down: `
+DROP INDEX IF EXISTS idx_llm_call_failures_exec;
+DROP TABLE IF EXISTS llm_call_failures;
+`,
+	},
 }

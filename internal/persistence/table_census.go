@@ -118,6 +118,7 @@ var TableCensus = map[string]TableCensusEntry{
 	"knowledge_entities":               {OwnerData, ""},
 	"link_codes":                       {SecretMaterial, "identity link code hashes"},
 	"llm_exchanges":                    {OwnerData, ""},
+	"llm_call_failures":                {OwnerData, ""}, // GitHub #996: codes only, per execution
 	"llm_response_cache":               {OwnerData, ""},
 	"mcp_oauth_tokens":                 {SecretMaterial, "sealed connector access and refresh tokens"},
 	"memory_chunk_provenance":          {OwnerData, ""},

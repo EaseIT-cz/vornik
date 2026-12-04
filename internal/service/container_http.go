@@ -327,6 +327,7 @@ func (c *Container) initHTTPServer() error {
 		api.WithConfigSnapshot(&c.configSnapshot),
 		api.WithStepPromptRepository(c.repos.StepPrompts),
 		api.WithLLMExchangeRepository(c.repos.LLMExchanges),
+		api.WithLLMCallFailureRepository(c.repos.LLMCallFailures), // GitHub #996
 		api.WithExchangeRedactor(c.exchangeRedactor()),
 		// Art 50(1) gate for gateway providers configured as publication
 		// surfaces (G6 finding B). Built in initDatabase, which runs before

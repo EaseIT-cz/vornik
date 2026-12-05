@@ -47,11 +47,13 @@ const (
 )
 
 // isOAuthPublicPath reports whether path is one of the OAuth surface's exact
-// public paths (LLD 25 F2.2). The authorize page joins in slice 3b.
+// public paths (LLD 25 F2.2), the authorize and consent pages included: they
+// authenticate the person themselves (slice 3b).
 func isOAuthPublicPath(path string) bool {
 	switch path {
 	case oauthResourceMetadataPath, oauthResourceMetadataPath + companionMCPPath,
-		oauthServerMetadataPath, oauthRegisterPath, oauthTokenPath, oauthRevokePath:
+		oauthServerMetadataPath, oauthRegisterPath, oauthTokenPath, oauthRevokePath,
+		oauthAuthorizePath, oauthConsentPath:
 		return true
 	}
 	return false
@@ -80,6 +82,8 @@ func (s *Server) registerCompanionOAuth(mux *http.ServeMux) {
 	mux.HandleFunc(oauthRegisterPath, s.oauthRegister)
 	mux.HandleFunc(oauthTokenPath, s.oauthToken)
 	mux.HandleFunc(oauthRevokePath, s.oauthRevoke)
+	mux.HandleFunc(oauthAuthorizePath, s.oauthAuthorize)
+	mux.HandleFunc(oauthConsentPath, s.oauthConsent)
 }
 
 // oauthLimiters are the surface's own per-address limiters and the global
@@ -89,6 +93,7 @@ type oauthLimiters struct {
 	register *ratelimit.PerIPLimiter
 	token    *ratelimit.PerIPLimiter
 	revoke   *ratelimit.PerIPLimiter // its own, so revocations cannot starve exchanges (review 3ff0 F4)
+	consent  *ratelimit.PerIPLimiter // the authorize and consent pages (slice 3b)
 
 	mu          sync.Mutex
 	windowStart time.Time
@@ -99,8 +104,11 @@ func (s *Server) oauthLimit(w http.ResponseWriter, r *http.Request, which string
 	l := &s.oauthLimits
 	l.once.Do(func() {
 		l.register, l.token, l.revoke = ratelimit.NewPerIPLimiter(), ratelimit.NewPerIPLimiter(), ratelimit.NewPerIPLimiter()
+		l.consent = ratelimit.NewPerIPLimiter()
 	})
 	switch which {
+	case "consent":
+		return enforcePerIPRateLimit(w, r, l.consent, nil, oauthConsentRPS, oauthConsentBurst)
 	case "register":
 		return enforcePerIPRateLimit(w, r, l.register, nil, oauthRegisterRPS, oauthRegisterBurst)
 	case "revoke":

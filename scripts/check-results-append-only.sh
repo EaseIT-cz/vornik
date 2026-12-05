@@ -10,11 +10,16 @@
 # summary table (header "| Benchmark | Latest |") is a pointer every release
 # rewrites, so its rows are exempt (#796). Added and moved rows, headers and
 # prose pass.
+# Earlier rows may move, verbatim, to docs/public/benchmarks/results-history.md
+# when the results page keeps only what is current (2026-12-05): a published
+# row counts as kept when it is on either page, byte for byte, and rows on
+# the history page are protected the same way from then on.
 # It prints what it examined, so "clean" is never "examined nothing".
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 page=docs/public/benchmarks/results.md
+history=docs/public/benchmarks/results-history.md
 # The base: RESULTS_BASE, else the merge base with origin/main, else the
 # parent commit. A shallow clone with neither (a public CI checkout at depth
 # 1) has nothing to compare against, and says so rather than failing.
@@ -72,8 +77,14 @@ strip_refs() {
         -e 's/[[:space:]]*,[[:space:]]*([,)])/\1/g' -e 's/\([[:space:]]*,[[:space:]]*/(/g' -e 's/[[:space:]]+/ /g'
 }
 base_rows="$(git show "$base:$page" | table_rows results | strip_refs)"
+if git cat-file -e "$base:$history" 2>/dev/null; then
+    base_rows+=$'\n'"$(git show "$base:$history" | table_rows results | strip_refs)"
+fi
 exempt="$(git show "$base:$page" | table_rows summary)"
 head_rows="$(table_rows results < "$page" | strip_refs)"
+if [ -f "$history" ]; then
+    head_rows+=$'\n'"$(table_rows results < "$history" | strip_refs)"
+fi
 # A multiset: a row published n times at the base must appear n times at HEAD,
 # so editing one of two identical rows still fails (#796 review).
 missing="$(awk 'NR == FNR { if ($0 != "") have[$0]++; next } $0 != "" { if (have[$0] > 0) have[$0]--; else print }' \
@@ -94,15 +105,15 @@ if [ -n "$missing" ] && [ -f "$corrections" ]; then
             [ "$(strip_refs <<<"$raw")" = "$m" ] || continue
             h="$(printf '%s' "$raw" | sha256sum | cut -d' ' -f1)"
             grep -qx "$h" <<<"$allowed" && listed=1
-        done < <(git show "$base:$page" | table_rows results)
+        done < <(git show "$base:$page" | table_rows results; git show "$base:$history" 2>/dev/null | table_rows results)
         if [ "$listed" -eq 1 ]; then corrected=$((corrected + 1)); else kept+="$m"$'\n'; fi
     done <<<"$missing"
     missing="${kept%$'\n'}"
 fi
 rows="$(grep -c . <<<"$base_rows" || true)"
 if [ -n "$missing" ]; then
-    echo "check-results-append-only: FAIL — published row(s) of $page at $base are no longer at HEAD (edited or removed; append a new row instead):" >&2
+    echo "check-results-append-only: FAIL — published row(s) of $page (or $history) at $base are on neither page at HEAD (edited or removed; append a new row instead):" >&2
     printf '%s\n' "$missing" >&2
     exit 1
 fi
-echo "check-results-append-only: OK — $rows published result row(s) at $base unchanged ($corrected listed editorial correction(s)); $exempt summary table line(s) exempt, its header included (#796)"
+echo "check-results-append-only: OK — $rows published result row(s) at $base unchanged on $page or $history ($corrected listed editorial correction(s)); $exempt summary table line(s) exempt, its header included (#796)"

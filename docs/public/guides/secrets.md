@@ -1,7 +1,7 @@
 ---
 sources:
     - path: internal/config/config.go
-      sha256: f0b5b77a91199caf86fb0d4806fa6576f08eb11c43dfafe8353ef4cffe711301
+      sha256: 03f5e7daee2f95790ac7473525363b714eaa79f6412cfda08a6674a7e935ab89
     - path: internal/executor/executor.go
       sha256: 9e25ecc55dd737b0f4589eeb45e9968a0535cbbf298367052535b28b2e511556
 ---

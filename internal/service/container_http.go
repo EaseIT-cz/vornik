@@ -22,6 +22,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"vornik.io/vornik/internal/version"
 
 	"vornik.io/vornik/internal/egressscan"
 
@@ -390,6 +391,12 @@ func (c *Container) initHTTPServer() error {
 			durability = storageDurabilityProber{backend: c.backend}
 		}
 		apiOpts = append(apiOpts, api.WithFeatureIdentityDeps(identity, durability, api.ConfigA2APeerLister(c.Config)))
+		// The OAuth consent page identifies members by the console session
+		// in Enterprise only; Community asks for a companion key (LLD 25
+		// F2.4, GitHub #673 slice 3b).
+		if identity != nil && c.Edition() == version.EditionEnterprise {
+			apiOpts = append(apiOpts, api.WithCompanionOAuthMembers(identity))
+		}
 		if c.repos.AdminAudit != nil && !c.providers.Admin {
 			apiOpts = append(apiOpts, api.WithAdminAuditRepository(c.repos.AdminAudit))
 		}

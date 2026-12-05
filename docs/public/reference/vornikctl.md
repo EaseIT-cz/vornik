@@ -947,6 +947,47 @@ vornikctl companion mcp-bridge [flags]
 | `--name` | `default` | The companion key's name (2 to 16 lowercase letters and digits) |
 | `--url` |  | Vornik's URL (default $VORNIK_URL, then $VORNIK_API_URL, then http://localhost:8080) |
 
+## vornikctl companion oauth
+
+List and revoke the apps connected to a project's companion keys over OAuth
+
+## vornikctl companion oauth list
+
+List the OAuth-connected apps of a project's companion keys
+
+List each app connected over OAuth to a companion key of the project: the
+app's client id and the name it gave itself, the key's prefix and label, and
+the app's last use. No token is shown. With a companion key, only that key's
+apps are listed.
+
+```
+vornikctl companion oauth list [flags]
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--json` | `false` | Emit JSON instead of a table |
+| `--key` |  | Only this companion key: its id, or a prefix that matches one key |
+| `-p`, `--project` |  | Project ID (required) |
+
+## vornikctl companion oauth revoke
+
+Disconnect one app from one companion key, keeping the key
+
+Revoke every token one OAuth-connected app holds for one companion key.
+The key and its other apps keep working; revoke the key itself to end every
+app's access.
+
+```
+vornikctl companion oauth revoke [flags]
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--client` |  | The app's client id, as list shows it (required) |
+| `--key` |  | The companion key: its id, or a prefix that matches one key (required) |
+| `-p`, `--project` |  | Project ID (required) |
+
 ## vornikctl companion trust-github
 
 Bind a companion key to one GitHub Actions workflow (the job needs no stored secret)

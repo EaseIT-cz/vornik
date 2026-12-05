@@ -12,12 +12,14 @@ package ui
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
@@ -51,6 +53,9 @@ func newToolsRig780(t *testing.T, shared bool) toolsRig780 {
 		Journal:        sqlite.NewApplyJournalRepository(db.DB)}
 	audit := &recordingAudit623{}
 	WithProposalApplier(engine)(r.srv)
+	// GitHub #1018: room for a loaded host; the 30 s default tripped once at
+	// about 40 s with two suites running.
+	r.srv.consoleApplyTimeout = 5 * time.Minute
 	WithAdminAuditRepository(audit)(r.srv)
 	return toolsRig780{useRig627: r, keys: keysRig754{srv: r.srv}, audit: audit, busy: &busy}
 }
@@ -236,4 +241,59 @@ func TestProjectMCPTools780_WithdrawAndStale(t *testing.T) {
 	require.NoError(t, os.WriteFile(swarm, append(b, []byte("\nEdited by hand.\n")...), 0o600))
 	res = r.post(t, owner754, "alpha", url.Values{"action": {"apply"}, "id": {ps[1].ID}})
 	assert.Contains(t, res.Header.Get("Location"), "done=stale-base")
+}
+
+// GitHub #1018: on a loaded host (2026-12-05) an apply overran the 30 s
+// console bound and the page said the change was rejected and rolled back.
+// Found at: e2e-lane (make test under load). Regression test at: integration,
+// here, through the page: an engine whose Apply runs out of time (the error
+// the real engine returns when its context ends mid-reload) makes the page
+// answer timed-out, not apply-failed.
+type deadlineApplier1018 struct{ proposalApplier }
+
+func (deadlineApplier1018) Apply(context.Context, string, string, bool) error {
+	return fmt.Errorf("reload config: %w", context.DeadlineExceeded)
+}
+
+func TestProjectMCPTools1018_AnApplyThatRunsOutOfTimeSaysSo(t *testing.T) {
+	r := newToolsRig780(t, false)
+	r.srv.proposalApplier = deadlineApplier1018{r.srv.proposalApplier}
+	res := r.post(t, owner754, "alpha", grant780("lead|web_fetch", "researcher|web_fetch"))
+	require.Equal(t, http.StatusSeeOther, res.StatusCode)
+	assert.Contains(t, res.Header.Get("Location"), "done=timed-out")
+	page := r.keys.do(t, http.MethodGet, "/projects/alpha/mcp-tools?done=timed-out&server=scraper", owner754, nil)
+	assert.Contains(t, page.Body.String(), "did not finish in time")
+}
+
+// The seam: the configured bound is what the page uses.
+func TestProjectMCPTools1018_TheBoundIsTheServersField(t *testing.T) {
+	s := &Server{}
+	if s.applyTimeout() != 30*time.Second {
+		t.Fatalf("default %v, want 30s", s.applyTimeout())
+	}
+	s.consoleApplyTimeout = time.Minute
+	if s.applyTimeout() != time.Minute {
+		t.Fatalf("configured %v, want 1m", s.applyTimeout())
+	}
+}
+
+// Review d8f2 F6: a pending-apply whose lookup runs out of time answers
+// timed-out, not "not one of this page's proposals".
+func TestProjectMCPTools1018_APendingLookupThatRunsOutOfTimeSaysSo(t *testing.T) {
+	r := newToolsRig780(t, false)
+	r.srv.consoleApplyTimeout = time.Nanosecond
+	form := url.Values{"action": {"apply"}, "id": {"cpp_any"}}
+	rec := r.keys.do(t, http.MethodPost, "/projects/alpha/mcp-tools", owner754, form)
+	require.Equal(t, http.StatusSeeOther, rec.Code)
+	assert.Contains(t, rec.Header().Get("Location"), "done=timed-out")
+}
+
+// The approve write before an apply shares the bound: a deadline there
+// answers error, which claims nothing (review a5bf F1).
+func TestProjectMCPTools1018_AnApproveThatRunsOutOfTimeAnswersError(t *testing.T) {
+	r := newToolsRig780(t, false)
+	r.srv.consoleApplyTimeout = time.Nanosecond
+	res := r.post(t, owner754, "alpha", grant780("lead|web_fetch", "researcher|web_fetch"))
+	require.Equal(t, http.StatusSeeOther, res.StatusCode)
+	assert.Contains(t, res.Header.Get("Location"), "done=error")
 }

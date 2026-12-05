@@ -1,6 +1,6 @@
 # Compliance status
 
-**Last updated:** 23 November 2026
+**Last updated:** 5 December 2026
 
 Where Vornik stands on the EU AI Act and GDPR, including what is not done.
 
@@ -10,7 +10,7 @@ Where Vornik stands on the EU AI Act and GDPR, including what is not done.
 | **EU AI Act Art 50(2)** (machine-readable marking) | 🟢 Built: signed marks, a ledger and public detection; due 2 Dec 2026 under transitional relief |
 | **EU AI Act Art 4** (AI literacy) | 🟢 Documentation published for operators |
 | **EU AI Act high-risk (Annex III)** | ⚪ Not applicable today; obligations begin 2 Dec 2027 |
-| **GDPR, technical measures** | 🟡 In place, except that per-person rights reach only records linked to that person, and erasure needs PostgreSQL (see the gaps) |
+| **GDPR, technical measures** | 🟡 In place, except that per-person rights reach linked records, and records that only mention a person through the search's confirmed proposals, and erasure needs PostgreSQL (see the gaps) |
 | **GDPR, documentation** | 🟢 Templates for the record of processing, DPA and DPIA, and a statement of Vornik's own measures; ask for them |
 
 **We do not claim to be "GDPR compliant".** In a self-hosted deployment you
@@ -40,7 +40,7 @@ timestamp and a hash of the exact wording served. Details:
 
 ### Article 50(2): AI-generated content is marked
 
-- **Marks.** A signed mark (Ed25519) in every carrier that can hold one:
+- **Marks.** A signed mark (Ed25519 today; a verifier reads each key's algorithm from the key list) in every carrier that can hold one:
   response and email headers, a hidden GitHub comment, Slack message
   metadata, document metadata.
 - **Ledger.** Every mark is recorded, including where a channel can carry
@@ -93,6 +93,7 @@ such a deployment.
   origin (date, task, file or channel) and the date it was linked to the
   person; `vornikctl subject provenance` lists where a person's data came
   from, or which people came in through one file, for your Art 14 notices.
+  Every `vornikctl subject` command records who ran it in the admin audit.
   Every LLM call records who received its prompt, so each report also
   lists the providers that received calls built from the person's rows,
   the recipients you must tell of an erasure or correction (Art 19).
@@ -119,7 +120,7 @@ such a deployment.
 
 | Gap | Consequence | Status |
 |---|---|---|
-| **Per-person rights are partial** | `vornikctl subject` handles access, portability, erasure, rectification (Art 16) and restriction (Art 18), but only over records linked to that person. Rectification corrects memory records and knowledge-graph entities. Restriction withholds memory records and knowledge-graph entities with their relations; transcripts, profiles and files stay in use, and the graph extractor can still match a new mention against a restricted name. A record that mentions someone but was never linked to them is not reached | Rectification and restriction shipped 2026-10-12; limits in §8 of the DPA template |
+| **Per-person rights are partial** | `vornikctl subject` handles access, portability, erasure, rectification (Art 16) and restriction (Art 18), but only over records linked to that person. Rectification corrects memory records and knowledge-graph entities. Restriction withholds memory records, knowledge-graph entities with their relations and, since 2026.12.2, chat transcripts, task messages and extracted documents linked to the person, from prompts, agents, the document tools and support bundles; a restricted session or profile is kept out of the assistant's dispatcher. The graph extractor can still match a new mention against a restricted name. A record that mentions someone but was never linked to them is reached only when the search proposes it and an operator confirms it | Rectification and restriction shipped 2026-10-12; limits in §8 of the DPA template |
 | **Erasure in conversation transcripts** | In a multi-person conversation, the person's own messages are replaced by a dated removal note and their identifiers masked elsewhere. What remains in others' messages is kept only on a ground the operator assesses per request. A record a running task still uses is deferred, and the request is reported as not fully actioned | Shipped 2026-10-30; limits in §8 of the DPA template |
 | **Retention off by default** | Personal data is kept indefinitely until you enable the sweeper. Cached search queries, which often name a person, are reached by no erasure; only the `embedding_cache_days` window removes them | Recommended profile shipped; `vornikctl doctor` warns |
 | **SQLite installs** | Per-person erasure, rectification and the breach ledger need PostgreSQL. On SQLite a request can be recorded, verified, refused and tracked, but not executed by the software | Erasure and rectification are PostgreSQL-only by design; the breach ledger on SQLite is planned |
@@ -151,4 +152,4 @@ was sent.
 Security issues: [security](security.md). Compliance and data protection:
 **enterprise@vornik.io**.
 
-<!-- summary-reviewed-through: 2026.12.1 -->
+<!-- summary-reviewed-through: 2026.12.2 -->

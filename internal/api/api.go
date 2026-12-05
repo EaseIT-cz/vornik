@@ -1127,6 +1127,16 @@ type Server struct {
 	// oauthLimits are the OAuth surface's own limiters (public routes skip
 	// AuthMiddleware's; companion_oauth_673.go).
 	oauthLimits oauthLimiters
+	// oauthFlows are the authorize requests pinned in their browsers, and
+	// oauthKeyLocks the Community key-attempt lockouts (slice 3b, F2.4).
+	oauthFlows    oauthFlowStore
+	oauthKeyLocks oauthKeyLockouts
+	// oauthMembers is the identity core (Enterprise): the consent page then
+	// identifies the member by the console session (F2.5). Nil in Community.
+	oauthMembers persistence.IdentityRepository
+	// oauthMintMu serialises finding-or-minting a member's connector key, so
+	// two approvals at once cannot mint two keys (slice 3b).
+	oauthMintMu sync.Mutex
 	// restartGen and the value read at start back setup/status's generations
 	// (GitHub #799, operations-API design §6.13).
 	restartGen         RestartGeneration

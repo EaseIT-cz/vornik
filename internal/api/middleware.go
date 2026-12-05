@@ -815,6 +815,10 @@ func isCompanionAllowedPath(p string) bool {
 	switch p {
 	case "/api/v1/mcp/companion", "/api/v1/capabilities":
 		return true
+	case companionOAuthGrantsPath, companionOAuthRevokePath:
+		// A key holder lists and revokes its own OAuth grants (#673 slice
+		// 4b1, LLD 25 F2.8): the handlers act on the caller's own key only.
+		return true
 	case "/api/v1/companion/hints", "/api/v1/companion/hints/outcomes":
 		// The hooks' catalogue fetch and outcome upload (#634; companion
 		// hardening design §13.8, §13.10 S3): exact paths, the project

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -326,6 +327,15 @@ func TestCPApplyOutcome_MapsEngineErrors(t *testing.T) {
 		controlplane.ErrStaleBase:         "stale-base", // must NOT fall to the misleading "apply-failed"
 		// Design §12 / review 53a1 F4: as the engine wraps it.
 		fmt.Errorf("change re-validation failed: %w", fmt.Errorf("revalidate: %w: x", controlplane.ErrWallClockLowered)): "wall-clock-lowered",
+		// GitHub #1018: an apply that ran out of time is not a rejection.
+		context.DeadlineExceeded:                             "timed-out",
+		fmt.Errorf("reload: %w", context.DeadlineExceeded):   "timed-out",
+		errors.New("validation failed: role x has no model"): "apply-failed",
+	}
+	for _, tok := range []string{"timed-out"} {
+		if cpFlashMessages[tok] == "" || mcpToolsFlash[tok] == "" {
+			t.Errorf("token %q has no message on the hub or the tools page", tok)
+		}
 	}
 	for err, want := range cases {
 		if got := cpApplyOutcome(err); got != want {

@@ -2333,10 +2333,12 @@ type ModelChoice struct {
 type ModelLimitConfig struct {
 	MaxTokens   int `yaml:"max_tokens"`
 	ContextSize int `yaml:"context_size"`
-	// Reasoning is the model's default reasoning level for agent roles: off,
-	// low, medium or high (GitHub #869). A role's own reasoning wins; empty
+	// Reasoning is the model's default reasoning level: off, low, medium or
+	// high (GitHub #869). Agent roles get it through their environment, and
+	// since GitHub #1017 the daemon's own chat calls get it from the router
+	// when they carry no level. A role's or caller's own level wins; empty
 	// sends nothing, as before.
-	Reasoning string `yaml:"reasoning" doc:"Default reasoning level for agent roles on this model: off, low, medium or high (empty = the model's own default)."`
+	Reasoning string `yaml:"reasoning" doc:"Default reasoning level on this model, for agent roles and the daemon's own chat calls: off, low, medium or high (empty = the model's own default)."`
 	// ReasoningTemplateVariable names the chat-template variable that
 	// switches this model's reasoning on a llama.cpp-style server, for a
 	// template that ignores reasoning_effort (enable_thinking for Gemma 4

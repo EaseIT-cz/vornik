@@ -332,12 +332,12 @@ func TestCompanionOAuth673_Revoke(t *testing.T) {
 
 func TestCompanionOAuth673_PublicPathsSkipAuth(t *testing.T) {
 	for _, p := range []string{oauthServerMetadataPath, oauthResourceMetadataPath, oauthResourceMetadataPath + companionMCPPath,
-		oauthRegisterPath, oauthTokenPath, oauthRevokePath} {
+		oauthRegisterPath, oauthTokenPath, oauthRevokePath, oauthAuthorizePath, oauthConsentPath} {
 		if !isPublicEndpoint(p) {
 			t.Errorf("%s must be public (each handler applies its own limit)", p)
 		}
 	}
-	for _, p := range []string{oauthResourceMetadataPath + "/api/v1/other", "/oauth/", "/oauth/tokenx"} {
+	for _, p := range []string{oauthResourceMetadataPath + "/api/v1/other", "/oauth/", "/oauth/tokenx", "/oauth/consentx", "/oauth/authorize/x"} {
 		if isPublicEndpoint(p) {
 			t.Errorf("%s must not be public", p)
 		}

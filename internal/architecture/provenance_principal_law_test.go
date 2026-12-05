@@ -91,16 +91,17 @@ func TestProvenancePrincipalWriters(t *testing.T) {
 // and what each mints. A new one fails until it is classified here: a plain
 // key counts as the operator's for memory verification (design 22, part 8c).
 var keyMintSites = map[string]string{
-	"internal/api/admin_companion_handlers.go":    "companion key: client_kind required and pattern-checked",
-	"internal/api/admin_companion_agent_grant.go": "agent admin key: agent_admin and agent_namespace set",
-	"internal/api/api_key_handlers.go":            "the operator's project key (admin REST): plain, trusted",
-	"internal/ui/project_keys.go":                 "the operator's project key (admin UI): plain, trusted",
-	"internal/taskkeys/minter.go":                 "agent per-task and warm-pool keys: agent: names, never plain",
-	"internal/api/broker_schedule_fire.go":        "an in-memory judge principal (agent_admin), never stored",
-	"internal/api/broker_handover_fire_920.go":    "an in-memory judge principal (agent_admin), never stored; the scheduled-run rule (#920)",
-	"internal/service/agentadmin_agents.go":       "an in-memory reader principal (agent_admin), never stored",
-	"internal/service/agentadmin_read.go":         "an in-memory grant principal (agent_admin), never stored",
-	"internal/persistence/models.go":              "the type's own definition and helpers",
+	"internal/api/admin_companion_handlers.go":      "companion key: client_kind required and pattern-checked",
+	"internal/api/admin_companion_agent_grant.go":   "agent admin key: agent_admin and agent_namespace set",
+	"internal/api/companion_oauth_authorize_673.go": "a member's OAuth connector key (#673): a companion key, client_kind claude-connector, minted from member_default for a signed-in member",
+	"internal/api/api_key_handlers.go":              "the operator's project key (admin REST): plain, trusted",
+	"internal/ui/project_keys.go":                   "the operator's project key (admin UI): plain, trusted",
+	"internal/taskkeys/minter.go":                   "agent per-task and warm-pool keys: agent: names, never plain",
+	"internal/api/broker_schedule_fire.go":          "an in-memory judge principal (agent_admin), never stored",
+	"internal/api/broker_handover_fire_920.go":      "an in-memory judge principal (agent_admin), never stored; the scheduled-run rule (#920)",
+	"internal/service/agentadmin_agents.go":         "an in-memory reader principal (agent_admin), never stored",
+	"internal/service/agentadmin_read.go":           "an in-memory grant principal (agent_admin), never stored",
+	"internal/persistence/models.go":                "the type's own definition and helpers",
 }
 
 func TestKeyMintSitesTagTheirClass(t *testing.T) {

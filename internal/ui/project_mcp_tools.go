@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -115,6 +116,7 @@ var mcpToolsFlash = map[string]string{
 	"not-this-page":      "That proposal is not one of this page's for this project.",
 	"withdrawn":          "Withdrawn: the change will not be applied.",
 	"apply-failed":       "The change was rejected and rolled back. The operator can see why on the Proposals tab.",
+	"timed-out":          mcpToolsTimedOutMessage,
 	"error":              "Something went wrong. Try again in a moment.",
 	"disconnected":       "Disconnected: the stored sign-in for that server is removed. Connect it again to use its tools.",
 	"disconnect-refused": "That server could not be disconnected from this page.",
@@ -180,7 +182,7 @@ func (s *Server) mcpToolsApprove(r *http.Request, id string) string {
 	if s.proposalApplier == nil {
 		return "error"
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), s.applyTimeout())
 	defer cancel()
 	actor := keysActor(r)
 	if actor == "" {
@@ -215,14 +217,21 @@ func (s *Server) mcpToolsApply(ctx context.Context, id, actor string) string {
 // passes on, so Apply now cannot skip it.
 func (s *Server) mcpToolsPendingAction(w http.ResponseWriter, r *http.Request, projectID, action string) {
 	id := strings.TrimSpace(r.PostFormValue("id"))
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), s.applyTimeout())
 	defer cancel()
 	token := "not-this-page"
 	actor := keysActor(r)
 	if actor == "" {
 		token = "error" // the ledger records who decided (review 27ed F5)
 	} else if s.proposalStore != nil && s.proposalApplier != nil {
-		if p, err := s.proposalStore.GetByID(ctx, id); err == nil && mcpToolsProposal(p, projectID) && p.Status == persistence.ProposalStatusApproved {
+		p, err := s.proposalStore.GetByID(ctx, id)
+		switch {
+		case errors.Is(err, context.DeadlineExceeded):
+			token = "timed-out" // the bound ran out before the lookup (GitHub #1018, review d8f2 F6)
+		case err != nil && !errors.Is(err, persistence.ErrNotFound):
+			token = "error"
+		}
+		if err == nil && mcpToolsProposal(p, projectID) && p.Status == persistence.ProposalStatusApproved {
 			switch action {
 			case "apply":
 				token = s.mcpToolsApply(ctx, id, actor)
@@ -251,4 +260,15 @@ func (s *Server) mcpToolsAudit(r *http.Request, target string, detail map[string
 	if err := s.adminAuditRepo.Insert(r.Context(), entry); err != nil {
 		s.logger.Warn().Err(err).Str("target", target).Msg("mcp tools page: audit write failed")
 	}
+}
+
+// defaultConsoleApplyTimeout bounds a console approve-and-apply request.
+const defaultConsoleApplyTimeout = 30 * time.Second
+
+// applyTimeout is consoleApplyTimeout, or the 30 s default (GitHub #1018).
+func (s *Server) applyTimeout() time.Duration {
+	if s.consoleApplyTimeout > 0 {
+		return s.consoleApplyTimeout
+	}
+	return defaultConsoleApplyTimeout
 }

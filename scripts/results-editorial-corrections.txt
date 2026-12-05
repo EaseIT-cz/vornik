@@ -3,3 +3,4 @@
 # "<sha256 of the published row>  <reason>". Never a number: a changed
 # result is a new row. Reviewed like code.
 11f69c2b92668937136bd0da5064bbbb12e2f8e678522c0f28e1ff4756962c7e  2026.11.3 memory row: "the end-to-end check of GitHub #655" reworded to describe that fix, as public pages cite no enterprise issue numbers (operator 2026-11-25)
+99d3ac6dedf0e4a142936ae57c79180b5a7f78bf9304a8d25d9e0bf08941ff50  2026-12-05: the 2026.11.1 row of 'Releases with no row' moved to results-history.md; its link to the agent quality section, which stayed on results.md, now names that page (results.md#...). No number changed.

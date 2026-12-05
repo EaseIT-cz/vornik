@@ -387,6 +387,10 @@ func NewRouter(server *Server, cfg *config.Config) *Router {
 		// and companion minting is no longer an admin-only action.
 		mux.HandleFunc("/api/v1/companion/grant", server.CompanionGrant)
 		mux.HandleFunc("/api/v1/companion/keys", server.CompanionKeysList)
+		// OAuth grants of the project's companion keys (#673 slice 4b1): the
+		// project gate, and a companion key acts on its own key only.
+		mux.HandleFunc(companionOAuthGrantsPath, server.CompanionOAuthGrants)
+		mux.HandleFunc(companionOAuthRevokePath, server.CompanionOAuthRevokeClient)
 		// Trusts binding companion keys to GitHub Actions workflows (GitHub
 		// #792, design 27 §C4): the same project gate as the grant.
 		mux.HandleFunc("/api/v1/companion/trusts", server.CompanionTrusts)

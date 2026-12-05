@@ -544,6 +544,15 @@ type GlobalCounts struct {
 	ProjectGists          int
 	ProjectGistNarratives int
 	ProjectGistsExamined  int
+
+	// OAuthCodes, OAuthTokens and OAuthClients count the companion OAuth rows
+	// removed (retention design, amendment 2026-12-05; LLD 25 F2.10, GitHub
+	// #673 slice 4a): codes expired over oauthCodeGraceDays, tokens expired
+	// or revoked over oauthTokenGraceDays, clients idle oauthClientIdleDays
+	// that hold no token row.
+	OAuthCodes   int
+	OAuthTokens  int
+	OAuthClients int
 }
 
 // uiSessionGraceDays is the fixed window kept after a session
@@ -566,6 +575,18 @@ const apiKeyGraceDays = 7
 // one-time code), so a 7-day audit window then a hard delete keeps the table
 // from accumulating once Phase 4 starts minting them.
 const linkCodeGraceDays = 7
+
+// oauthCodeGraceDays keeps an expired companion OAuth code for a day. A code
+// lives 60 seconds, so the day is only an audit margin (GitHub #673 slice 4a).
+const oauthCodeGraceDays = 1
+
+// oauthTokenGraceDays keeps an expired or revoked companion OAuth token for 7
+// days, as sessions and keys are kept.
+const oauthTokenGraceDays = 7
+
+// oauthClientIdleDays deletes a companion OAuth client idle this long that
+// holds no token row at all (LLD 25 F2.10's 30 days).
+const oauthClientIdleDays = 30
 
 // Sweeper runs retention prunes against the database and filesystem.
 type Sweeper struct {
@@ -828,6 +849,16 @@ func (s *Sweeper) runGlobal(ctx context.Context, p GlobalPolicy, previewOnly boo
 			return n, err
 		}, &counts.ProjectGists, &firstErr)
 
+	// The companion OAuth tables (GitHub #673 slice 4a): codes, then tokens,
+	// then clients, so a client whose last token falls due goes in the same
+	// sweep. Fixed grace periods, no config knob.
+	s.runGlobalPrune(ctx, "companion_oauth_codes", days(oauthCodeGraceDays, oauthCodeGraceDays), previewOnly,
+		s.pruneOAuthCodes, &counts.OAuthCodes, &firstErr)
+	s.runGlobalPrune(ctx, "companion_oauth_tokens", days(oauthTokenGraceDays, oauthTokenGraceDays), previewOnly,
+		s.pruneOAuthTokens, &counts.OAuthTokens, &firstErr)
+	s.runGlobalPrune(ctx, "companion_oauth_clients", days(oauthClientIdleDays, oauthClientIdleDays), previewOnly,
+		s.pruneOAuthClients, &counts.OAuthClients, &firstErr)
+
 	return counts, firstErr
 }
 
@@ -1049,10 +1080,14 @@ var evidenceTables = map[string]bool{
 // rejects anything else so the table name (interpolated into SQL) can never
 // be attacker-influenced, mirroring pruneOlderThan's P0 allowlist.
 var globalCleanupTables = map[string]bool{
-	"ui_sessions":     true,
-	"api_keys":        true,
-	"link_codes":      true,
-	"embedding_cache": true,
+	"ui_sessions": true,
+	// The companion OAuth tables (GitHub #673 slice 4a).
+	"companion_oauth_codes":   true,
+	"companion_oauth_tokens":  true,
+	"companion_oauth_clients": true,
+	"api_keys":                true,
+	"link_codes":              true,
+	"embedding_cache":         true,
 }
 
 // pruneGlobalByThreshold hard-deletes rows from a global table whose rows match
@@ -1113,6 +1148,29 @@ func (s *Sweeper) pruneAPIKeys(ctx context.Context, threshold time.Time, preview
 func (s *Sweeper) pruneLinkCodes(ctx context.Context, threshold time.Time, previewOnly bool) (int, error) {
 	return s.pruneGlobalByThreshold(ctx, "link_codes",
 		`expires_at < $1 OR (used_at IS NOT NULL AND used_at < $1)`, threshold, previewOnly)
+}
+
+// pruneOAuthCodes hard-deletes companion OAuth codes expired before the
+// cutoff, consumed or not.
+func (s *Sweeper) pruneOAuthCodes(ctx context.Context, threshold time.Time, previewOnly bool) (int, error) {
+	return s.pruneGlobalByThreshold(ctx, "companion_oauth_codes", `expires_at < $1`, threshold, previewOnly)
+}
+
+// pruneOAuthTokens hard-deletes companion OAuth tokens expired or revoked
+// before the cutoff. A live token is never touched.
+func (s *Sweeper) pruneOAuthTokens(ctx context.Context, threshold time.Time, previewOnly bool) (int, error) {
+	return s.pruneGlobalByThreshold(ctx, "companion_oauth_tokens",
+		`expires_at < $1 OR (revoked_at IS NOT NULL AND revoked_at < $1)`, threshold, previewOnly)
+}
+
+// pruneOAuthClients hard-deletes companion OAuth clients idle before the
+// cutoff that hold no token row at all: stricter than the repository's
+// DeleteIdleOAuthClients (no live token), so a client with a consumed but
+// unexpired refresh token is kept. Codes are gone by then (one-day grace).
+func (s *Sweeper) pruneOAuthClients(ctx context.Context, threshold time.Time, previewOnly bool) (int, error) {
+	return s.pruneGlobalByThreshold(ctx, "companion_oauth_clients",
+		`COALESCE(last_used_at, created_at) < $1 AND NOT EXISTS (SELECT 1 FROM companion_oauth_tokens t WHERE t.client_id = companion_oauth_clients.id)`,
+		threshold, previewOnly)
 }
 
 // pruneResponseCache evicts cold rows from llm_response_cache. The

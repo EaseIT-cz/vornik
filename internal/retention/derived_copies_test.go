@@ -18,6 +18,17 @@ func expectDerivedCopiesAbsent(mock sqlmock.Sqlmock) {
 		WillReturnRows(sqlmock.NewRows([]string{"present"}).AddRow(false))
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT to_regclass('public.project_gists')")).
 		WillReturnRows(sqlmock.NewRows([]string{"present"}).AddRow(false))
+	expectOAuthTablesAbsent(mock)
+}
+
+// expectOAuthTablesAbsent declares the companion OAuth tables absent: the
+// three sweeps run last in runGlobal and always probe their tables (GitHub
+// #673 slice 4a); these sqlmock cases are not about them.
+func expectOAuthTablesAbsent(mock sqlmock.Sqlmock) {
+	for _, table := range []string{"companion_oauth_codes", "companion_oauth_tokens", "companion_oauth_clients"} {
+		mock.ExpectQuery(regexp.QuoteMeta("SELECT to_regclass('public." + table + "')")).
+			WillReturnRows(sqlmock.NewRows([]string{"present"}).AddRow(false))
+	}
 }
 
 // The derived-copy steps run on their defaults when the policy is zero: zero
@@ -54,6 +65,7 @@ func TestSweepGlobal_DerivedCopiesZeroMeansTheDefault(t *testing.T) {
 		WithArgs(gistThreshold).
 		WillReturnResult(sqlmock.NewResult(0, 2))
 
+	expectOAuthTablesAbsent(mock)
 	g, err := s.SweepGlobal(context.Background(), GlobalPolicy{})
 	if err != nil {
 		t.Fatalf("SweepGlobal: %v", err)

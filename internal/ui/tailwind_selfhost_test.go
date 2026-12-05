@@ -302,11 +302,12 @@ func TestTailwindCSS_Embedded(t *testing.T) {
 // part of the console's pages, so the stylesheet does not scan them. A new
 // emitter must be added to the content globs or here, with its reason.
 var nonConsoleClassEmitters = map[string]string{
-	"internal/approverdevice/templates/*.html": "approval pages: own inline stylesheet, no Tailwind, script-src 'none'",
-	"cmd/skills-site/main.go":                  "static skills site with its own stylesheet",
-	"internal/executor/plan_step.go":           "class= in prompt text, not console HTML",
-	"internal/executor/workflow.go":            "class= in a comment, not console HTML",
-	"internal/configassist/agent_provider.go":  "class= in prompt text, not console HTML",
+	"internal/approverdevice/templates/*.html":      "approval pages: own inline stylesheet, no Tailwind, script-src 'none'",
+	"cmd/skills-site/main.go":                       "static skills site with its own stylesheet",
+	"internal/executor/plan_step.go":                "class= in prompt text, not console HTML",
+	"internal/executor/workflow.go":                 "class= in a comment, not console HTML",
+	"internal/configassist/agent_provider.go":       "class= in prompt text, not console HTML",
+	"internal/api/companion_oauth_authorize_673.go": "the OAuth authorize and consent pages: own inline stylesheet, no Tailwind (#673)",
 }
 
 var classLiteralRE = regexp.MustCompile(`class=\\?"`)

@@ -131,5 +131,30 @@ case "$o" in *"4 published result row(s)"*"3 summary table line(s) exempt"*) ok 
 o="$(out_run fail "${PAGE/| 2026.11.5 | 0.98 |/| 2026.11.5 | 0.99 |}")"
 case "$o" in *FAIL*"| 2026.11.5 | 0.98 |"*) ok "a failure names the missing row";; *) bad "a failure did not name the missing row: $o";; esac
 
+# 2026-12-05: earlier rows move, verbatim, to results-history.md. A row moved
+# there is kept; a row edited there, or removed from both pages, still fails.
+case_run_hist() { # name new-results new-history -> exit code
+  local r="$TMP/$1"; mkdir -p "$r/scripts" "$r/docs/public/benchmarks"
+  cp "$HERE/check-results-append-only.sh" "$r/scripts/"
+  git -C "$r" init -q; git -C "$r" config user.email t@example.invalid; git -C "$r" config user.name t
+  printf '%s' "$PAGE" > "$r/docs/public/benchmarks/results.md"; git -C "$r" add -A; git -C "$r" commit -qm base
+  printf '%s' "$2" > "$r/docs/public/benchmarks/results.md"
+  printf '%s' "$3" > "$r/docs/public/benchmarks/results-history.md"
+  RESULTS_BASE=HEAD bash "$r/scripts/check-results-append-only.sh" >/dev/null 2>&1
+}
+COLD='| Release | Recall |
+|---|---|
+| 2026.11.5 | 0.98 |
+'
+NOCOLD="${PAGE/$COLD/}"
+case_run_hist moved "$NOCOLD" "# History
+
+$COLD" && ok "a row moved verbatim to the history passes" || bad "a row moved verbatim to the history failed"
+case_run_hist moved_edited "$NOCOLD" "# History
+
+${COLD/0.98/0.97}" && bad "a row edited on its way to the history passed" || ok "a row edited on its way to the history fails"
+case_run_hist removed_both "$NOCOLD" "# History
+" && bad "a row removed from both pages passed" || ok "a row removed from both pages fails"
+
 echo "check-results-append-only: $pass passed, $fail failed"
 [ "$fail" = 0 ]

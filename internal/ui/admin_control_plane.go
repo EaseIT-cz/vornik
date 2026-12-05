@@ -258,6 +258,7 @@ var cpFlashMessages = map[string]string{
 	"stale-base":   "Refused: config.yaml changed since this proposal was drafted — re-draft it (nothing was written).",
 	"not-approved": "Refused: only an APPROVED proposal can be applied.",
 	"apply-failed": "Apply failed (auto-rolled-back if the config was rejected).",
+	"timed-out":    mcpToolsTimedOutMessage,
 	"content-too-large": "Refused: the file this proposal rewrites is larger than the apply size cap — " +
 		"nothing was written. Raise controlplane's content cap or split the change.",
 	"wall-clock-lowered": "Refused: the workflow's maxWallClock was lowered since this proposal was drafted, " +
@@ -835,7 +836,7 @@ func (s *Server) adminCPDecide(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, back, http.StatusSeeOther)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), s.applyTimeout())
 	defer cancel()
 	actor := adminPrincipal(r)
 	if actor == "" || actor == "unknown" {
@@ -909,8 +910,17 @@ func cpApplyOutcome(err error) string {
 		// 2026-08-05, telling the operator their config had been rejected and
 		// rolled back when in fact it was never read — see the size-cap fix.
 		return "content-too-large"
+	case errors.Is(err, context.DeadlineExceeded):
+		// The console's bound ran out (GitHub #1018): not a rejection. Apply
+		// returns nil only after a clean reload and the APPLIED ledger row, so
+		// the Proposals tab is the record of whether it applied.
+		return "timed-out"
 	default:
 		// Validation/reload failures (engine auto-rolled-back).
 		return "apply-failed"
 	}
 }
+
+// mcpToolsTimedOutMessage is the timed-out token's text on the hub and the
+// MCP tools page (GitHub #1018).
+const mcpToolsTimedOutMessage = "The apply did not finish in time. Open the Proposals tab to see whether it applied, then try again if it did not."

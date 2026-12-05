@@ -47,6 +47,10 @@ func RunRetentionSweepSuite(t *testing.T, db *sql.DB, seedTime func(time.Time) a
 		f.t = t
 		f.derivedCopies()
 	})
+	t.Run("companion OAuth: codes, tokens, idle clients (#673 slice 4a)", func(t *testing.T) {
+		f.t = t
+		f.companionOAuth()
+	})
 }
 
 type retentionFixture struct {
@@ -362,4 +366,80 @@ func (f *retentionFixture) derivedCopies() {
 		t.Errorf("a narrative rewritten an hour ago must be kept")
 	}
 	_, _ = f.db.ExecContext(ctx, `DELETE FROM project_gists WHERE project_id IN ($1, $2)`, staleNarrative, freshNarrative)
+}
+
+// companionOAuth pins the three companion OAuth sweeps (retention design,
+// amendment 2026-12-05; LLD 25 F2.10, GitHub #673 slice 4a): codes expired
+// over a day, tokens expired or revoked over 7 days, and clients idle 30 days
+// that hold no token row at all. Found at: review (LLD 25 slice 3a, review
+// 3ff0 F2: nothing removed these rows). The clients' rows go before the
+// client in one sweep, and a client with any token left is kept.
+func (f *retentionFixture) companionOAuth() {
+	t := f.t
+	ctx := context.Background()
+	key := uniqueID("ret-oauth-key")
+	if _, err := f.db.ExecContext(ctx, `INSERT INTO api_keys (id, project_id, name, key_hash, key_prefix, created_at)
+		VALUES ($1, 'proj-oauth', 'connector', $2, 'sk-vornik-x', $3)`, key, uniqueID("hash"), f.seedTime(f.daysAgo(100))); err != nil {
+		t.Fatalf("seed api_keys: %v", err)
+	}
+	client := func(name string, created time.Time, lastUsed any, keep bool) string {
+		id := uniqueID(name)
+		f.seed("companion_oauth_clients", "id", id, keep, `INSERT INTO companion_oauth_clients
+			(id, client_name, redirect_uris, created_at, last_used_at) VALUES ($1, 'Claude', '[]', $2, $3)`,
+			id, f.seedTime(created), lastUsed)
+		return id
+	}
+	token := func(name, clientID string, expires time.Time, revoked any, keep bool) {
+		id := uniqueID(name)
+		f.seed("companion_oauth_tokens", "id", id, keep, `INSERT INTO companion_oauth_tokens
+			(id, token_hash, kind, client_id, key_id, resource, family_id, family_started_at, expires_at, created_at, revoked_at)
+			VALUES ($1, $2, 'refresh', $3, $4, 'https://v.example/api/v1/mcp/companion', 'fam', $5, $6, $5, $7)`,
+			id, uniqueID("th"), clientID, key, f.seedTime(f.daysAgo(60)), f.seedTime(expires), revoked)
+	}
+	code := func(name, clientID string, expires time.Time, keep bool) {
+		id := uniqueID(name)
+		f.seed("companion_oauth_codes", "id", id, keep, `INSERT INTO companion_oauth_codes
+			(id, code_hash, client_id, key_id, redirect_uri, code_challenge, resource, family_id, expires_at, created_at)
+			VALUES ($1, $2, $3, $4, 'https://claude.ai/cb', 'ch', 'https://v.example/api/v1/mcp/companion', 'fam', $5, $5)`,
+			id, uniqueID("ch"), clientID, key, f.seedTime(expires))
+	}
+
+	active := client("oc-active", f.daysAgo(40), f.seedTime(f.daysAgo(1)), true)
+	// Codes: expired over a day ago go; younger ones stay.
+	code("ocode-old", active, f.daysAgo(2), false)
+	code("ocode-young", active, f.now.Add(-time.Hour), true)
+	// Tokens: expired or revoked over 7 days ago go; a revocation 6 days old
+	// and a live token stay. `$1` appears twice in the predicate.
+	token("otok-expired-old", active, f.daysAgo(8), nil, false)
+	token("otok-revoked-old", active, f.now.AddDate(0, 0, 20), f.seedTime(f.daysAgo(8)), false)
+	token("otok-revoked-young", active, f.now.AddDate(0, 0, 20), f.seedTime(f.daysAgo(6)), true)
+	token("otok-live", active, f.now.AddDate(0, 0, 20), nil, true)
+
+	// Clients idle 30 days with no token row go; any token row keeps one.
+	client("oc-idle-empty", f.daysAgo(31), nil, false)
+	idleLive := client("oc-idle-live", f.daysAgo(60), f.seedTime(f.daysAgo(31)), true)
+	token("otok-idle-live", idleLive, f.now.AddDate(0, 0, 50), nil, true)
+	client("oc-recent", f.daysAgo(29), nil, true)
+	// A client whose last token was revoked 8 days ago goes with it, in one sweep.
+	idleDead := client("oc-idle-dead", f.daysAgo(60), f.seedTime(f.daysAgo(40)), false)
+	token("otok-idle-dead", idleDead, f.now.AddDate(0, 0, 50), f.seedTime(f.daysAgo(8)), false)
+
+	// Preview deletes nothing.
+	if _, err := f.sweeper().PreviewGlobal(ctx, retention.GlobalPolicy{}); err != nil {
+		t.Errorf("PreviewGlobal: %v", err)
+	}
+	for _, r := range f.expect {
+		var n int
+		if err := f.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+r.table+` WHERE `+r.idCol+` = $1`, r.id).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("preview removed %s %s (n=%d, err=%v)", r.table, r.id, n, err)
+		}
+	}
+	counts, err := f.sweeper().SweepGlobal(ctx, retention.GlobalPolicy{})
+	if err != nil {
+		t.Errorf("SweepGlobal: %v", err)
+	}
+	if counts.OAuthCodes != 1 || counts.OAuthTokens != 3 || counts.OAuthClients != 2 {
+		t.Errorf("counts codes=%d tokens=%d clients=%d, want 1, 3, 2", counts.OAuthCodes, counts.OAuthTokens, counts.OAuthClients)
+	}
+	f.verify()
 }

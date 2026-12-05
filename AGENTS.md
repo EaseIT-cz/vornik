@@ -449,7 +449,10 @@ Read the section of **every** release after the one you run, up to the
 target (also at https://docs.vornik.io/release-notes/). From the updater
 shipped in 2026.11.2, `--check` prints those boxes for you, read from the
 target's notes; the first upgrade to 2026.11.2 still runs the older updater,
-so read them yourself for that one.
+so read them yourself for that one. The first upgrade off 2026.12.0 or
+2026.12.1 shows every box, because the updater of those releases did not
+match the installed version; none of those boxes applies to an upgrade from
+them.
 
 **Check:** for each "Upgrade requirements" item, either it does not apply to
 this install, or you have done it. Show your user the list and what you did
@@ -731,4 +734,4 @@ or under about 300 lines; otherwise the sections you touched, plus an issue
 (label `docs-style`) for the rest. The review checks that the rewrite kept
 every fact. Canonical text: `https://docs.vornik.io` §11.
 
-<!-- summary-reviewed-through: 2026.12.1 -->
+<!-- summary-reviewed-through: 2026.12.2 -->

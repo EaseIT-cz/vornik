@@ -56,6 +56,11 @@ One `agent-*.rollup.json` per arm behind an agent-quality row, the output of
 `vornikctl bench agent rollup --json` over that arm's journals, unmodified
 except for indentation:
 
+- `learning-2x2-gemma4-{A,B,C}.rollup.json`: the 2026-11 learning study's arms
+  (`gemma-4-26b-a4b`; A and B on `2026.11.7-13-gb1920cb86`, C on `d03f91fec`),
+  123 measured runs each, each rolled up with its own arm's harness.
+  `learning-2x2-gemma4-paired.json` holds every task's mean tokens per arm and
+  the pre-registered paired tests, so the result can be recomputed from it.
 - `agent-20261031-off.rollup.json` and `agent-20261031-on.rollup.json`: the
   2026-10-31 row (`gemma-4-26b-a4b`, `2026.10.7-94-g3246baad0`), without and
   with container hardening; 90 journals each.

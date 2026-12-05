@@ -1,6 +1,6 @@
 # AI transparency
 
-**Last updated:** 28 November 2026
+**Last updated:** 5 December 2026
 
 If a message told you *"You are interacting with an AI system"*, this page
 explains what that means, where your messages go, and how to check whether
@@ -46,7 +46,7 @@ the operator of the deployment:
 | Google Cloud (Vertex AI) | Language model inference |
 | Ollama Cloud | Language model inference, including image input |
 | Any OpenAI-compatible endpoint the operator names | Language model inference, at the host the operator configured |
-| Claude Code or Codex run as a command-line tool | Language model inference; the tool decides where it sends the call, and Vornik cannot see that destination |
+| Claude Code or Codex | Language model inference. Run as a command-line tool, the tool decides where it sends the call and Vornik cannot see that destination; set up to use this deployment as its model endpoint, the call is served and recorded here, like any other model call |
 | Local models (for example Ollama) | Inference with nothing sent outside |
 
 A deployment that uses only local models sends nothing outside. Ask the
@@ -98,7 +98,7 @@ the new public key (the key list keeps the old id with the dates it signed).
 
 | Where the output appears | Where the mark is |
 |---|---|
-| Chat API and Ollama-compatible API | `AI-Disclosure: ai-generated` and `X-Vornik-AI-Mark` response headers and the `ai_generated` field of the response; a streamed Ollama reply has no headers and carries the field on its final line |
+| Chat API, the model endpoint (`/v1/messages`, `/v1/responses`) and the Ollama-compatible API | `AI-Disclosure: ai-generated` and `X-Vornik-AI-Mark` response headers and the `ai_generated` field of the response; a streamed Ollama reply has no headers and carries the field on its final line |
 | Web chat and file downloads | the same response headers |
 | Email | `Auto-Submitted` and `X-AI-Generated` headers |
 | GitHub | a hidden comment at the end of the text, `<!-- vornik-ai-mark: … -->` |
@@ -211,4 +211,4 @@ project's `docs/legal/art14-notice-template.md`.
 Contact the operator of the deployment you are using. For the Vornik project:
 **enterprise@vornik.io**.
 
-<!-- summary-reviewed-through: 2026.12.1 -->
+<!-- summary-reviewed-through: 2026.12.2 -->

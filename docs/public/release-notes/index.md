@@ -1,7 +1,7 @@
 ---
 sources:
     - path: docs/release-notes
-      sha256: da66f86e5fe68c58dd4cbc033c125bea4ea9f6e76a4f14f795923b3d65ba04ec
+      sha256: 4b3a70e5636ce97b9ca876a935810efa444445f679f479f308bd99a72931b868
 ---
 # Release Notes
 
@@ -19,11 +19,15 @@ behavior changes, and notable fixes. Internal-only changes are omitted.
 
 ## 2026.12.2 — Cifa
 
-Draft: not yet released.
+Several GitHub Apps on one install; Claude Code and Codex can use Vornik as
+their model endpoint; a data-subject request now reaches chat history,
+documents and task messages, and a restriction withholds them; self-hosted
+models on llama.cpp work with Qwen-style chat templates.
 
-One change needs action before upgrading: a hand-made `github_app` project
-beside a registered GitHub App must name its own App (see below). An
-additive migration records each GitHub repository binding's App.
+**One change needs action before upgrading:** a hand-made `github_app`
+project beside a registered GitHub App must name its own App (see Upgrade
+requirements). An additive migration records each GitHub repository
+binding's App.
 
 ### The name
 
@@ -37,45 +41,7 @@ name that turned one computer into a series.
 
 ### New features
 
-- **The data-subject search says when it needs running again.** When a
-  restriction is lifted, a request whose free-text search ran while it hid
-  rows shows a "search again" note, and the lift command lists those
-  requests. A completed erasure can be one of them.
-
-- **A restriction now reaches conversations, task messages and extracted
-  documents.** Once linked to a restricted data subject, they are withheld
-  from the lead's prompt, from an agent's read of its task, from the
-  document tools and from support bundles; each says how many it withheld.
-  The console still shows them, marked "restricted (Art 18)", and the
-  restriction report lists them as withheld.
-
-- **The data-subject search covers profiles and chat sessions.** It finds a
-  name in the assistant's operator profiles and in chat-session history,
-  voice calls included as their transcripts, and lists recall queries and
-  autonomy decisions that contain it. A restricted session or profile is
-  kept out of the assistant's dispatcher, and the Black Box trace leaves out
-  a recall query about a restricted person.
-
-- **Claude Code and Codex can use Vornik as their model endpoint.**
-  Vornik serves the Anthropic Messages API (`/v1/messages`, with
-  `count_tokens`) and the OpenAI Responses API (`/v1/responses`), buffered
-  and streamed, beside chat completions. Each call goes through the same
-  path as chat completions: the key's project scope, model routing, the
-  usage and audit records, and the AI output mark. Tool calls arrive whole
-  after the text, reasoning is not returned, and Responses are stateless.
-  Guide: [Use Vornik as the model endpoint](../guides/model-endpoint.md).
-- **Assistants can connect REST APIs that sign in with OAuth 2.0.** An
-  assistant's `add_api` can now connect a service whose tokens expire, such
-  as Withings or Google's health APIs. You register an app with the
-  provider, enter its client secret and sign in on your phone; Vornik stores
-  the token and renews it. The approval names the API, the sign-in page and
-  the host the client secret is sent to.
-- **A data-subject request's free-text search reaches chat turns, task
-  messages and extracted documents.** The console's search for records that
-  name a person used to read only memory records. It now also proposes chat
-  turns, task messages and the text of uploaded documents, each confirmed one
-  at a time. It reports how many documents it did not read and why, and it
-  never reads a row under another person's active restriction.
+**GitHub**
 
 - **Several GitHub Apps per install.** A private GitHub App installs only on
   its owner's account, so reviewing a personal account's repositories and an
@@ -83,22 +49,129 @@ name that turned one computer into a series.
   offers **Create another GitHub App**, and forgets one App without touching
   the others. Every App must be on the same GitHub (github.com or one GitHub
   Enterprise server). Changes apply at once, with no restart.
-
 - **Only allowed accounts can install an App.** An install by any account
   other than the App's owner, or one listed in its `allowed_accounts`, sets
   up nothing.
-
 - **Each App acts only on its own repositories.** A delivery from one App
   for another App's repository is refused, and a forgotten App's
   repositories stop being reviewed until it is registered again.
+- **An issues-only project can groom several repositories.** Its
+  `forge.issues.repos` may name more than one repository, as long as all
+  are bound to one App and one installation; the token is scoped to exactly
+  those repositories.
+- **The grooming report's write counts come from the daemon's audit.** It
+  used to print the model's own tally, which undercounted (31 label writes
+  where the audit logged 50).
+
+**Models and connections**
+
+- **Claude Code and Codex can use Vornik as their model endpoint.** Vornik
+  serves the Anthropic Messages API (`/v1/messages`, with `count_tokens`) and
+  the OpenAI Responses API (`/v1/responses`), buffered and streamed, beside
+  chat completions. Each call goes through the same path as chat
+  completions: the key's project scope, model routing, the usage and audit
+  records, and the AI output mark. Tool calls arrive whole after the text,
+  reasoning is not returned, and Responses are stateless. Tools Vornik
+  cannot serve, such as Codex's sub-agent tools and a hosted web search, are
+  dropped from the request rather than refused. Guide:
+  [Use Vornik as the model endpoint](../guides/model-endpoint.md).
+- **Assistants can connect REST APIs that sign in with OAuth 2.0.** An
+  assistant's `add_api` can now connect a service whose tokens expire, such
+  as Withings or Google's health APIs. You register an app with the
+  provider, enter its client secret and sign in on your phone; Vornik stores
+  the token and renews it. The approval names the API, the sign-in page and
+  the host the client secret is sent to.
+
+**Data protection**
+
+- **A data-subject search reaches more of what Vornik holds.** The console's
+  search for records that name a person used to read only memory records. It
+  also finds the name in the assistant's operator profiles and in
+  chat-session history, voice calls included as their transcripts. The
+  search lists recall queries and autonomy decisions that name the person;
+  its free-text search proposes chat turns, task messages and the text of
+  uploaded documents, each confirmed one at a time; it reports how many
+  documents it did not read and why, and never reads a row under another
+  person's active restriction.
+- **A restriction reaches conversations, task messages and extracted
+  documents.** Once linked to a restricted data subject, those records are
+  withheld from the lead's prompt, from an agent's read of its task, from the
+  document tools and from support bundles. Each says how many it withheld.
+  For a checkpoint linked to a restricted subject, Telegram and the other
+  channels that receive steering notifications get a notice that it is
+  restricted in place of its question.
+  A restricted session or profile is kept out of the assistant's dispatcher,
+  and the Black Box trace leaves out a recall query about a restricted
+  person. The console still shows them, marked "restricted (Art 18)", and
+  the restriction report lists them as withheld.
+- **Erasing a person named in an operator's profile keeps the profile.** The
+  person's identifiers are masked in the profile's notes and structured
+  fields, the result is checked clean, and the change waits for review
+  unless applied directly. Until now the erasure planned a redaction and
+  then refused to carry it out, leaving the profile as it was.
+- **The erasure report names what erasure cannot reach.** Recall queries
+  and autonomy decisions that mention the person cannot be linked to them,
+  so erasure does not change them; the report now lists each one.
+- **Every `vornikctl subject` command records who ran it** in the admin
+  audit, so the controller can show who handled whose data and when.
+- **The data-subject search says when it needs running again.** When a
+  restriction is lifted, a request whose free-text search ran while it hid
+  rows shows a "search again" note, and the lift command lists those
+  requests. A completed erasure can be one of them.
+- **A post-quantum readiness statement is published.** The
+  [post-quantum page](../post-quantum.md) lists where Vornik chooses a
+  cryptographic algorithm and where it inherits one, and what it does
+  today. The hybrid key exchange stays on, and the verification of an AI
+  output mark accepts a new algorithm without a format change.
+
+**Benchmarks**
+
+- **Every agent benchmark task set and its tests are public, and releases
+  no longer wait on the agent benchmark.** The task sets are in the
+  public repository, beside the benchmark. The benchmark becomes a
+  model-comparison tool anyone can run, and a release is no longer held for
+  an agent benchmark result.
+- **A two-model comparison is one command.**
+  `scripts/agentbench-reproduce.sh --compare-models A B` runs the same task
+  set on two models. Guide:
+  [Run a model comparison](../guides/run-a-model-comparison.md).
+- **Anyone can submit, check and reproduce a benchmark result.** A run
+  records its task set's cut date and every upstream model failure by
+  class, so a batch an outage hit can be re-run. `report` says when a run
+  began before the cut. `vornikctl bench agent verify-submission`
+  checks a submission, a reproduction by another account raises its level,
+  and the results page lists the community submissions. See
+  [Submit a result](../benchmarks/submit.md).
+- **The agent learning study is published, as measured.** On a small
+  open-weight model run locally (`gemma-4-26b-a4b`, one GPU), neither
+  instincts nor workflow healing made a difference the study could confirm.
+  Instincts leaned towards 19% fewer tokens per run and 4 points more
+  hidden tests passed, both inside noise; healing moved nothing; with both
+  on, the result was no better than the baseline. The study was
+  pre-registered and stopped on 2026-12-04; the next one runs on a
+  different model. See [Results](../benchmarks/results.md).
+- **The results page leads with what is current.** It opens with the
+  newest study and shows each benchmark's latest result, with charts where
+  the long per-release tables were; every earlier row moved, unchanged, to
+  [Results history](../benchmarks/results-history.md). It also says that
+  memory retrieval has not been measured since 2026.11.7.
+
+**Operations**
 
 - **The doctor reports an MCP server whose calls keep failing.** A new
   `mcp_call_failures` check warns when three calls in a row to one
   project's server time out or lose their connection, with the last
   successful call and the remedy. Before, a server that stayed connected
   while every call timed out was reported as healthy everywhere.
+- **The doctor reports a model whose chat template refuses requests.** A
+  new `model_template_refusals` check lists each model whose template
+  refused a request since the daemon started: the template variable Vornik
+  learned from the refusal, or how many refusals there were, with the
+  setting to fix it.
 
 ### Fixes
+
+**Self-hosted models**
 
 - **A Qwen-style model on llama.cpp no longer fails calls that ask for a
   reasoning level.** Its chat template refuses a level unless its own
@@ -106,12 +179,67 @@ name that turned one computer into a series.
   Vornik now learns the variable from that refusal, retries once, and sends
   it from then on until restart; set
   `runtime.agent_llm.model_limits.<model>.reasoning_template_variable` to
-  make it permanent.
+  the template's variable (`enable_thinking` for Qwen) to make it permanent.
+- **A model server's template error no longer marks the model down.** When a
+  server refused a request while rendering its chat template, five refusals
+  opened the model's circuit and failed the agents' next steps on that
+  model. The refusal is now treated as a request error: the circuit breaker
+  does not open (the model is not marked down), agent steps skip the infra
+  retries and try the role's fallback model, and the chat proxy answers `400 TEMPLATE_REJECTED` naming the
+  setting to check.
+- **A step result with an undefined JSON escape is read, not failed.** A
+  model that writes `\[` inside a JSON string made the result unreadable,
+  and the run ended at the test gate instead of going back for a fix. The
+  result is now read again with the escape repaired.
+- **A model's reasoning level now applies to the daemon's own chat calls.**
+  `runtime.agent_llm.model_limits.<model>.reasoning` reached agent roles
+  only; the operator chat, dispatcher, autonomy and the other in-daemon
+  callers ran at the model's default reasoning. A call that carries no level
+  now gets the model's. If you set `reasoning` for a model, these calls now
+  send it, as do agent requests whose role sets no level. A model set to
+  `high` for agent work makes the dispatcher reason at `high` too.
 
+**Reliability**
+
+- **A web fetch that hangs no longer blocks a project for hours.** A page
+  that never finished loading held its project's fetch slot until the
+  scraper restarted (five hours on 2026-12-04), while the health check
+  reported healthy. Every scraper tool call now has a deadline, and waiting
+  for a slot is bounded. A stuck fetch is recycled, and the health check
+  fails while one is stuck, so the scraper is restarted. The compose
+  deployment already checks the scraper's `/healthz` and picks this up with
+  the rebuilt image. A host that runs the scraper from
+  `contrib/systemd/vornik-scraper.service` copies the new unit to get the
+  check.
+- **A task no longer fails because the database was busy when it started.**
+  Under heavy write load, SQLite can time out while the daemon records a new
+  run. The task then failed and spent an attempt it never used. It now goes
+  back to the queue with its attempt kept. A failure that repeats three
+  times in a row fails the task as before, so a real fault still shows.
+  `vornik_scheduler_dispatch_not_started_total` counts these.
+- **A slow apply in the console no longer says the change was rolled
+  back.** On a loaded host an apply could outlast the console's 30-second
+  limit, and the control-plane page and the MCP tools page said the change
+  had been rejected and rolled back. They now say the apply did not finish
+  in time and point to the Proposals tab, which shows whether it applied.
 - **A failure on the model's output limit is named as such.** `task
   explain` named the project budget cap for a step cut off at the model's
   output token limit; the class now comes from the agent's recorded stop,
   and a log line no longer decides it.
+
+**Install and editions**
+
+- **A self-hosted RPM install starts.** The generated config copied the
+  example's API socket path, which belongs to a developer's login, and the
+  package's system user could not create it. The socket now goes under the
+  unit's runtime directory.
+- **A managed upgrade no longer rolls back a healthy new version.** While
+  the new version waits to be released, the previous process's leader
+  locks expire, and the doctor reported that as an error, so the upgrade
+  rolled back. It is now a warning.
+- **A daemon on SQLite no longer retries a Postgres connection forever.**
+  It tried to listen for config reloads on a Postgres that was not there
+  and logged a failure every few seconds. The broadcast is off on SQLite.
 
 - **Generated output is marked from the first start, in both editions.** The
   key that signs AI output marks was created only with the first stored
@@ -121,32 +249,36 @@ name that turned one computer into a series.
 - **Community Edition says the credential store is Enterprise.** `vornikctl
   credential import-env` and the doctor's `credentials_in_env_files` check no
   longer advise moving secrets into a store Community does not have; on
-  Community, secrets stay in the env files.
-
-- **The updater finds a codenamed installed release.** From
-  2026.12.0 a release-note heading carries a codename, and `vornik-update.sh
-  --check` could not find the installed release, so it showed every
+  Community, secrets stay in the env files. `import-env --apply` no longer
+  ends by saying the daemon's values equal the stored ones when it stored
+  nothing.
+- **A generated config no longer points at a LAN address.** The example
+  config set `external_base_url` to a private address, and a config
+  generated from it inherited that address. The example now leaves it
+  commented out.
+- **The updater finds a codenamed installed release.** From 2026.12.0 a
+  release-note heading carries a codename, and `vornik-update.sh --check`
+  could not find the installed release, so it showed every
   upgrade-requirements box back to 2026.10 and asked to acknowledge an
-  upgrade with none. It now matches the version. The updater runs this check
-  from the installed copy, so the first upgrade off 2026.12.0 or 2026.12.1
-  still shows every box: none of them applies to those releases.
+  upgrade with none. It now matches the version. The updater runs this
+  check from the installed copy, so the first upgrade off 2026.12.0 or
+  2026.12.1 still shows every box: none of them applies to those releases.
 
-- **A task no longer fails because the database was busy when it started.**
-  Under heavy write load, SQLite can time out while the daemon records a new
-  run. The task then failed and spent an attempt it never used. It now goes
-  back to the queue with its attempt kept. A failure that repeats three
-  times in a row fails the task as before, so a real fault still shows.
-  `vornik_scheduler_dispatch_not_started_total` counts these.
+**Command line, plugins and sidecars**
 
-- **A model server's template error no longer marks the model down.** When a
-  server refused a request while rendering its chat template (a Qwen
-  template on llama.cpp refuses a reasoning level without its thinking
-  setting), five refusals opened the model's circuit and failed the agents'
-  next steps on that model. The refusal is now treated as a request error:
-  the circuit stays closed, agent steps skip the infra retries and try the
-  role's fallback model, and the chat proxy answers `400 TEMPLATE_REJECTED`
-  naming the setting to check. The doctor's `model_template_refusals` check
-  lists each model whose template refused requests since the daemon started.
+- **A `vornikctl` error prints the error only.** A runtime error, such as a
+  daemon that cannot be reached, printed the command's whole usage text
+  after it, which read as a mistyped command.
+- **The companion plugins carry the new `add_api` guidance and a Claude Code
+  fix.** The Cursor and OpenCode bundles' vornik-admin
+  skill carries the new guidance for connecting a REST API that signs in
+  with OAuth 2.0 (`add_api`), as the other bundles already did, and the
+  Claude Code plugin's MCP server now connects in oh-my-pi, whose settings
+  reader could not expand the plugin's default address. The Claude Code
+  plugin is at 0.50.14 and the Hermes plugin at 0.23.7.
+- **The Python sidecars (Enterprise) pin two dependencies whose new
+  releases broke them,** among them `opentelemetry-api` below 1.46, which
+  FastAPI cannot call.
 
 ### Upgrade requirements
 

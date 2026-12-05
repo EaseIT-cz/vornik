@@ -7,7 +7,7 @@ sources:
     - path: internal/forge/github/github.go
       sha256: 466960e1c2eaeb34a2f9460c6b215fbae8cf095e5571099f751d78742c9088b8
     - path: internal/api/middleware.go
-      sha256: f05da63d02969843cea15f08d6d91241548122b816374f88380c25ec59d1913b
+      sha256: f3d64d27492cab1b3db17ad8ee2a41b7342a417fb59d8d7d879ac4857ba59789
     - path: internal/api/admin_class_auth.go
       sha256: 8f952ecfcc872c4f41b6541e48fa1c80ce79728d9eb95d14c7c27b96a8ab8c9b
     - path: internal/spawn/spawn.go
@@ -41,7 +41,7 @@ sources:
 ---
 # Security model
 
-**Last reviewed:** 4 December 2026, against `main`.
+**Last reviewed:** 5 December 2026, against `main`.
 
 **In short:** models run in locked-down containers and only propose. The
 daemon decides what takes effect, holds the credentials, and scans
@@ -187,8 +187,14 @@ flowchart TB
 
 - **Authentication on every route except a short public list:** liveness
   and readiness probes, `/metrics` (hidden on a managed instance's public
-  listener), the login page, static console assets, the A2A agent cards, and
-  the EU AI Act Art 50(2) detection routes. The quickstart configuration
+  listener), the login page, static console assets, the A2A agent cards, the
+  EU AI Act Art 50(2) detection routes, and, while `companion.oauth` is on,
+  the companion OAuth endpoints. Of those, discovery, registration, token and
+  revocation take no credential and each has its own per-address limit; the
+  authorize and consent pages authenticate the person themselves (the
+  console session in Enterprise, a companion key in Community), pin each
+  sign-in to the browser that started it, and accept an approval only from
+  their own page (same origin and the double-submit token). The quickstart configuration
   requires an API key. Credentials are checked by one ordered chain
   (session, signed webhook, companion OAuth access token, database keys,
   static keys) that stops at the first refusal. Key comparison is constant-time, and so are the other
@@ -649,15 +655,16 @@ flowchart TB
   matches known shapes, so a credential in a shape it does not know can still
   be published.
 
-### The registered GitHub App
+### The registered GitHub Apps
 
-- **The App's key and webhook secret stay in the daemon.** A project gets
-  the App's installation only through a binding: the review project
+- **Each App's key and webhook secret stay in the daemon.** A project gets
+  an App's installation only through a binding: the review project
   install-to-onboard writes for a repository, or an issues-only project
   (such as the weekly grooming) on a bound repository. An issues-only
-  project's token reaches that one repository, only the daemon's forge
-  tools use it, and its agents receive no GitHub token. Pausing a
-  repository stops every project on it at the next call. Only the
+  project's token reaches exactly the repositories its
+  `forge.issues.repos` names (several are allowed when all are on one App
+  and one installation), only the daemon's forge tools use it, and its agents receive no GitHub token. Pausing a
+  repository stops every project on that repository at the next call. Only the
   operator's files and an admin's configuration editor can write such a
   project; an assistant's own projects cannot.
 - **Vornik checks the App's installations on GitHub every five minutes,**
@@ -777,7 +784,7 @@ flowchart TB
 ### Assistants: the companion, the broker and agent administration
 
 - A companion key is bound to one project, optionally to a list of
-  workflows and a budget. It may use five routes, each matched by its exact
+  workflows and a budget. It may use seven routes, each matched by its exact
   path, never a prefix:
   - the companion endpoint;
   - the capability list;
@@ -785,6 +792,9 @@ flowchart TB
   - the plugin hooks' hint catalogue, for its own project;
   - the hooks' hint outcome upload, for its own project. The upload holds
     hint ids and a followed flag only, and refuses any other field.
+  - the list of apps connected to it over OAuth, and the revocation of one
+    of them, for its own key only: whatever key a request names, the server
+    acts on the caller's own.
 
   The hint report, which shows each hint's follow rate, is an operator route
   and refuses companion keys.
@@ -971,4 +981,4 @@ flowchart TB
 See [Security policy](security.md) for how to report a vulnerability and
 which versions are supported.
 
-<!-- summary-reviewed-through: 2026.12.1 -->
+<!-- summary-reviewed-through: 2026.12.2 -->

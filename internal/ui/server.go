@@ -224,6 +224,10 @@ type ArchiveLifecycleSnapshot struct {
 
 // Server handles HTTP requests for the web UI.
 type Server struct {
+	// consoleApplyTimeout bounds a console approve-and-apply request: the
+	// control-plane hub's action handler and the MCP tools page's apply paths
+	// (GitHub #1018). Zero means the 30 s default.
+	consoleApplyTimeout time.Duration
 	// aiMarker signs Art 50(2) marks on web chat replies (chat_aimark.go).
 	aiMarker *aimark.Marker
 	// receiptSigningKey signs the post-eviction receipt so a crafted link

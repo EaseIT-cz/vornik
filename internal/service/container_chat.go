@@ -923,6 +923,18 @@ func (c *Container) initChatRouter(cfg config.ChatConfig) error {
 		routes = append(routes, chat.Route{Prefix: rc.Prefix, Suffix: rc.Suffix, Provider: sub, Name: rc.Kind})
 	}
 
+	// A model's model_limits reasoning level reaches the daemon's own chat
+	// calls too (reasoning control design, amendment 2026-12-05, GitHub
+	// #1017): a call that carries no level gets the model's. Unconditional,
+	// inside the health gate when that is on, so the chain is
+	// (gate ->) reasoning default -> bounded queue -> sub-provider.
+	if defaults := reasoningDefaults(c.Config); len(defaults) > 0 {
+		for i := range routes {
+			routes[i].Provider = chat.NewReasoningDefaultProvider(routes[i].Provider, defaults)
+		}
+		fallback = chat.NewReasoningDefaultProvider(fallback, defaults)
+	}
+
 	// Model-health circuit breaker (LLD 2026-07-11-model-health): wrap each
 	// route's provider AND the fallback in a HealthGatedProvider sharing ONE
 	// registry, so every (route, model) across the router has exactly one
@@ -1191,6 +1203,25 @@ func routerSubEndpoint(cfg config.ChatConfig, kind string) (endpoint string, cli
 // reasoningTemplateVariables maps each model with a
 // reasoning_template_variable to that variable (GitHub #869, reasoning
 // control design B4). Nil when the config sets none.
+// reasoningDefaults maps each model to its model_limits reasoning level, for
+// the router's reasoning-default decorator (GitHub #1017).
+func reasoningDefaults(cfg *config.Config) map[string]string {
+	if cfg == nil {
+		return nil
+	}
+	var out map[string]string
+	for model, limit := range cfg.Runtime.AgentLLM.ModelLimits {
+		if limit.Reasoning == "" {
+			continue
+		}
+		if out == nil {
+			out = map[string]string{}
+		}
+		out[model] = limit.Reasoning
+	}
+	return out
+}
+
 func reasoningTemplateVariables(cfg *config.Config) map[string]string {
 	if cfg == nil {
 		return nil

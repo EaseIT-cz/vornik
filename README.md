@@ -159,7 +159,7 @@ through a multi-agent swarm and scores what the agents did, not just whether the
 finished. On one RTX 3090, the open-weight `gemma-4-26b-a4b` (4B active parameters)
 completed 89 to 90 of 90 tasks, for €1.34 to €1.40 of electricity per full run.
 
-**Memory retrieval** is measured on the public LongMemEval dataset:
+**Memory retrieval** is measured on the public LongMemEval dataset (last measured on 2026.11.7):
 
 <img src="docs/public/assets/benchmark-retrieval.svg" alt="Retrieval quality on LongMemEval: recall tied at 1.000; Vornik precision 0.944 vs 0.681, MRR 0.944 vs 0.729" width="100%">
 
@@ -241,4 +241,4 @@ Contributions welcome under a [CLA](docs/public/contributing.md)
 
 </div>
 
-<!-- summary-reviewed-through: 2026.12.1 -->
+<!-- summary-reviewed-through: 2026.12.2 -->

@@ -102,3 +102,43 @@ memory benchmarks are LongMemEval and LoCoMo.
 - **A published set may be contaminated** for a model trained after its
   publication; use the newest set for a gate.
 - **Small n is small.** Every result states its repeats.
+
+## Reproduce the memory retrieval run
+
+Run against a bench daemon, never production: the run
+bulk-writes and clears the store.
+
+```bash
+# Mint the token against the bench daemon:
+#   VORNIK_API_URL=<daemon> vornikctl companion grant \
+#       --project bench --client claude-code --memory-all
+export VORNIK_URL=<your-bench-daemon>
+export VORNIK_COMPANION_TOKEN=<companion key with memory_read + memory_write>
+export VORNIK_BENCH_DSN=postgres://<user>:<pass>@<host>:5432/<your-bench-db>?sslmode=disable
+
+curl -sLO https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/resolve/main/longmemeval_oracle.json
+vornikctl bench memory run --system vornik --dataset longmemeval \
+    --dataset-path ./longmemeval_oracle.json \
+    --dataset-sha256 821a2034d219ab45846873dd14c14f12cfe7776e73527a483f9dac095d38620c \
+    --database <your-bench-db> --i-know-this-wipes <your-bench-db> \
+    --tier2-only --accept-unverified-path \
+    --our-extraction-model "<the embedder the daemon reports>" \
+    --recall-method context-assembly \
+    --max-items-per-category 20 --max-tokens 4096 \
+    --run-dir ./run-$i          # repeat for i in 1 2 3
+vornikctl bench memory aggregate ./run-*
+```
+
+- **The harness reads `VORNIK_URL` and `VORNIK_COMPANION_TOKEN`.**
+  `vornikctl`'s own `VORNIK_API_URL` and `VORNIK_API_KEY` are a different
+  pair; setting only those aims the run at `http://localhost:8080`, which on a
+  single host is production. The database guard is the last line of defence.
+- **`--our-extraction-model` must match what the daemon embeds with**, or the
+  run is refused. Read it from `whoami` (`embedder`); the key uses
+  `<provider>/<model>@<dimensions>d`, for example
+  `openai/qwen3-embedding:0.6b@1024d`. Leaving it unset is what made the
+  2026-09-08 run's key partial.
+- **Set `memory.reranker.enabled: false` on the daemon under test.**
+  `--tier2-only` stops requesting the reranked path but cannot disable it, and
+  refuses the run if a rerank happened. An LLM reranker reorders results
+  between identical runs.

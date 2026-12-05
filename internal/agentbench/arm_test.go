@@ -52,6 +52,7 @@ func baseArm() ArmFields {
 		// The CONSTANT, not a literal: a version test that hardcodes the current
 		// value compares a number with itself and passes forever.
 		HarnessVersion:   HarnessVersion,
+		ServingSHA256:    "serving", // required from harness 14 (#1004)
 		Name:             "baseline",
 		BinarySHA256:     "aaaa",
 		ConfigSHA256:     "bbbb",

@@ -34,10 +34,11 @@ func TestLearning809_TheFourArmsShareOneConfigHash(t *testing.T) {
 	var hashes []string
 	var learnings []string
 	for _, arm := range [][3]string{{"false", "false", "false"}, {"true", "false", "false"}, {"false", "true", "true"}, {"true", "true", "true"}} {
-		h, l, err := ArmConfigIdentity(cfg809With(arm[0], arm[1], "0.3", arm[2]))
+		id, err := ArmConfigIdentity(cfg809With(arm[0], arm[1], "0.3", arm[2]))
 		if err != nil {
 			t.Fatal(err)
 		}
+		h, l := id.ConfigSHA256, id.Learning
 		hashes = append(hashes, h)
 		learnings = append(learnings, l.String())
 	}
@@ -55,13 +56,16 @@ func TestLearning809_TheFourArmsShareOneConfigHash(t *testing.T) {
 }
 
 func TestLearning809_ATuningDifferenceChangesTheHash(t *testing.T) {
-	a, _, _ := ArmConfigIdentity(cfg809With("true", "true", "0.3", "true"))
-	b, _, _ := ArmConfigIdentity(cfg809With("true", "true", "0.4", "true"))
+	aid, _ := ArmConfigIdentity(cfg809With("true", "true", "0.3", "true"))
+	a := aid.ConfigSHA256
+	bid, _ := ArmConfigIdentity(cfg809With("true", "true", "0.4", "true"))
+	b := bid.ConfigSHA256
 	if a == b {
 		t.Fatal("two arms with different trigger thresholds share a config hash")
 	}
 	// Key order and comments do not move it.
-	c, _, _ := ArmConfigIdentity([]byte("# a comment\nbench:\n  learning:\n    auto: true\n    trigger:\n      threshold: 0.3\n      enabled: true\n  instance: true\ninstinct:\n  cadence_seconds: 1800\n  enabled: true\nserver:\n  address: 0.0.0.0:8093\n"))
+	cid, _ := ArmConfigIdentity([]byte("# a comment\nbench:\n  learning:\n    auto: true\n    trigger:\n      threshold: 0.3\n      enabled: true\n  instance: true\ninstinct:\n  cadence_seconds: 1800\n  enabled: true\nserver:\n  address: 0.0.0.0:8093\n"))
+	c := cid.ConfigSHA256
 	if c != a {
 		t.Fatal("reordering keys or adding a comment changed the config hash")
 	}

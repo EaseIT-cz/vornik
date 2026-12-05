@@ -87,9 +87,11 @@ Docs: https://docs.vornik.io
 - [Benchmarks](https://docs.vornik.io/benchmarks/): Vornik is measured, not asserted: what we measure, how to reproduce it, and where Vornik loses. Results: Results by release.
 - [Results by release](https://docs.vornik.io/benchmarks/results/): Every result Vornik publishes, with its spread and what it does not show. Rows are never edited after a release ships: a regression shows as a worse next row, not a changed old one. A mean without its standard deviation...
 - [How the agent benchmark works](https://docs.vornik.io/benchmarks/methodology/): The agent benchmark measures whether Vornik's control logic carries work to a correct finish with a given model. It records what the lead role granted, whether roles produced output in their schemas, whether agents...
+- [Submit a benchmark result](https://docs.vornik.io/benchmarks/submit/): You can put your own agent benchmark run on the results page. Run a published task set with the shipped harness, open a pull request with the run's journals and evidence, and the run is checked. A different person can...
 
 ## Compliance
-- [Security model](https://docs.vornik.io/security-model/): Last reviewed: 24 November 2026, against main.
+- [Security model](https://docs.vornik.io/security-model/): Last reviewed: 4 December 2026, against main.
+- [Post-quantum readiness](https://docs.vornik.io/post-quantum/): Last reviewed: 4 December 2026, for Vornik 2026.12.2.
 - [Compliance status](https://docs.vornik.io/compliance/): Last updated: 23 November 2026
 - [Building a high-risk system on Vornik](https://docs.vornik.io/high-risk-systems/): Last updated: 15 November 2026
 - [AI transparency](https://docs.vornik.io/ai-transparency/): Last updated: 28 November 2026

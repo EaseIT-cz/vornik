@@ -2,9 +2,12 @@ package cli
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 
@@ -207,5 +210,37 @@ func TestPodmanGrader_GradesTheCommittedTreeWithTheSuite(t *testing.T) {
 	got := strings.Join(seen, ",")
 	if got != "x.go,zz_acceptance_test.go" {
 		t.Fatalf("graded tree = %s, want the committed package plus the suite only", got)
+	}
+}
+
+// GitHub #1001 (public agent benchmark design §8.2 item 1): the grader hashes
+// the committed package before it copies the hidden suite in, so the produced
+// files are exactly what the agents committed: no suite file, no uncommitted
+// file.
+func TestPodmanGrader_HashesWhatWasProducedBeforeTheSuite1001(t *testing.T) {
+	f := &fakeGradeRunner{testOut: "ok"}
+	g := newTestGrader(t, f)
+	if err := os.WriteFile(filepath.Join(g.workspace, "scratch/x/uncommitted.go"), []byte("package x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res := g.Grade(context.Background(), acceptanceSpec(t))
+	if res.Produced == nil {
+		t.Fatal("the grade carries no produced files")
+	}
+	var names []string
+	for k := range res.Produced.Hashes {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	if strings.Join(names, ",") != "x.go" {
+		t.Fatalf("produced = %v, want the committed package only (no hidden suite, no uncommitted file)", names)
+	}
+	committed, err := os.ReadFile(filepath.Join(g.workspace, "scratch/x/x.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(committed)
+	if res.Produced.Hashes["x.go"] != "sha256:"+hex.EncodeToString(sum[:]) || string(res.Produced.Files["x.go"]) != string(committed) {
+		t.Fatalf("the hash or the copy does not match the committed bytes: %v", res.Produced.Hashes)
 	}
 }

@@ -40,6 +40,11 @@ type AcceptanceResult struct {
 	// capped at 64 KB, for the bare baseline's second try only (GitHub #650:
 	// Aider's protocol shows the model the test output). Never journaled.
 	FeedbackOutput string `json:"-"`
+	// Produced is what the repeat produced under its target, read by the
+	// grader before it changed anything (GitHub #1001, public agent benchmark
+	// design §8.2 item 1). Never journaled here: the runner journals its
+	// hashes on the TaskRun and writes its files as evidence.
+	Produced *ProducedFiles `json:"-"`
 }
 
 // acceptanceOutputLimit is the 4 KB bound on an outcome's output (§12.24).

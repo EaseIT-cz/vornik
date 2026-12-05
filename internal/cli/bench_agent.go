@@ -63,6 +63,7 @@ var (
 	benchAgentContextPol         string
 	benchAgentDaemonBinary       string
 	benchAgentDaemonConfig       string
+	benchAgentPricingPath        string
 	benchAgentJSON               bool
 	benchAgentCalibrationPath    string
 	benchAgentNoiseFloorPath     string
@@ -78,6 +79,9 @@ var (
 	// checkScoringProvenance.
 	benchAgentAllowUnreproducible bool
 )
+
+// benchAgentEvidenceDir is run --evidence-dir (GitHub #1001).
+var benchAgentEvidenceDir string
 
 var benchAgentCmd = &cobra.Command{
 	Use:   "agent",
@@ -231,6 +235,8 @@ func init() {
 
 	benchAgentRunCmd.Flags().StringVar(&benchAgentGoldPath, "gold", "",
 		"pinned gold manifest; omit to run only the probes that need none")
+	benchAgentRunCmd.Flags().StringVar(&benchAgentEvidenceDir, "evidence-dir", "",
+		"write each graded repeat's produced files under <dir>/<task>-r<repeat>/ (the evidence a benchmark submission carries)")
 	benchAgentRunCmd.Flags().StringVar(&benchAgentTaskSetFull, "task-set-full", "",
 		"the WHOLE task set this run is one batch of. The arm's task-derived axes "+
 			"describe this file rather than --tasks, so batches of one arm merge instead "+
@@ -263,6 +269,8 @@ func init() {
 	benchAgentRunCmd.Flags().StringVar(&benchAgentDaemonBinary, "daemon-binary", "",
 		"path to the daemon binary under test; hashed into the arm key so a release change "+
 			"refuses comparison instead of silently producing one")
+	benchAgentRunCmd.Flags().StringVar(&benchAgentPricingPath, "pricing", "",
+		"the bench daemon's pricing.yaml: the journal records which observed models it does not list, priced at its default rate")
 	benchAgentRunCmd.Flags().StringVar(&benchAgentDaemonConfig, "daemon-config", "",
 		"path to the config the daemon reads; hashed into the arm key")
 	benchAgentRunCmd.Flags().BoolVar(&benchAgentAllowUnreproducible, "i-know-this-is-unreproducible", false,
@@ -641,6 +649,9 @@ func runBenchAgentRun(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
+	if err := stampRoleCaps(&arm, benchAgentRoleMaxTokens, benchAgentRunSwarmFile, benchAgentPinnedSwarmSHA256); err != nil {
+		return err
+	}
 	if err := validateReleaseRunInputs(preReg, arm, tasks); err != nil {
 		return err
 	}
@@ -699,6 +710,8 @@ func runBenchAgentRun(cmd *cobra.Command, _ []string) error {
 	}
 	if grader != nil {
 		r.Grader = grader
+		// GitHub #1001: each graded repeat's produced files, for a submission.
+		r.EvidenceDir = benchAgentEvidenceDir
 	}
 	if benchAgentPhase != "" && benchAgentPhase != agentbench.PhaseWarmup {
 		return fmt.Errorf("--phase %q: the only phase is %q", benchAgentPhase, agentbench.PhaseWarmup)
@@ -723,6 +736,9 @@ func runBenchAgentRun(cmd *cobra.Command, _ []string) error {
 
 	stampObservedModels(cmd.Context(), store, &journal)
 	stampObservedAgentImages(cmd.Context(), store, &journal)
+	if err := stampPricing(&journal, benchAgentPricingPath); err != nil {
+		return err
+	}
 	// GitHub #1000: the pin is recorded, and a mismatch is reported after
 	// the journal is written, so the evidence is kept.
 	pinErr := stampPin(&journal, benchAgentExpectModel, benchAgentPinnedSwarmSHA256)
@@ -941,16 +957,18 @@ func buildArmOver(tasks, axisTasks []agentbench.TaskSpec, gold *agentbench.GoldM
 	}
 	if benchAgentDaemonConfig != "" {
 		// The canonical config without the learning switches, and the
-		// learning axis they set (GitHub #809, harness 13).
+		// learning axis they set (GitHub #809, harness 13), with the serving
+		// layer hashed apart (GitHub #1004, harness 14).
 		raw, err := os.ReadFile(benchAgentDaemonConfig)
 		if err != nil {
 			return agentbench.ArmFields{}, fmt.Errorf("read daemon config: %w", err)
 		}
-		h, learning, err := agentbench.ArmConfigIdentity(raw)
+		id, err := agentbench.ArmConfigIdentity(raw)
 		if err != nil {
 			return agentbench.ArmFields{}, fmt.Errorf("hash daemon config: %w", err)
 		}
-		arm.ConfigSHA256, arm.Learning = h, learning
+		arm.ConfigSHA256, arm.ServingSHA256, arm.Learning = id.ConfigSHA256, id.ServingSHA256, id.Learning
+		arm.ServingLimits = id.ServingLimits
 	}
 	return arm, nil
 }
@@ -1258,6 +1276,7 @@ func runBenchAgentReport(cmd *cobra.Command, args []string) error {
 	}
 	_, _ = fmt.Fprintf(w, "pre-registration\t%s\n", shortKey(j.Manifest.PreRegistrationHash))
 	_, _ = fmt.Fprintln(w, taskSetCutLine(j.Manifest))
+	_, _ = fmt.Fprintln(w, pricingLine(j))
 	_, _ = fmt.Fprintf(w, "executions\t%d\n", len(j.Records))
 	p := j.Manifest.Power
 	if p.SigmaD > 0 {
@@ -1554,6 +1573,84 @@ func printAcceptanceComparison(cmd *cobra.Command, armA string, a agentbench.Jou
 	// GitHub #996: the endpoint's reliability beside the result.
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "call failures:\n  %s: %s\n  %s: %s\n",
 		armA, callFailuresLine(a), armB, callFailuresLine(b))
+	// GitHub #1004 finding 10: whether each arm's cost holds default-rate calls.
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "prices:\n  %s: %s\n  %s: %s\n", armA, pricingLine(a), armB, pricingLine(b))
+	// GitHub #1004 finding 14: raised role caps, when either arm raised them.
+	if a.Manifest.Arm.RoleMaxTokensFloor > 0 || b.Manifest.Arm.RoleMaxTokensFloor > 0 {
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "role reply caps:\n  %s: %s\n  %s: %s\n",
+			armA, roleCapsLine(a.Manifest.Arm), armB, roleCapsLine(b.Manifest.Arm))
+	}
+	// GitHub #1004: a model comparison may differ in serving, so each arm's
+	// agent model limits are shown rather than left inside a hash.
+	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "agent model limits (informational):\n  %s: %s\n  %s: %s\n",
+		armA, servingLimitsLine(a.Manifest.Arm.ServingLimits), armB, servingLimitsLine(b.Manifest.Arm.ServingLimits))
+}
+
+// stampPricing records which observed models the daemon's pricing table does
+// not list (design §12.49). No path leaves the journal unchecked, which the
+// report says; an unreadable table refuses, rather than read as all priced.
+func stampPricing(journal *agentbench.Journal, path string) error {
+	if path == "" {
+		return nil
+	}
+	unpriced, err := agentbench.UnpricedModels(path, journal.Manifest.Arm.Models)
+	if err != nil {
+		return err
+	}
+	journal.Manifest.PricingChecked, journal.Manifest.UnpricedModels = true, unpriced
+	return nil
+}
+
+// pricingLine says whether a run's cost holds calls priced at the default
+// rate.
+func pricingLine(j agentbench.Journal) string {
+	switch {
+	case !j.Manifest.PricingChecked:
+		return "prices: not checked (no --pricing given to bench agent run)"
+	case len(j.Manifest.UnpricedModels) == 0:
+		return "prices: every observed model is in the table"
+	default:
+		return "prices: the default rate was used for " + strings.Join(j.Manifest.UnpricedModels, ", ") +
+			" (not in pricing.yaml), so their cost is not their list price"
+	}
+}
+
+// roleCapsLine renders an arm's role caps and the floor that raised them.
+func roleCapsLine(a agentbench.ArmFields) string {
+	if a.RoleMaxTokensFloor <= 0 {
+		return "the swarm file's own (not raised)"
+	}
+	roles := make([]string, 0, len(a.RoleMaxTokens))
+	for r := range a.RoleMaxTokens {
+		roles = append(roles, r)
+	}
+	sort.Strings(roles)
+	parts := make([]string, 0, len(roles))
+	for _, r := range roles {
+		parts = append(parts, fmt.Sprintf("%s %d", r, a.RoleMaxTokens[r]))
+	}
+	return fmt.Sprintf("raised to at least %d: %s", a.RoleMaxTokensFloor, strings.Join(parts, ", "))
+}
+
+// servingLimitsLine renders an arm's agent model limits; unset values say so.
+func servingLimitsLine(l *agentbench.ServingLimits) string {
+	if l == nil {
+		return "not recorded (no daemon config given, or a run before harness 14)"
+	}
+	if !l.HasEntry {
+		return l.Model + ": no model_limits entry (the provider's defaults)"
+	}
+	num := func(n int) string {
+		if n == 0 {
+			return "default"
+		}
+		return strconv.Itoa(n)
+	}
+	reasoning := l.Reasoning
+	if reasoning == "" {
+		reasoning = "default"
+	}
+	return fmt.Sprintf("%s: context %s, max tokens %s, reasoning %s", l.Model, num(l.ContextSize), num(l.MaxTokens), reasoning)
 }
 
 func runBenchAgentCalibrate(cmd *cobra.Command, args []string) error {

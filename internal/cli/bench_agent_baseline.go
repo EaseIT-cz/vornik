@@ -32,6 +32,7 @@ var (
 	benchPinSwarmKeep    string
 	benchPinSwarmModel   string
 	benchPinSwarmRestore bool
+	benchPinSwarmFloor   int
 	benchProbeEndpoint   string
 	benchProbeModel      string
 )
@@ -50,7 +51,7 @@ var benchAgentPinSwarmCmd = &cobra.Command{
 		if benchPinSwarmRestore {
 			return restoreSwarmFile(benchPinSwarmFile, benchPinSwarmKeep)
 		}
-		sha, err := pinSwarmFile(benchPinSwarmFile, benchPinSwarmKeep, benchPinSwarmModel)
+		sha, err := pinSwarmFile(benchPinSwarmFile, benchPinSwarmKeep, benchPinSwarmModel, benchPinSwarmFloor)
 		if err != nil {
 			return err
 		}
@@ -87,6 +88,7 @@ func init() {
 	f.StringVar(&benchPinSwarmKeep, "keep", "", "where the original is kept (required)")
 	f.StringVar(&benchPinSwarmModel, "model", "", "the model every role is pinned to")
 	f.BoolVar(&benchPinSwarmRestore, "restore", false, "write the kept original back and remove it")
+	f.IntVar(&benchPinSwarmFloor, "min-role-max-tokens", 0, "raise every role's maxTokens below this to it, in the same pin (a reasoning model's room)")
 	_ = benchAgentPinSwarmCmd.MarkFlagRequired("swarm-file")
 	_ = benchAgentPinSwarmCmd.MarkFlagRequired("keep")
 	p := benchAgentProbeModelCmd.Flags()
@@ -100,7 +102,7 @@ func init() {
 // the pinned bytes' sha256. The pin is always computed from the original (the
 // kept copy when it exists), and a file equal to neither the original nor
 // that pin is refused.
-func pinSwarmFile(file, keep, model string) (string, error) {
+func pinSwarmFile(file, keep, model string, floor int) (string, error) {
 	cur, err := os.ReadFile(filepath.Clean(file))
 	if err != nil {
 		return "", fmt.Errorf("pin-swarm: %w", err)
@@ -120,7 +122,7 @@ func pinSwarmFile(file, keep, model string) (string, error) {
 				"restore the swarm file from your config's source before pinning", file, m, keep)
 		}
 	}
-	pinned, err := registry.PinSwarmRoleModels(orig, model)
+	pinned, err := registry.PinSwarmRoles(orig, model, floor)
 	if err != nil {
 		return "", err
 	}
@@ -288,6 +290,8 @@ func probeCall(ctx context.Context, client *http.Client, method, url, apiKey str
 var (
 	benchAgentExpectModel       string
 	benchAgentPinnedSwarmSHA256 string
+	benchAgentRoleMaxTokens     int
+	benchAgentRunSwarmFile      string
 )
 
 func init() {
@@ -296,6 +300,34 @@ func init() {
 		"the model every role is pinned to: recorded in the journal, and the run fails after writing it when a role was served another model")
 	f.StringVar(&benchAgentPinnedSwarmSHA256, "pinned-swarm-sha256", "",
 		"the pinned swarm file's sha256 (from bench agent pin-swarm), recorded in the journal")
+	f.IntVar(&benchAgentRoleMaxTokens, "role-max-tokens", 0,
+		"the floor pin-swarm raised role reply caps to: the run records each role's cap from --swarm-file, whose sha256 must equal --pinned-swarm-sha256")
+	f.StringVar(&benchAgentRunSwarmFile, "swarm-file", "", "with --role-max-tokens: the pinned swarm file the daemon runs")
+}
+
+// stampRoleCaps records the raised role caps on the arm (GitHub #1004,
+// design §12.50), read once, before the run, from the swarm file the pin
+// names; a file whose hash is not the pin's is refused.
+func stampRoleCaps(arm *agentbench.ArmFields, floor int, file, pinnedSHA string) error {
+	if floor <= 0 {
+		return nil
+	}
+	if file == "" || pinnedSHA == "" {
+		return fmt.Errorf("--role-max-tokens needs --swarm-file and --pinned-swarm-sha256")
+	}
+	data, err := os.ReadFile(filepath.Clean(file))
+	if err != nil {
+		return err
+	}
+	if got := fmt.Sprintf("%x", sha256.Sum256(data)); got != strings.TrimPrefix(pinnedSHA, "sha256:") {
+		return fmt.Errorf("%s is not the pinned swarm file (sha256 %s, pin %s)", file, got, pinnedSHA)
+	}
+	caps, err := registry.SwarmRoleMaxTokens(data)
+	if err != nil {
+		return err
+	}
+	arm.RoleMaxTokensFloor, arm.RoleMaxTokens = floor, caps
+	return nil
 }
 
 // stampPin records the pin in the journal's manifest and returns the
@@ -488,6 +520,7 @@ func comparisonPreRegistration(armA, armB string, delta, sigmaD float64, sigmaN 
 		SigmaN:          sigmaN,
 		ComputedPairs:   pairs,
 		IndependentAxes: []string{"models"},
+		Repeats:         repeats,
 		Rationale: fmt.Sprintf("Two-model comparison written by scripts/agentbench-reproduce.sh --compare-models: "+
 			"the arms differ only in the model every role is pinned to. Task set digest %s, %d repeat(s) per task. "+
 			"Noise: %s. Target: a pass-rate difference of %.2f.", taskSetDigest, repeats, noise, delta),

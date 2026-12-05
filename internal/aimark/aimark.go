@@ -73,8 +73,19 @@ func validSHA256Hex(h string) bool {
 	return true
 }
 
-// Keys maps a key id to its public key.
-type Keys map[string]ed25519.PublicKey
+// AlgEd25519 is the algorithm of every key Vornik has signed marks with.
+const AlgEd25519 = "Ed25519"
+
+// Key is a verification key and its algorithm. Verify dispatches on Alg, so a
+// post-quantum algorithm can join without changing the mark format (GitHub
+// #1009, post-quantum readiness design §2.2).
+type Key struct {
+	Alg    string
+	Public []byte
+}
+
+// Keys maps a key id to its key.
+type Keys map[string]Key
 
 // KID is a key's id: the first 8 bytes, hex, of SHA-256 of the public key.
 func KID(pub ed25519.PublicKey) string {
@@ -101,7 +112,7 @@ func (s *Signer) KID() string { return s.kid }
 func (s *Signer) PublicKey() ed25519.PublicKey { return s.priv.Public().(ed25519.PublicKey) }
 
 // Keys is the signer's own key, for verification.
-func (s *Signer) Keys() Keys { return Keys{s.kid: s.PublicKey()} }
+func (s *Signer) Keys() Keys { return Keys{s.kid: {Alg: AlgEd25519, Public: s.PublicKey()}} }
 
 var b64 = base64.RawURLEncoding
 
@@ -136,12 +147,17 @@ func Verify(compact string, keys Keys) (Mark, error) {
 	if err := json.Unmarshal(payload, &m); err != nil {
 		return Mark{}, fmt.Errorf("aimark: payload: %w", err)
 	}
-	pub, known := keys[m.KID]
+	key, known := keys[m.KID]
 	if !known {
 		return Mark{}, fmt.Errorf("aimark: unknown key %q", m.KID)
 	}
-	if !ed25519.Verify(pub, payload, sig) {
-		return Mark{}, errors.New("aimark: signature does not verify")
+	switch key.Alg {
+	case AlgEd25519:
+		if len(key.Public) != ed25519.PublicKeySize || !ed25519.Verify(ed25519.PublicKey(key.Public), payload, sig) {
+			return Mark{}, errors.New("aimark: signature does not verify")
+		}
+	default:
+		return Mark{}, fmt.Errorf("aimark: key %q has algorithm %q, which this verifier does not support", m.KID, key.Alg)
 	}
 	return m, nil
 }
@@ -165,11 +181,21 @@ func RegisterKey(ctx context.Context, l Ledger, s *Signer, now time.Time) error 
 func KeysFrom(rows []persistence.AIMarkKey) Keys {
 	keys := make(Keys, len(rows))
 	for _, k := range rows {
-		if len(k.PublicKey) == ed25519.PublicKeySize {
-			keys[k.KID] = ed25519.PublicKey(k.PublicKey)
+		if alg := AlgOf(k); alg != "" {
+			keys[k.KID] = Key{Alg: alg, Public: k.PublicKey}
 		}
 	}
 	return keys
+}
+
+// AlgOf is a stored key's algorithm. Every stored key is Ed25519 today, so it
+// is read from the key's size; a column comes with the first second algorithm
+// (design §2.2). An unrecognised key gives "".
+func AlgOf(k persistence.AIMarkKey) string {
+	if len(k.PublicKey) == ed25519.PublicKeySize {
+		return AlgEd25519
+	}
+	return ""
 }
 
 // Marker signs and records the marks of one daemon.

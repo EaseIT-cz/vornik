@@ -450,6 +450,9 @@ func (c *Config) Validate() error {
 	if err := c.validateDatabase(); err != nil {
 		return err
 	}
+	if err := c.Companion.OAuth.validate(); err != nil {
+		return err
+	}
 	if err := c.Bench.validate(c.Database.Name, c.Database.Driver); err != nil {
 		return err
 	}

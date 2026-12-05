@@ -502,6 +502,10 @@ type Config struct {
 	// Bench marks a benchmark daemon and carries the learning study's
 	// bench-only switches (GitHub #809; bench_809.go).
 	Bench BenchConfig `yaml:"bench" doc:"Benchmark-instance marker and the learning study's bench-only switches." since:"2026.11.7"`
+	// Companion configures the companion endpoint beyond its keys: the
+	// OAuth surface for an org-wide connector (GitHub #673;
+	// companion_oauth_673.go).
+	Companion CompanionConfig `yaml:"companion" doc:"Companion-endpoint settings: the OAuth surface for an org-wide Claude connector." since:"2026.12.2"`
 	// Integrations configures the Guided Integrations Hub (task 5.4). See
 	// https://docs.vornik.io §6.
 	Integrations IntegrationsConfig `yaml:"integrations"`
@@ -2337,8 +2341,10 @@ type ModelLimitConfig struct {
 	// switches this model's reasoning on a llama.cpp-style server, for a
 	// template that ignores reasoning_effort (enable_thinking for Gemma 4
 	// and Nemotron, reasoning for Cohere's North). Off sends it false, a
-	// level true, in chat_template_kwargs (GitHub #869).
-	ReasoningTemplateVariable string `yaml:"reasoning_template_variable" doc:"Chat-template variable that switches this model's reasoning on a llama.cpp-style server (e.g. enable_thinking); empty = reasoning_effort only."`
+	// level true, in chat_template_kwargs (GitHub #869). Unset, a template
+	// that refuses a level without its variable is learned from the refusal
+	// until restart (GitHub #1015).
+	ReasoningTemplateVariable string `yaml:"reasoning_template_variable" doc:"Chat-template variable that switches this model's reasoning on a llama.cpp-style server (e.g. enable_thinking); empty = reasoning_effort only, until a refusal names one (learned until restart)."`
 }
 
 // WarmPoolConfig configures the warm container pool.

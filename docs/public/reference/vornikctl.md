@@ -403,6 +403,7 @@ vornikctl bench agent pin-swarm [flags]
 | Flag | Default | Description |
 |---|---|---|
 | `--keep` |  | where the original is kept (required) |
+| `--min-role-max-tokens` | `0` | raise every role's maxTokens below this to it, in the same pin (a reasoning model's room) |
 | `--model` |  | the model every role is pinned to |
 | `--restore` | `false` | write the kept original back and remove it |
 | `--swarm-file` |  | the bench swarm file to pin (required) |
@@ -454,6 +455,39 @@ vornikctl bench agent report <journal> [flags]
 |---|---|---|
 | `--json` | `false` | emit JSON instead of a table |
 
+## vornikctl bench agent reproduction
+
+Draw a checked submission's reproduction sample, or compare a reproduction with it
+
+## vornikctl bench agent reproduction compare
+
+Compare a reproduction's journals with a checked submission on its sample; writes <results>/reproductions/<login>-<date>.json
+
+```
+vornikctl bench agent reproduction compare <submission-dir> [flags]
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--compared-by` |  | who ran the comparison: a maintainer's GitHub login, or ci (required) |
+| `--journals` | `[]` | the reproduction's journal files (required) |
+| `--reproducer` |  | the GitHub login that opened the reproduction's pull request (required) |
+| `--results` |  | the submission's results directory in this repo (required) |
+
+## vornikctl bench agent reproduction draw
+
+Draw the reproduction sample of a checked submission (seed from crypto/rand) into <results>/reproduction.json
+
+```
+vornikctl bench agent reproduction draw <submission-dir> [flags]
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--drawn-by` |  | who drew it: a maintainer's GitHub login, or ci (required) |
+| `--results` |  | the submission's results directory in this repo (required) |
+| `--tasks` |  | the published task set the submission ran (required) |
+
 ## vornikctl bench agent rescore
 
 Re-score a completed journal under the current contract, without re-running
@@ -479,6 +513,19 @@ vornikctl bench agent rescore <journal> [flags]
 | `--gold` |  | gold manifest the grant probe scores against |
 | `--out` |  | where to write the re-scored journal (required) |
 | `--tasks` |  | the task set whose scoring policies the journal's TASK SCORES were computed under. Required when the journal carries task scores: a score's policy (producer step, verifier step, kind) lives in the task spec, not in the journal, so without it the release metric could only be copied forward unverified under a new harness stamp |
+
+## vornikctl bench agent results-table
+
+Print the results table of every submission under a root, with results from --results, or write it into a page between its markers
+
+```
+vornikctl bench agent results-table <submissions-root> [flags]
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--into` |  | write the table into this page between <!-- submissions:start --> and <!-- submissions:end --> |
+| `--results` |  | the root of the results directories in this repo, one per submission (required) |
 
 ## vornikctl bench agent rollup
 
@@ -515,6 +562,7 @@ vornikctl bench agent run [flags]
 | `--daemon-binary` |  | path to the daemon binary under test; hashed into the arm key so a release change refuses comparison instead of silently producing one |
 | `--daemon-config` |  | path to the config the daemon reads; hashed into the arm key |
 | `--database` |  | target database |
+| `--evidence-dir` |  | write each graded repeat's produced files under <dir>/<task>-r<repeat>/ (the evidence a benchmark submission carries) |
 | `--expect-model` |  | the model every role is pinned to: recorded in the journal, and the run fails after writing it when a role was served another model |
 | `--gate-policy` |  | release gate policy pinned by the pre-registration |
 | `--gold` |  | pinned gold manifest; omit to run only the probes that need none |
@@ -525,11 +573,14 @@ vornikctl bench agent run [flags]
 | `--phase` |  | "warmup" for a learning study's warm-up pass: journaled, and refused by every scoring reader unless --include-warmup |
 | `--pinned-swarm-sha256` |  | the pinned swarm file's sha256 (from bench agent pin-swarm), recorded in the journal |
 | `--preregistration` |  | REQUIRED: committed manifest stating the run kind, arms, metric, intended delta and computed n. A comparison (the default) names two or more arms; a calibration or noise_floor pass names one and declares no sigma. --arm must be a declared arm |
+| `--pricing` |  | the bench daemon's pricing.yaml: the journal records which observed models it does not list, priced at its default rate |
 | `--project` |  | project to run in |
 | `--published-task-set` | `false` | deprecated, does nothing: every task set is published, and a gate run records that itself |
 | `--repeat-offset` | `0` | shift the repeat index this invocation stamps, so a run split across several invocations produces globally unique (task, repeat) pairs. Pass chunk_index * repeat_batch. Without it every chunk numbers its repeats from 1, and calibration refuses the collision rather than counting one repeat many times |
 | `--repeats` | `1` | runs per task; repeats shrink a task's contribution to sigma_d but add no pairs |
+| `--role-max-tokens` | `0` | the floor pin-swarm raised role reply caps to: the run records each role's cap from --swarm-file, whose sha256 must equal --pinned-swarm-sha256 |
 | `--run-id` |  | identifier for this run |
+| `--swarm-file` |  | with --role-max-tokens: the pinned swarm file the daemon runs |
 | `--swarm` |  | swarm whose roles execute the tasks |
 | `--task-set-full` |  | the WHOLE task set this run is one batch of. The arm's task-derived axes describe this file rather than --tasks, so batches of one arm merge instead of being refused as disagreeing arms. Takes a FILE, never a digest: a hash typed by hand can be wrong in a way nothing detects, a file cannot |
 | `--tasks` |  | JSON task set to run |
@@ -548,6 +599,32 @@ order-independent and length-prefixed, not a sha256 of the file.
 ```
 vornikctl bench agent taskset-hash <tasks.json>
 ```
+
+## vornikctl bench agent verify-submission
+
+Check a benchmark submission: journals, pre-registration, evidence, and a re-grade of every graded repeat
+
+Checks a submission directory (journals/*.json, prereg.json, evidence/, submission.json)
+against the published task set named by --tasks: harness version and build, the agent
+image by digest, the published set and the unedited pre-registration, a re-grade of every
+graded repeat with the run's own grader, completeness against the pre-registered repeat
+count, and the evidence's hashes. Exit 0 checked, 1 refused, 2 not verified (no --pull),
+3 unchecked (over --max-bytes or past --timeout).
+
+```
+vornikctl bench agent verify-submission <dir> [flags]
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--max-bytes` | `209715200` | the largest submission checked; above it the verdict is unchecked |
+| `--pull` | `false` | pull the agent image by digest and check its id (CI always passes it) |
+| `--results` |  | with --write: the submission's results directory in this repo, never the submission itself |
+| `--submitter` |  | with --write: the GitHub login that opened the submission's pull request |
+| `--tasks` |  | the published task set the submission ran (required) |
+| `--timeout` | `4h0m0s` | the longest a verification runs; past it the verdict is unchecked |
+| `--verified-by` |  | with --write: who ran this verification (a maintainer's GitHub login, or ci) |
+| `--write` | `false` | write verification.json into --results (needs --verified-by and --submitter) |
 
 ## vornikctl bench memory
 

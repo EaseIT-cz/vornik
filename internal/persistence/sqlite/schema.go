@@ -721,6 +721,50 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_companion_key_oidc_trusts_claims ON compani
     (issuer, audience, repository_id, repository, ref, job_workflow_ref, event_names);
 CREATE INDEX IF NOT EXISTS idx_companion_key_oidc_trusts_key ON companion_key_oidc_trusts (key_id);
 
+-- Postgres migration 270: the companion OAuth surface (GitHub #673, LLD 25
+-- F2). Codes and tokens are stored as SHA-256 hashes only.
+CREATE TABLE IF NOT EXISTS companion_oauth_clients (
+    id            TEXT PRIMARY KEY,
+    client_name   TEXT NOT NULL,
+    redirect_uris TEXT NOT NULL,
+    created_at    TEXT NOT NULL,
+    last_used_at  TEXT
+);
+CREATE TABLE IF NOT EXISTS companion_oauth_codes (
+    id             TEXT PRIMARY KEY,
+    code_hash      TEXT NOT NULL UNIQUE,
+    client_id      TEXT NOT NULL,
+    key_id         TEXT NOT NULL,
+    user_id        TEXT NOT NULL DEFAULT '',
+    redirect_uri   TEXT NOT NULL,
+    code_challenge TEXT NOT NULL,
+    resource       TEXT NOT NULL,
+    family_id      TEXT NOT NULL,
+    expires_at     TEXT NOT NULL,
+    created_at     TEXT NOT NULL,
+    consumed_at    TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_companion_oauth_codes_client ON companion_oauth_codes (client_id);
+CREATE INDEX IF NOT EXISTS idx_companion_oauth_codes_key ON companion_oauth_codes (key_id);
+CREATE TABLE IF NOT EXISTS companion_oauth_tokens (
+    id                TEXT PRIMARY KEY,
+    token_hash        TEXT NOT NULL UNIQUE,
+    kind              TEXT NOT NULL CHECK (kind IN ('access', 'refresh')),
+    client_id         TEXT NOT NULL,
+    key_id            TEXT NOT NULL,
+    user_id           TEXT NOT NULL DEFAULT '',
+    resource          TEXT NOT NULL,
+    family_id         TEXT NOT NULL,
+    family_started_at TEXT NOT NULL,
+    expires_at        TEXT NOT NULL,
+    created_at        TEXT NOT NULL,
+    consumed_at       TEXT,
+    revoked_at        TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_companion_oauth_tokens_family ON companion_oauth_tokens (family_id);
+CREATE INDEX IF NOT EXISTS idx_companion_oauth_tokens_client ON companion_oauth_tokens (client_id);
+CREATE INDEX IF NOT EXISTS idx_companion_oauth_tokens_key ON companion_oauth_tokens (key_id);
+
 -- Postgres migration 256: GitHub App-manifest states (GitHub #802,
 -- github-app-channel design, "One-click App creation", Data).
 CREATE TABLE IF NOT EXISTS github_app_manifest_states (

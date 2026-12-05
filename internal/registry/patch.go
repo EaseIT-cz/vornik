@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -384,6 +385,14 @@ func marshalYAML(doc *yaml.Node, indent int) ([]byte, error) {
 // Comments and the body are kept; the result is round-tripped through the
 // swarm parser before it is returned.
 func PinSwarmRoleModels(data []byte, model string) ([]byte, error) {
+	return PinSwarmRoles(data, model, 0)
+}
+
+// PinSwarmRoles pins every role to model and, when minMaxTokens is above
+// zero, raises each role's maxTokens below it to it in the same edit; a role
+// with a higher cap, or with no cap of its own, keeps it (GitHub #1004,
+// agent-quality benchmark design §12.50).
+func PinSwarmRoles(data []byte, model string, minMaxTokens int) ([]byte, error) {
 	model = strings.TrimSpace(model)
 	if model == "" {
 		return nil, fmt.Errorf("pin swarm: no model given")
@@ -409,6 +418,7 @@ func PinSwarmRoleModels(data []byte, model string) ([]byte, error) {
 			return nil, fmt.Errorf("pin swarm: a role is not a mapping")
 		}
 		pinRoleModel(role, model)
+		raiseRoleMaxTokens(role, minMaxTokens)
 	}
 	fm, err := marshalYAML(&doc, detectYAMLIndent(frontmatter))
 	if err != nil {
@@ -442,4 +452,45 @@ func pinRoleModel(role *yaml.Node, model string) {
 			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "model"},
 			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: model})
 	}
+}
+
+// raiseRoleMaxTokens sets a role's maxTokens to floor when it is below it.
+func raiseRoleMaxTokens(role *yaml.Node, floor int) {
+	if floor <= 0 {
+		return
+	}
+	for i := 0; i+1 < len(role.Content); i += 2 {
+		if role.Content[i].Value != "maxTokens" {
+			continue
+		}
+		v := role.Content[i+1]
+		if n, err := strconv.Atoi(strings.TrimSpace(v.Value)); err == nil && n < floor {
+			v.Kind, v.Tag, v.Value, v.Style = yaml.ScalarNode, "!!int", strconv.Itoa(floor), 0
+		}
+	}
+}
+
+// SwarmRoleMaxTokens reads each role's maxTokens from a swarm file, keyed by
+// role name; a role without one is absent.
+func SwarmRoleMaxTokens(data []byte) (map[string]int, error) {
+	frontmatter, _, err := splitFrontmatter(data, swarmKindLabel, "swarm")
+	if err != nil {
+		return nil, err
+	}
+	var doc struct {
+		Roles []struct {
+			Name      string `yaml:"name"`
+			MaxTokens *int   `yaml:"maxTokens"`
+		} `yaml:"roles"`
+	}
+	if err := yaml.Unmarshal(frontmatter, &doc); err != nil {
+		return nil, fmt.Errorf("swarm role caps: parse YAML: %w", err)
+	}
+	out := map[string]int{}
+	for _, r := range doc.Roles {
+		if r.MaxTokens != nil {
+			out[r.Name] = *r.MaxTokens
+		}
+	}
+	return out, nil
 }

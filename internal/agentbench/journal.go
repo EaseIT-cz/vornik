@@ -96,6 +96,12 @@ type PreRegistration struct {
 	// keeps its bytes and its hash; lowercase only, because two spellings of
 	// one commit would hash differently.
 	RequiresScorer string `json:"requiresScorer,omitempty"`
+
+	// Repeats is the pre-registered number of runs per task (GitHub #1001,
+	// public agent benchmark design §8.5): verify-submission refuses a
+	// submission whose journals hold a different count. Omitted when zero,
+	// so a pre-registration written before the field hashes as it did.
+	Repeats int `json:"repeats,omitempty"`
 }
 
 // EffectiveKind resolves an absent kind to comparison. It does not validate:
@@ -370,6 +376,13 @@ type RunManifest struct {
 	// the record: the runs' failure counts were not examined, which is not
 	// the same as none (AGENTS.md §4).
 	CallFailuresExamined bool `json:"callFailuresExamined,omitempty"`
+
+	// PricingChecked is true when the run looked its observed models up in
+	// the daemon's pricing table (bench agent run --pricing); UnpricedModels
+	// lists those the table does not hold, whose calls were priced at its
+	// fallback rate (GitHub #1004, design §12.49).
+	PricingChecked bool     `json:"pricingChecked,omitempty"`
+	UnpricedModels []string `json:"unpricedModels,omitempty"`
 
 	// StartedOn is the UTC day the run started (YYYY-MM-DD), so a reader can
 	// see whether it began before the set was published. A merge keeps the
@@ -663,6 +676,8 @@ func MergeJournals(journals ...Journal) (Journal, error) {
 		}
 		out.Manifest.StartedOn = earlierDate(out.Manifest.StartedOn, j.Manifest.StartedOn)
 		out.Manifest.CallFailuresExamined = out.Manifest.CallFailuresExamined && j.Manifest.CallFailuresExamined
+		out.Manifest.PricingChecked = out.Manifest.PricingChecked && j.Manifest.PricingChecked
+		out.Manifest.UnpricedModels = unionSorted(out.Manifest.UnpricedModels, j.Manifest.UnpricedModels)
 		if j.Manifest.Untrustworthy && !out.Manifest.Untrustworthy {
 			out.Manifest.Untrustworthy = true
 			out.Manifest.UntrustworthyReason = fmt.Sprintf("merged batch %q: %s",
@@ -691,6 +706,9 @@ func MergeJournals(journals ...Journal) (Journal, error) {
 		out.TaskRuns = append(out.TaskRuns, j.TaskRuns...)
 	}
 	out.Manifest.RunID = fmt.Sprintf("%s+%d", journals[0].Manifest.RunID, len(journals)-1)
+	if len(journals) > 1 {
+		out.Manifest.Power = mergedPower(out)
+	}
 	return out, nil
 }
 
@@ -739,3 +757,26 @@ func sameStrings(a, b []string) bool {
 
 // PhaseWarmup labels a learning study's warm-up journal (GitHub #809).
 const PhaseWarmup = "warmup"
+
+// mergedPower sizes a merged run by its own tasks (GitHub #1004, design
+// §12.48): the distinct task ids among its runs, only gate-tier ones when
+// the release gate is on, as run counts them. The first batch's block, sized
+// for that batch alone, is kept for a measurement pass or a run with no sigma.
+func mergedPower(j Journal) PowerCheck {
+	pre := j.Manifest.PreRegistration
+	if pre.IsMeasurement() || pre.SigmaD <= 0 {
+		return j.Manifest.Power
+	}
+	seen := map[string]bool{}
+	for _, run := range j.TaskRuns {
+		if pre.ReleaseGateEnabled() && j.Manifest.TaskTiers[run.TaskID] != TaskTierGate {
+			continue
+		}
+		seen[run.TaskID] = true
+	}
+	power, err := CheckPowerAt(pre.SigmaD, pre.SigmaN, pre.TargetDelta, len(seen), pre.Alpha)
+	if err != nil {
+		return j.Manifest.Power
+	}
+	return power
+}

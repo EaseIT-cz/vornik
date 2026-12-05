@@ -1121,6 +1121,12 @@ type Server struct {
 	// oidcTrusts backs GitHub Actions ID tokens bound to companion keys
 	// (GitHub #792, design 27). Nil leaves that backend out of the chain.
 	oidcTrusts persistence.CompanionOIDCTrustRepository
+	// companionOAuth holds the companion endpoint's OAuth clients, codes and
+	// tokens (GitHub #673, LLD 25 F2).
+	companionOAuth persistence.CompanionOAuthRepository
+	// oauthLimits are the OAuth surface's own limiters (public routes skip
+	// AuthMiddleware's; companion_oauth_673.go).
+	oauthLimits oauthLimiters
 	// restartGen and the value read at start back setup/status's generations
 	// (GitHub #799, operations-API design §6.13).
 	restartGen         RestartGeneration
@@ -2366,6 +2372,23 @@ func WithGistReader(r GistReader) ServerOption {
 // (GitHub #792, design 27).
 func WithCompanionOIDCTrusts(r persistence.CompanionOIDCTrustRepository) ServerOption {
 	return func(s *Server) { s.oidcTrusts = r }
+}
+
+// WithCompanionOAuth wires the companion OAuth store (GitHub #673, LLD 25 F2).
+func WithCompanionOAuth(r persistence.CompanionOAuthRepository) ServerOption {
+	return func(s *Server) { s.companionOAuth = r }
+}
+
+// companionOAuthState reads companion.oauth from the running config on each
+// call (LLD 25 F2.8): whether the surface is on, and its public origin with
+// no trailing slash.
+func (s *Server) companionOAuthState() (bool, string) {
+	cfg, _ := s.effectiveConfig()
+	if cfg == nil {
+		return false, ""
+	}
+	o := cfg.Companion.OAuth
+	return o.Enabled, strings.TrimRight(strings.TrimSpace(o.PublicURL), "/")
 }
 
 func WithAPIKeyLimiter(l *ratelimit.APIKeyLimiter) ServerOption {

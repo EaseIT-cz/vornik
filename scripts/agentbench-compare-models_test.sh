@@ -66,6 +66,14 @@ if grep -q -- "--compare-models" <(grep ^ARM "$LOG"); then bad "the arms must no
 grep -q "^ARM .*--repeats 2" "$LOG" && ok "other options pass through" || bad "pass-through: $(grep ^ARM "$LOG")"
 grep -q "compare $TMP/out/cmp-m-a $TMP/out/cmp-m-b" "$LOG" && ok "compare reads the two arm directories" || bad "compare args"
 
+# 1b. GitHub #1004 finding 14: --role-max-tokens raises the caps in both pins
+#     and reaches both arms, so the two arms keep identical caps.
+run --compare-models m-a m-b --role-max-tokens 8192
+[ "$(grep -c "pin-swarm .*--model m-[ab] --min-role-max-tokens 8192" "$LOG")" = 2 ] \
+  && ok "both pins raise the caps to the floor" || bad "pins: $(grep pin-swarm "$LOG")"
+[ "$(grep -c "^ARM .*--role-max-tokens 8192" "$LOG")" = 2 ] \
+  && ok "both arms receive the floor" || bad "arms: $(grep ^ARM "$LOG")"
+
 # 2. The same model twice is refused before anything runs.
 run --compare-models m-a m-a
 if grep -q "pin-swarm\|^ARM" "$LOG"; then bad "equal models ran something"; else ok "equal models are refused before any step"; fi

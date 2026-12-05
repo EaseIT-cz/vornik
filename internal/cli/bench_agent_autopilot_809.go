@@ -600,7 +600,8 @@ func runLearnedStateReadOnly(cmd *cobra.Command) error {
 	if err != nil {
 		return fmt.Errorf("read --daemon-config: %w", err)
 	}
-	_, learning, err := agentbench.ArmConfigIdentity(raw)
+	id, err := agentbench.ArmConfigIdentity(raw)
+	learning := id.Learning
 	if err != nil {
 		return err
 	}

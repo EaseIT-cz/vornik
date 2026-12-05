@@ -713,6 +713,10 @@ func WithReasoningTemplateVariables(vars map[string]string) ClientOption {
 func (c *Client) reasoningTemplateKwargs(ctx context.Context) map[string]any {
 	level := ReasoningEffortFromContext(ctx)
 	name := c.reasoningTemplateVars[c.model]
+	if name == "" {
+		// A variable learned from the model's own refusal (#1015).
+		name = learnedTemplateVar(c.endpoint, c.model)
+	}
 	if level == "" || name == "" {
 		return nil
 	}
@@ -877,6 +881,15 @@ func (c *Client) completeWithReasoning(ctx context.Context, req ChatRequest) (*C
 		return c.doComplete(ctx, req)
 	}
 	resp, err := c.doComplete(ctx, req)
+	// A template that refuses the level without its variable (#1015): checked
+	// before the field refusal below, because it names the variable and shows
+	// the field is accepted. The retry carries the variable, so it cannot
+	// recurse into this branch.
+	if variable, ok := c.learnTemplateConflict(err, requested, req.ChatTemplateKwargs); ok {
+		c.metrics.RecordReasoning(c.model, requested, ReasoningLearned)
+		req.ChatTemplateKwargs = map[string]any{variable: requested != ReasoningEffortOff}
+		return c.doComplete(ctx, req)
+	}
 	if !isReasoningRefusal(err) {
 		c.metrics.RecordReasoning(c.model, requested, ReasoningSent)
 		return resp, err

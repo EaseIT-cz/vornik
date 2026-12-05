@@ -156,10 +156,12 @@ auth:
 
   # Public origin of this daemon as browsers reach it
   # (scheme://host[:port], no trailing slash, no path). OAuth callbacks
-  # are external_base_url + "/auth/<provider>/callback" and must
-  # byte-match the URL registered with the provider. Required when any
-  # provider below is configured.
-  external_base_url: "http://192.0.2.10:8080"   # adjust per deployment
+  # are <origin> + "/auth/<provider>/callback" and must byte-match the URL
+  # registered with the provider. A provider below needs the origin, from
+  # here or from server.public_base_url: they are the same fact, so set one
+  # of them, or both to the same value (the daemon refuses to start when
+  # they differ).
+  # external_base_url: "https://vornik.example.com"
 
   # Browser session policy (oidc-identity-permissions-design.md §4.3).
   session:

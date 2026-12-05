@@ -102,12 +102,12 @@ OUTDIR="./agentbench-runs"; MODE="run"
 # tested rather than of the host. VORNIK_CTL still overrides, for scoring with a
 # pinned release binary on purpose.
 VORNIKCTL="${VORNIK_CTL:-}"
-DAEMON_BINARY="${VORNIK_BENCH_BINARY:-$HOME/.local/bin/vornik-enterprise-bench}"
+DAEMON_BINARY="${VORNIK_BENCH_BINARY:-$HOME/.local/bin/vornik-bench}"
 DAEMON_CONFIG="${VORNIK_BENCH_CONFIG:-$HOME/.config/vornik-bench/config.yaml}"
 WORKSPACE="${VORNIK_BENCH_WORKSPACE:-$HOME/.local/share/vornik-bench/workspaces/agentbench}"
 
 ORIG_ARGS=("$@")
-OUT_GIVEN=""; CMP_A=""; CMP_B=""; EXPECT_MODEL=""; PINNED_SHA=""; CMP_DELTA="0.10"; CMP_SIGMA_D=""; CMP_SIGMA_N=""
+OUT_GIVEN=""; CMP_A=""; CMP_B=""; EXPECT_MODEL=""; PINNED_SHA=""; ROLE_MAX_TOKENS=""; CMP_DELTA="0.10"; CMP_SIGMA_D=""; CMP_SIGMA_N=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --smoke)           MODE="smoke"; shift ;;
@@ -142,6 +142,9 @@ while [ $# -gt 0 ]; do
                            CMP_A="$2"; CMP_B="$3"; shift 3 ;;
         --expect-model)    EXPECT_MODEL="$2"; shift 2 ;;
         --pinned-swarm-sha256) PINNED_SHA="$2"; shift 2 ;;
+        # GitHub #1004 finding 14 (benchmark LLD §12.50): one floor for every
+        # role's reply cap, raised in the pin, the same for both arms.
+        --role-max-tokens) ROLE_MAX_TOKENS="$2"; shift 2 ;;
         --target-delta)    CMP_DELTA="$2"; shift 2 ;;
         --sigma-d)         CMP_SIGMA_D="$2"; shift 2 ;;
         --sigma-n)         CMP_SIGMA_N="$2"; shift 2 ;;
@@ -295,7 +298,8 @@ if [ -n "$CMP_A" ]; then
     for pair in "$ARM_A=$CMP_A" "$ARM_B=$CMP_B"; do
         arm="${pair%%=*}"; model="${pair#*=}"
         echo ">> arm $arm: pin every role to $model"
-        sha=$("$VORNIKCTL" bench agent pin-swarm --swarm-file "$SWARM_FILE" --keep "$KEEP" --model "$model") \
+        sha=$("$VORNIKCTL" bench agent pin-swarm --swarm-file "$SWARM_FILE" --keep "$KEEP" --model "$model" \
+            ${ROLE_MAX_TOKENS:+--min-role-max-tokens "$ROLE_MAX_TOKENS"}) \
             || fail "could not pin the swarm"
         reload_checked || fail "the bench daemon did not reload the pinned swarm cleanly (vornikctl config reload-status)"
         "$VORNIKCTL" bench agent probe-model --endpoint "$VORNIK_BENCH_MODEL_ENDPOINT" --model "$model" \
@@ -313,6 +317,12 @@ if [ -n "$CMP_A" ]; then
 fi
 
 echo ">> preflight"
+# --role-max-tokens names the floor pin-swarm raised; the run reads the caps
+# from the pinned swarm file, so it needs the pin (--compare-models sets it).
+if [ -n "$ROLE_MAX_TOKENS" ]; then
+    [ -n "$PINNED_SHA" ] || fail "--role-max-tokens works with --compare-models (it raises the caps in the pinned swarm file)"
+    RUN_SWARM_FILE="$(dirname "$DAEMON_CONFIG")/configs/swarms/$SWARM.md"
+fi
 
 # `go version -m` emits TAB-separated `build<TAB>vcs.revision=<sha>`, so the
 # revision is in $2 with a `vcs.revision=` prefix — NOT in $1. Testing $1 always
@@ -911,6 +921,12 @@ upstream_retry_due() { [ "${PHASE:-}" != warmup ] && [ -f "$1" ] && has_upstream
 journal_usable() { [ -f "$1" ] && ! wrong_model "$1" && ! upstream_retry_due "$1" && python3 -c 'import json,sys; sys.exit(1 if json.load(open(sys.argv[1])).get("manifest",{}).get("armPartial") else 0)' "$1" 2>/dev/null; }
 set_aside_partial() { [ -f "$1" ] || return 0; local to; if wrong_model "$1"; then to="${1%.json}-$(date +%s)-$$-$RANDOM.wrong-model.json"; mv "$1" "$to"; echo "   $2: a role was served another model than the pin; kept as $to; re-running"; return 0; fi; if upstream_retry_due "$1"; then to="${1%.json}-$(date +%s)-$$-$RANDOM.upstream.json"; mv "$1" "$to"; echo "   $2: upstream errors (a named fault), kept as $to; re-run $(upstream_tries "$1") of $UPSTREAM_RETRIES"; return 0; fi; to="$1.partial-$(date +%s)"; mv "$1" "$to"; echo "   $2: journal unusable (PARTIAL arm key or unreadable), moved to $to; re-running"; }
 flag_upstream() { [ "${PHASE:-}" != warmup ] && has_upstream "$1" && echo "   $2: upstream errors remain after $(upstream_tries "$1") re-run(s); kept and flagged"; return 0; }
+# GitHub #1004 finding 10: the bench daemon's pricing table, where the daemon
+# looks for it (VORNIK_BENCH_PRICING, else configs/pricing.yaml or
+# pricing.yaml beside its config), so the journal says which observed models
+# were priced at the default rate. None found: the report says not checked.
+pricing_file() { local d; d="$(dirname "$DAEMON_CONFIG")"; for f in "${VORNIK_BENCH_PRICING:-}" "$d/configs/pricing.yaml" "$d/pricing.yaml"; do [ -n "$f" ] && [ -f "$f" ] && { echo "$f"; return 0; }; done; return 0; }
+PRICING="$(pricing_file)"
 for ((c=0; c<NCHUNK; c++)); do
     # The last chunk carries the remainder, so --repeats 10 --repeat-batch 3
     # is 3+3+3+1 rather than 3+3+3+3 = 12 runs nobody asked for.
@@ -1004,6 +1020,8 @@ print('   task batch $tb:', ', '.join(x['id'] for x in t[$tb*$TBATCH:($tb+1)*$TB
                 --arm "$ARM" --run-id "$ARM-c$c-tb$tb-$(date -u +%s)" --repeats "$THIS" \
                 --repeat-offset "$ROFFSET" \
                 ${EXPECT_MODEL:+--expect-model "$EXPECT_MODEL"} ${PINNED_SHA:+--pinned-swarm-sha256 "$PINNED_SHA"} \
+                ${ROLE_MAX_TOKENS:+--role-max-tokens "$ROLE_MAX_TOKENS" --swarm-file "$RUN_SWARM_FILE"} \
+                --evidence-dir "$OUTDIR/evidence" ${PRICING:+--pricing "$PRICING"} \
                 --journal "$TBJOURNAL" || fail "chunk $c task batch $tb failed. Fix, then
   re-run: completed batches are skipped, so only batch $tb and later are repeated."
             echo "   task batch $tb: journaled"
@@ -1044,6 +1062,8 @@ print('   task batch $tb:', ', '.join(x['id'] for x in t[$tb*$TBATCH:($tb+1)*$TB
         --arm "$ARM" --run-id "$ARM-c$c-$(date -u +%s)" --repeats "$THIS" \
         --repeat-offset "$ROFFSET" \
         ${EXPECT_MODEL:+--expect-model "$EXPECT_MODEL"} ${PINNED_SHA:+--pinned-swarm-sha256 "$PINNED_SHA"} \
+        ${ROLE_MAX_TOKENS:+--role-max-tokens "$ROLE_MAX_TOKENS" --swarm-file "$RUN_SWARM_FILE"} \
+        --evidence-dir "$OUTDIR/evidence" ${PRICING:+--pricing "$PRICING"} \
         --journal "$JOURNAL" || fail "chunk $c failed. Fix, then re-run: completed chunks
   are skipped, so only chunk $c and later are repeated."
     fi

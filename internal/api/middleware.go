@@ -140,6 +140,13 @@ type AuthConfig struct {
 	OIDCIssuer  string
 	OIDCJWKSURL string
 
+	// CompanionOAuthTokens and CompanionOAuthState enable OAuth access tokens
+	// on the companion endpoint (GitHub #673, LLD 25 F2.7). The state is read
+	// on every request: whether the surface is on, and its public origin.
+	// APIKeyByID resolves a token's key. Nil leaves the backend out.
+	CompanionOAuthTokens auth.CompanionOAuthTokens
+	CompanionOAuthState  func() (enabled bool, publicURL string)
+
 	// APIKeyToucher fires an async last_used_at update on every
 	// successful DB-backed auth. Nil disables — the auth path
 	// still works, the "last used" column just stays stale.
@@ -259,11 +266,19 @@ func authBackends(config AuthConfig) []auth.Backend {
 	// owner is disabled. Nil when no identity core is wired, which is the
 	// pre-Phase-4 behaviour and every deployment that has not mapped a key.
 	dbKeys.OwnerAccess = config.OwnerAccess
-	backends := []auth.Backend{
-		auth.NewHMACWebhookBackend(),
-		dbKeys,
-		auth.NewStaticKeysBackend(config.StaticAPIKeys),
+	backends := []auth.Backend{auth.NewHMACWebhookBackend()}
+	// An OAuth access token (GitHub #673, LLD 25 F2.7) has an opinion only
+	// on a vo_at_ bearer, which no key backend accepts; it stands for a
+	// companion key the DB-keys backend's own checks admit.
+	if config.CompanionOAuthTokens != nil && config.APIKeyByID != nil && config.CompanionOAuthState != nil {
+		state := config.CompanionOAuthState
+		backends = append(backends, auth.NewCompanionOAuthBackend(auth.CompanionOAuthBackendConfig{
+			Tokens: config.CompanionOAuthTokens, Keys: config.APIKeyByID, Admit: dbKeys,
+			Enabled:  func() bool { on, _ := state(); return on },
+			Resource: func() string { _, base := state(); return base + companionMCPPath },
+		}))
 	}
+	backends = append(backends, dbKeys, auth.NewStaticKeysBackend(config.StaticAPIKeys))
 	// Last: it has an opinion only on a JWT from its issuer, which no other
 	// backend accepts (GitHub #792, design 27 §C2).
 	if config.OIDCTrusts != nil && config.APIKeyByID != nil {
@@ -343,7 +358,7 @@ func AuthMiddleware(config AuthConfig) func(http.Handler) http.Handler {
 			}
 			failAuth := func(msg string) {
 				config.AuthFailures.RecordFailure(authClientIP)
-				respondUnauthorized(w, msg)
+				config.respondUnauthorizedTo(w, r, msg)
 			}
 
 			// If auth is disabled we still want to RESOLVE a DB-backed
@@ -404,7 +419,7 @@ func (c AuthConfig) serveAuthEnabled(w http.ResponseWriter, r *http.Request, nex
 			redirectToLogin(w, r)
 			return
 		}
-		respondUnauthorized(w, "Missing API key")
+		c.respondUnauthorizedTo(w, r, "Missing API key")
 		return
 	}
 
@@ -960,6 +975,12 @@ func isPublicEndpoint(path string) bool {
 	// applies its own per-IP limit, since this return skips AuthMiddleware's.
 	// Exact shapes only: a lookup is /provenance/<64 lowercase hex>, so no
 	// sibling path under /provenance/ (or a dot-segment) is ever public.
+	// The companion OAuth surface (GitHub #673, LLD 25 F2.2): exact paths;
+	// each handler answers 404 while the surface is off and applies its own
+	// per-address limit.
+	if isOAuthPublicPath(path) {
+		return true
+	}
 	if path == provenanceVerify || path == aiMarkKeysPath ||
 		(strings.HasPrefix(path, provenancePrefix) && isSHA256Hex(strings.TrimPrefix(path, provenancePrefix))) {
 		return true
@@ -1268,6 +1289,40 @@ func isCSRFSafe(r *http.Request) bool {
 func respondUnauthorized(w http.ResponseWriter, message string) {
 	w.Header().Set("WWW-Authenticate", `Basic realm="vornik"`)
 	respondError(w, http.StatusUnauthorized, "UNAUTHORIZED", message)
+}
+
+// companionMCPPath is the companion endpoint, the one OAuth resource
+// (GitHub #673, LLD 25 F2).
+const companionMCPPath = "/api/v1/mcp/companion"
+
+// companionBearerChallenge is the challenge a 401 on the companion endpoint
+// carries while the OAuth surface is on (LLD 25 F2.2): with no credential, or
+// with a vo_at_ token, the client is pointed at the resource metadata. Any
+// other credential, and every other path, keeps Basic (reviews 5e50 F7, 807b
+// F3), so existing bridges and plugins see no change. "" when not applicable.
+func (c AuthConfig) companionBearerChallenge(r *http.Request) string {
+	if c.CompanionOAuthState == nil || r.URL.Path != companionMCPPath {
+		return ""
+	}
+	on, base := c.CompanionOAuthState()
+	if !on || base == "" {
+		return ""
+	}
+	if key := extractAPIKey(r); key != "" && !strings.HasPrefix(key, auth.CompanionAccessTokenPrefix) {
+		return ""
+	}
+	return `Bearer resource_metadata="` + base + `/.well-known/oauth-protected-resource` + companionMCPPath + `"`
+}
+
+// respondUnauthorizedTo is respondUnauthorized with the companion endpoint's
+// Bearer challenge where it applies.
+func (c AuthConfig) respondUnauthorizedTo(w http.ResponseWriter, r *http.Request, message string) {
+	if challenge := c.companionBearerChallenge(r); challenge != "" {
+		w.Header().Set("WWW-Authenticate", challenge)
+		respondError(w, http.StatusUnauthorized, "UNAUTHORIZED", message)
+		return
+	}
+	respondUnauthorized(w, message)
 }
 
 // extractAPIKey supports both the legacy X-API-Key header used by the E2E guide

@@ -112,6 +112,8 @@ var doctorCheckConfigPointer = map[string]string{
 	"checkStuckBrokerActions":      "",
 	"checkBrokerAuditChannel":      "", // a running broker's /health, not deployed config content
 	"checkMCPProjectConnections":   "",
+	"checkMCPCallFailures":         "", // #1010: call outcomes, not deployed config
+	"checkModelTemplateRefusals":   "", // #1014: refusals seen since start, not deployed config
 	"checkAgentReadRejudge":        "",
 	"checkAgentCGNATConnections":   "", // approved agent connections' resolved addresses, not a deployed config file
 	"checkAgentPrivateHostsUnused": "", // agent_admin.private_api_hosts against approved agent connections, not a deployed config file

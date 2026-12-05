@@ -309,6 +309,7 @@ func (c *Container) initHTTPServer() error {
 		// GitHub Actions ID tokens bound to companion keys (GitHub #792,
 		// design 27): the trust store joins the auth chain.
 		api.WithCompanionOIDCTrusts(c.repos.CompanionOIDCTrusts),
+		api.WithCompanionOAuth(c.repos.CompanionOAuth),
 		// Per-IP backstop (hardening sub-item 2). Same instance is
 		// shared with the UI subtree's middleware below so a flood
 		// targeting one surface can't sidestep the limit via the
@@ -1975,6 +1976,13 @@ func (c *Container) initHTTPServer() error {
 			return c.mcpManager.PendingStatus()
 		})
 		dh.SetMCPWithheldSource(c.mcpWithheldServers)
+		// mcp_call_failures (GitHub #1010): read c.mcpManager at call time.
+		dh.SetMCPCallHealthSource(func() []mcp.CallHealth {
+			if c.mcpManager == nil {
+				return nil
+			}
+			return c.mcpManager.CallHealth()
+		})
 		// agent_read_tools_rejudged (agent-administered design §6.5, GitHub
 		// #413): read c.mcpManager at call time, as above.
 		dh.SetAgentReadVerdicts(func() ([]mcp.ReadEntryVerdict, []string) {

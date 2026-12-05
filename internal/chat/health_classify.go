@@ -50,6 +50,36 @@ func IsContextOverflow(err error) bool {
 	return false
 }
 
+// templateRejectionMarkers are the text signatures of a model server refusing
+// a request while rendering its chat template: a DETERMINISTIC request error
+// (the same request fails the same way every time) from a model that is up,
+// whatever the HTTP status (model-health breaker design, amendment 2026-12-05,
+// GitHub #1014: a Qwen template's 500 opened the circuit on the qwen4 bench).
+var templateRejectionMarkers = []string{
+	"Jinja Exception",               // llama.cpp's template render error (measured)
+	"jinja2.exceptions.",            // a Python server's (vLLM, TGI) render error class (inferred)
+	"Conflicting thinking settings", // the Qwen template's own refusal, forwarded without the engine's prefix
+	CodeTemplateRejected,            // the chat proxy's code, as an agent's error carries it
+}
+
+// CodeTemplateRejected is the chat proxy's code for a template rejection: HTTP
+// 400 with a fixed message, never the provider's text (GitHub #1014).
+const CodeTemplateRejected = "TEMPLATE_REJECTED"
+
+// IsTemplateRejection reports whether err is a model server's refusal raised
+// while rendering the chat template. It reads a typed GatewayError's message
+// and body, and any error's text.
+func IsTemplateRejection(err error) bool {
+	if err == nil {
+		return false
+	}
+	var ge *GatewayError
+	if errors.As(err, &ge) && (containsAny(ge.Message, templateRejectionMarkers) || containsAny(ge.Body, templateRejectionMarkers)) {
+		return true
+	}
+	return containsAny(err.Error(), templateRejectionMarkers)
+}
+
 var upstreamInfraMarkers = []string{
 	// curl exit codes from the agent's chat-proxy call.
 	"curl: (6)",  // DNS
@@ -155,6 +185,10 @@ func IsUpstreamInfraError(err error) bool {
 	// even when a wrapping layer glued an infra-looking marker onto the
 	// message (2026-07-12 incident, see contextOverflowMarkers).
 	if IsContextOverflow(err) {
+		return false
+	}
+	// So is a template render refusal, whatever its status (#1014).
+	if IsTemplateRejection(err) {
 		return false
 	}
 	// Cancel beats everything (including a co-wrapped deadline).

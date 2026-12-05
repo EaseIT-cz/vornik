@@ -109,6 +109,11 @@ func ClassifyFailure(succeeded bool, errText string) FailureClass {
 			return FailureHarness
 		}
 	}
+	// A template render refusal is a configuration error, not the agent's
+	// failure: the proxy's code or the server's raw text (GitHub #1014).
+	if chat.IsTemplateRejection(err) {
+		return FailureHarness
+	}
 	if chat.IsContextOverflow(err) {
 		return FailureContextOverflow
 	}

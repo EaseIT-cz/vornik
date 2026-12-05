@@ -28,6 +28,9 @@ type Manager struct {
 	mu      sync.RWMutex
 	clients map[string]map[string]*Client // projectID → serverName → client
 	logger  zerolog.Logger
+	// callHealth counts each project server's consecutive transport failures
+	// for the doctor's mcp_call_failures (GitHub #1010; call_health.go).
+	callHealth *callHealth
 	// redialLocks holds one mutex per (projectID, serverName) so a burst of
 	// calls against a server that just died re-dials it once, not once per
 	// caller. Keyed independently of `clients` because it must outlive the
@@ -108,11 +111,12 @@ func (m *Manager) SetBlockNotifier(bn *BlockNotifier) {
 // NewManager creates an MCP manager. Call StartForProject once per project.
 func NewManager(logger zerolog.Logger) *Manager {
 	return &Manager{
-		clients: make(map[string]map[string]*Client),
-		pending: make(map[string]map[string]*pendingServer),
-		logger:  logger,
-		now:     time.Now,
-		ready:   make(chan struct{}),
+		clients:    make(map[string]map[string]*Client),
+		pending:    make(map[string]map[string]*pendingServer),
+		logger:     logger,
+		now:        time.Now,
+		ready:      make(chan struct{}),
+		callHealth: newCallHealth(time.Now),
 	}
 }
 
@@ -469,6 +473,9 @@ func (m *Manager) Execute(ctx context.Context, projectID, qualifiedName, argsJSO
 		var fatal error
 		result, err, fatal = m.healAndMaybeReplay(ctx, err, projectID, serverName, toolName, qualifiedName, argsJSON)
 		if fatal != nil {
+			// Only a server that could not be restarted counts; a heal that
+			// succeeded without replaying leaves the server up (#1010).
+			m.callHealth.record(projectID, serverName, callFailureClass(ctx, fatal), false)
 			return "", fatal
 		}
 	}
@@ -486,6 +493,10 @@ func (m *Manager) Execute(ctx context.Context, projectID, qualifiedName, argsJSO
 		}
 	}
 	duration := time.Since(start)
+	// The final outcome only, once per call (GitHub #1010): a completed call,
+	// is_error included, resets the server's count; a transport failure while
+	// the caller waited adds to it; anything else changes nothing.
+	m.callHealth.record(projectID, serverName, callFailureClass(ctx, err), err == nil)
 
 	if err != nil {
 		m.logger.Warn().
@@ -563,7 +574,7 @@ func (m *Manager) healAndMaybeReplay(ctx context.Context, err error, projectID, 
 		// exited.
 		return nil, nil, fmt.Errorf("MCP server %q is not running and could not be restarted (%v) — "+
 			"this is a server fault, not a problem with the arguments, so retrying "+
-			"this call or varying its arguments will not help", serverName, redialErr)
+			"this call or varying its arguments will not help: %w", serverName, redialErr, errServerDown)
 	}
 	m.logger.Info().
 		Str("project", projectID).

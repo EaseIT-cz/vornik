@@ -89,33 +89,38 @@ var Contract = map[string]MissBehavior{
 	"ForgePRReviewStateRepository.Get": MissNilNil, // *ForgePRReviewState
 	// GitHub #800: a repository with no binding row is an ordinary first
 	// event, and the transition table takes nil as "no row".
-	"GitHubAppTxStore.GetRepo":                       MissNilNil,      // *GitHubAppRepo
-	"ExecutionQualityScoreRepository.GetByExecution": MissErrNotFound, // *ExecutionQualityScore
-	"ExecutionRatingRepository.Get":                  MissErrNotFound, // *ExecutionRating
-	"ExecutionRepository.GetByTaskID":                MissErrNotFound, // *Execution
-	"StepPromptRepository.Get":                       MissErrNotFound, // *StepPrompt — a pruned or never-landed part
-	"BrokerActionRepository.Get":                     MissErrNotFound, // *BrokerAction
-	"BrokerGrantRepository.Get":                      MissErrNotFound, // *BrokerStandingGrant
-	"AgentSecretRepository.Get":                      MissErrNotFound, // *AgentSecretRow
-	"ApproverDeviceRepository.GetDeviceByTokenHash":  MissErrNotFound, // *ApproverDeviceRow
-	"ApproverPushRepository.GetPushSubscription":     MissErrNotFound, // *ApproverPushSubscriptionRow (#163)
-	"ApproverDeviceRepository.GetPairingByClaim":     MissErrNotFound, // *ApproverPairingRow
-	"ApproverDeviceRepository.GetPairing":            MissErrNotFound, // *ApproverPairingRow
-	"AgentGrantRepository.GetIntegration":            MissErrNotFound, // *AgentIntegrationApproval
-	"AgentGrantRepository.GetOwnedIntegration":       MissErrNotFound, // *AgentIntegrationApproval (#571 U3b)
-	"AgentGrantRepository.GetWorkflowReach":          MissErrNotFound, // *AgentWorkflowApproval
-	"AgentGrantRepository.GetCeiling":                MissErrNotFound, // *AgentNamespaceBudget
-	"AgentGrantRepository.GetModelDestination":       MissErrNotFound, // *AgentModelDestinationApproval
-	"ApproverDeviceRepository.GetRequest":            MissErrNotFound, // *AgentApprovalRequestRow
-	"ApproverDeviceRepository.ResumeDevice":          MissErrNotFound, // *ApproverDeviceRow
-	"ApproverDeviceRepository.RemintEnrollmentToken": MissErrNotFound, // *ApproverDeviceRow
-	"ExecutionRepository.Get":                        MissErrNotFound, // *Execution
-	"ExecutionToolGrantRepository.Current":           MissErrNotFound, // *ExecutionToolGrant
-	"ExtractedDocumentRepository.GetByArtifact":      MissErrNotFound, // *ExtractedDocument
-	"ExtractedDocumentRepository.Get":                MissErrNotFound, // *ExtractedDocument
-	"FixItSessionRepository.Get":                     MissErrNotFound, // *FixItSession
-	"HealingTriggerOverrideRepository.Get":           MissErrNotFound, // *HealingTriggerOverride
-	"IdentityRepository.GetGroupByName":              MissErrNotFound, // *Group
+	"GitHubAppTxStore.GetRepo":                          MissNilNil,      // *GitHubAppRepo
+	"ExecutionQualityScoreRepository.GetByExecution":    MissErrNotFound, // *ExecutionQualityScore
+	"ExecutionRatingRepository.Get":                     MissErrNotFound, // *ExecutionRating
+	"ExecutionRepository.GetByTaskID":                   MissErrNotFound, // *Execution
+	"StepPromptRepository.Get":                          MissErrNotFound, // *StepPrompt — a pruned or never-landed part
+	"BrokerActionRepository.Get":                        MissErrNotFound, // *BrokerAction
+	"CompanionOAuthRepository.ActiveOAuthAccessToken":   MissErrNotFound, // *OAuthToken — not live is a miss (#673)
+	"CompanionOAuthRepository.ConsumeOAuthCode":         MissErrNotFound, // *OAuthCode — a used code returns it with ErrOAuthConsumed
+	"CompanionOAuthRepository.ConsumeOAuthRefreshToken": MissErrNotFound, // *OAuthToken — a used one returns it with ErrOAuthConsumed
+	"CompanionOAuthRepository.GetOAuthClient":           MissErrNotFound, // *OAuthClient
+	"CompanionOAuthRepository.OAuthTokenByHash":         MissErrNotFound, // *OAuthToken
+	"BrokerGrantRepository.Get":                         MissErrNotFound, // *BrokerStandingGrant
+	"AgentSecretRepository.Get":                         MissErrNotFound, // *AgentSecretRow
+	"ApproverDeviceRepository.GetDeviceByTokenHash":     MissErrNotFound, // *ApproverDeviceRow
+	"ApproverPushRepository.GetPushSubscription":        MissErrNotFound, // *ApproverPushSubscriptionRow (#163)
+	"ApproverDeviceRepository.GetPairingByClaim":        MissErrNotFound, // *ApproverPairingRow
+	"ApproverDeviceRepository.GetPairing":               MissErrNotFound, // *ApproverPairingRow
+	"AgentGrantRepository.GetIntegration":               MissErrNotFound, // *AgentIntegrationApproval
+	"AgentGrantRepository.GetOwnedIntegration":          MissErrNotFound, // *AgentIntegrationApproval (#571 U3b)
+	"AgentGrantRepository.GetWorkflowReach":             MissErrNotFound, // *AgentWorkflowApproval
+	"AgentGrantRepository.GetCeiling":                   MissErrNotFound, // *AgentNamespaceBudget
+	"AgentGrantRepository.GetModelDestination":          MissErrNotFound, // *AgentModelDestinationApproval
+	"ApproverDeviceRepository.GetRequest":               MissErrNotFound, // *AgentApprovalRequestRow
+	"ApproverDeviceRepository.ResumeDevice":             MissErrNotFound, // *ApproverDeviceRow
+	"ApproverDeviceRepository.RemintEnrollmentToken":    MissErrNotFound, // *ApproverDeviceRow
+	"ExecutionRepository.Get":                           MissErrNotFound, // *Execution
+	"ExecutionToolGrantRepository.Current":              MissErrNotFound, // *ExecutionToolGrant
+	"ExtractedDocumentRepository.GetByArtifact":         MissErrNotFound, // *ExtractedDocument
+	"ExtractedDocumentRepository.Get":                   MissErrNotFound, // *ExtractedDocument
+	"FixItSessionRepository.Get":                        MissErrNotFound, // *FixItSession
+	"HealingTriggerOverrideRepository.Get":              MissErrNotFound, // *HealingTriggerOverride
+	"IdentityRepository.GetGroupByName":                 MissErrNotFound, // *Group
 	// §5.2 link codes. ConsumeLinkCode is listed because "absent, already
 	// used, or expired" all answer ErrNotFound deliberately — the caller
 	// must not be able to tell them apart (no oracle on whether a code

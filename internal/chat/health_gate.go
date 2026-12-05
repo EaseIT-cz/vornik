@@ -157,6 +157,9 @@ func (h *HealthGatedProvider) gate(ctx context.Context, call func() (*ChatRespon
 		return nil, &ModelUnhealthyError{Route: h.routeName, Model: model, State: state.Label(), OpenSince: b.OpenSince()}
 	}
 	resp, err := call()
+	if IsTemplateRejection(err) {
+		NoteTemplateRejection(model)
+	}
 	if bestEffort && errors.Is(err, context.DeadlineExceeded) {
 		// The caller's own deadline on optional work: not a health sample,
 		// neither failure nor success (§5.3a). Counted so the starvation shows.

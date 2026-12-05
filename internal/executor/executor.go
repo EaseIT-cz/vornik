@@ -2097,7 +2097,7 @@ func (e *Executor) ExecuteWithContext(ctx context.Context, taskID string) error 
 	// rejected here has no checkpoint to resume from, so the
 	// scheduler will simply re-lease it after the daemon comes back.
 	if e.shuttingDown {
-		return fmt.Errorf("executor is shutting down; not starting new task %s", taskID)
+		return &NotStartedError{Err: fmt.Errorf("executor is shutting down; not starting new task %s", taskID)}
 	}
 
 	// Check if already executing
@@ -2124,7 +2124,7 @@ func (e *Executor) ExecuteWithContext(ctx context.Context, taskID string) error 
 	// e.ctx because it outlives the caller's request.
 	task, err := e.taskRepo.Get(ctx, taskID)
 	if err != nil {
-		return fmt.Errorf("failed to get task %s: %w", taskID, err)
+		return &NotStartedError{Err: fmt.Errorf("failed to get task %s: %w", taskID, err)}
 	}
 
 	// A task has at most one live execution. Anything non-terminal still
@@ -2186,7 +2186,7 @@ func (e *Executor) ExecuteWithContext(ctx context.Context, taskID string) error 
 	e.seedAutoResume(ctx, task, execution)
 
 	if err := e.execRepo.Create(ctx, execution); err != nil {
-		return fmt.Errorf("failed to create execution record: %w", err)
+		return &NotStartedError{Err: fmt.Errorf("failed to create execution record: %w", err)}
 	}
 	e.stampCounterfactual(ctx, task, execution)
 

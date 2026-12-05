@@ -242,6 +242,22 @@ from the plugin's options:
 - **To rotate the token,** re-export it (or change the option), and start
   a fresh session.
 
+### oh-my-pi (omp)
+
+oh-my-pi installs this plugin too (`/plugin install vornik-companion@vornik`),
+but it cannot expand the nested default above. From 0.50.14 the plugin
+carries a second entry for omp, in `.omp-plugin/plugin.json`, which omp
+reads first and Claude Code ignores:
+
+```json
+"url": "${VORNIK_URL:-http://localhost:8080}/api/v1/mcp/companion",
+"Authorization": "Bearer ${VORNIK_COMPANION_TOKEN}"
+```
+
+omp has no options dialog for it, so set both variables in the
+environment omp starts from. Without `VORNIK_COMPANION_TOKEN` omp sends
+the placeholder and Vornik answers 401.
+
 ## Try it
 
 In a Claude Code session, with the plugin loaded:

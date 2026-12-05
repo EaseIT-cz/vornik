@@ -172,6 +172,11 @@ func (r *Registry) Gate(model string) (permitted, probe bool, reject error) {
 // success; an upstream infra failure (PROVIDER_ERROR, 5xx, timeout) counts as
 // a failure. No-op when the registry is nil, disabled, or the model is empty.
 func (r *Registry) Record(model string, probe bool, err error) {
+	// Counted before the guards, so the doctor sees a direct call's template
+	// rejection even with this breaker disabled (GitHub #1014).
+	if model != "" && chat.IsTemplateRejection(err) {
+		chat.NoteTemplateRejection(model)
+	}
 	if r == nil || !r.cfg.Enabled || model == "" {
 		return
 	}

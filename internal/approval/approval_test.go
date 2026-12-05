@@ -180,9 +180,11 @@ func TestSameOriginLadderHasOneImplementation(t *testing.T) {
 
 // GitHub #494 (review abd2 F3): CrossSiteWrite exempts a request carrying
 // X-API-Key or a non-Basic Authorization header because a cross-site page
-// cannot set either without a CORS preflight, and the daemon grants none. A
-// later Access-Control-Allow-* header anywhere would open that exemption
-// silently, so its absence is pinned here.
+// cannot set either without a CORS preflight, and the daemon grants none for
+// them. A later Access-Control-Allow-* header would open that exemption
+// silently, so it is pinned here. One file may grant CORS: the companion OAuth
+// endpoints (GitHub #673, LLD 25 F2.2), which take no credential header; it
+// may grant Content-Type only, never a credential header or credentials.
 func TestNoCORSAllowHeaderOutsideTests_Issue494(t *testing.T) {
 	_, here, _, _ := runtime.Caller(0)
 	repoRoot := filepath.Join(filepath.Dir(here), "..", "..")
@@ -205,7 +207,10 @@ func TestNoCORSAllowHeaderOutsideTests_Issue494(t *testing.T) {
 				return rerr
 			}
 			scanned++
-			if strings.Contains(string(b), "Access-Control-Allow") {
+			if !strings.Contains(string(b), "Access-Control-Allow") {
+				return nil
+			}
+			if filepath.ToSlash(path) != filepath.ToSlash(filepath.Join(repoRoot, corsAllowedFile673)) || !corsGrantsNoCredential(string(b)) {
 				offenders = append(offenders, path)
 			}
 			return nil
@@ -276,5 +281,37 @@ func TestCanonical_EscapesAndDuplicateKeys(t *testing.T) {
 	}
 	if _, err := Canonical([]byte(`{"a":{"k":1},"b":{"k":1}}`)); err != nil {
 		t.Fatalf("the same key in sibling objects is not a duplicate: %v", err)
+	}
+}
+
+// corsAllowedFile673 is the one file that may grant CORS (GitHub #673).
+const corsAllowedFile673 = "internal/api/companion_oauth_673.go"
+
+// corsGrantsNoCredential reports whether every Access-Control-Allow line in
+// src grants neither a credential header nor credentials.
+func corsGrantsNoCredential(src string) bool {
+	for _, line := range strings.Split(src, "\n") {
+		if !strings.Contains(line, "Access-Control-Allow") {
+			continue
+		}
+		l := strings.ToLower(line)
+		if strings.Contains(l, "allow-credentials") || strings.Contains(l, "authorization") || strings.Contains(l, "x-api-key") || strings.Contains(l, "cookie") {
+			return false
+		}
+	}
+	return true
+}
+
+func TestCORSGrantRecognizer_Issue673(t *testing.T) {
+	cases := map[string]bool{
+		`h.Set("Access-Control-Allow-Headers", "Content-Type")`:                true,
+		`h.Set("Access-Control-Allow-Headers", "Content-Type, Authorization")`: false,
+		`h.Set("Access-Control-Allow-Headers", "X-API-Key")`:                   false,
+		`h.Set("Access-Control-Allow-Credentials", "true")`:                    false,
+	}
+	for src, want := range cases {
+		if got := corsGrantsNoCredential(src); got != want {
+			t.Errorf("%s: %v, want %v", src, got, want)
+		}
 	}
 }

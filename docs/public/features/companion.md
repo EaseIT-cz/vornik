@@ -5,9 +5,9 @@ sources:
     - path: internal/api/companion_mcp.go
       sha256: 4012de992ccc0a5856cc39f879ad5249230d44ddd48a2ed1daf5fbf1fa94cdb8
     - path: contrib/claude-code-companion/.claude-plugin/plugin.json
-      sha256: a57af669cffaf968386baafebb9729bb9fc1260258cdac61753d81cfdd5183c7
+      sha256: 808715635381beb669251ae67ff8896644cf2b3deb936bf8caae9dfbab09c35c
     - path: contrib/codex-companion/.codex-plugin/plugin.json
-      sha256: 99decda6364699ce7a2a9439d1e622f077c12ccd6f17b9e722087f56f5c34932
+      sha256: d08ddce3f016d32f53d2a760e815425c5511119e35d3347a42ebc039ca655611
 ---
 # Companion plugin
 
@@ -782,7 +782,10 @@ Code. When `VORNIK_URL` and `VORNIK_COMPANION_TOKEN` are unset, Claude Code
 asks for both when it enables the plugin, and keeps the key in your system's
 credential store. When set, the environment variables win. A hosted instance's
 **Connect your companion** page (`/ui/companion`) creates the key and shows
-these steps. Once
+these steps. oh-my-pi (omp) can install the same plugin; from version
+0.50.14 it carries an entry omp can read, and in omp both `VORNIK_URL` and
+`VORNIK_COMPANION_TOKEN` must be set, since omp has no options dialog for
+the plugin. Once
 loaded, the tools and slash commands are available in the session, and a
 start-up digest brings recently-completed delegations and fresh memory back into
 context.

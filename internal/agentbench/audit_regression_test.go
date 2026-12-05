@@ -84,7 +84,7 @@ func TestPreRegistrationValidatesIndependentAxesAndPowerFields(t *testing.T) {
 }
 
 func TestArmPartialRequiresIdentityBearingFields(t *testing.T) {
-	base := ArmFields{HarnessVersion: HarnessVersion, BinarySHA256: "b", ConfigSHA256: "c",
+	base := ArmFields{HarnessVersion: HarnessVersion, BinarySHA256: "b", ConfigSHA256: "c", ServingSHA256: "s",
 		Models: map[string]string{"lead": "m"}, AgentImages: map[string]string{"lead": "sha256:a"},
 		ContextPolicy: "p", TaskSetSHA256: "t", TierPolicySHA256: "tiers", Probes: []string{"schema"}}
 	if base.Partial() {

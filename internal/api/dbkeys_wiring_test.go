@@ -125,3 +125,36 @@ func TestPrimaryChain_IncludesTheOIDCTrustBackend792(t *testing.T) {
 type memOIDCTrusts792 struct {
 	persistence.CompanionOIDCTrustRepository
 }
+
+// GitHub #673 (LLD 25 F2.7): a server with the companion OAuth store wires the
+// access-token backend ahead of the key backends; without the store there is
+// none.
+func TestPrimaryChain_IncludesTheCompanionOAuthBackend673(t *testing.T) {
+	s := NewServer(WithAPIKeyRepository(&memAPIKeyRepo{}), WithCompanionOAuth(&memCompanionOAuth673{}))
+	names := []string{}
+	for _, b := range authBackends(BuildAuthConfig(&config.Config{}, serverAuthOptions(s)...)) {
+		names = append(names, b.Name())
+	}
+	oauth, db := -1, -1
+	for i, n := range names {
+		switch n {
+		case "companion-oauth":
+			oauth = i
+		case "db-keys":
+			db = i
+		}
+	}
+	if oauth < 0 || db < 0 || oauth > db {
+		t.Fatalf("chain %v: want companion-oauth before db-keys", names)
+	}
+	bare := NewServer(WithAPIKeyRepository(&memAPIKeyRepo{}))
+	for _, b := range authBackends(BuildAuthConfig(&config.Config{}, serverAuthOptions(bare)...)) {
+		if b.Name() == "companion-oauth" {
+			t.Fatal("a server with no OAuth store must not wire the token backend")
+		}
+	}
+}
+
+type memCompanionOAuth673 struct {
+	persistence.CompanionOAuthRepository
+}

@@ -379,6 +379,40 @@ Today this command produces a cold result: with the reranker off it
 reproduces the figures above exactly (measured 2026-08-27, sd 0.0000 on all
 three metrics); with it on, MRR varies between runs.
 
+## Community submissions
+
+Anyone can submit an agent benchmark run; [Submit a result](submit.md) says
+how. Each submission is checked automatically and, for a higher level,
+reproduced on a sample by someone else. The table is generated from the
+submissions at each docs build.
+
+**What no check proves.**
+
+- The checks prove that the claimed verdicts are what the hidden tests give
+  on the submitted files, and that the scores follow from the journal. They
+  cannot prove which model wrote the files: a submitter could run a stronger
+  model and name a weaker one. A reproduction tests that, statistically.
+- They cannot prove the journal was the submitter's only run: someone could
+  run many times and keep the best. The submission states how many runs were
+  made; that is a declaration, not a proof.
+- Two GitHub accounts can belong to one person. Requiring a different
+  account for a reproduction raises the cost of a fake one; it does not rule
+  one out.
+- A hosted model's training cutoff is what its vendor says. The cut date
+  shows when a task set became public, not whether a model saw it.
+- Until the checks run in CI, a maintainer runs them and commits the
+  results to Vornik's own repository; the **Verified by** column names who.
+
+Levels: **checked** (every check passed), **reproduced**, **not
+reproduced** or **inconclusive** (from the newest reproduction by another
+account), and **unverified** (no passing check, or the submission changed
+after it). The scaffold column keeps a single-agent baseline apart from a
+swarm run; the two are not comparable.
+
+<!-- submissions:start -->
+No community submissions yet.
+<!-- submissions:end -->
+
 ## Releases with no row, and why
 
 The policy in `RELEASE.md` requires a row per release from `2026.8.4`. It was not

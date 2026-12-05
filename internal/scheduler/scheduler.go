@@ -110,7 +110,25 @@ const (
 	dispatchPaused
 	dispatchTerminated  // task was externally set to a terminal status (e.g. cancelled via UI)
 	dispatchInterrupted // scheduler shutdown interrupted in-flight work; requeue without burning an attempt
+	dispatchNotStarted  // the execution never started (GitHub #1011); requeue without burning an attempt, three in a row at most
 )
+
+// maxNotStartedInARow bounds the not-started releases of one task: the third
+// consecutive one fails it as any start error did before (05-scheduler,
+// amendment 2026-12-05, GitHub #1011), so a permanent failure surfaces.
+const maxNotStartedInARow = 3
+
+// notStartedError is implemented by the executor's error for a dispatch whose
+// execution never started: the task could not be read, the execution record
+// could not be written, or the executor was stopping. No container started and
+// no model was called, so the attempt is not spent. An interface, not the
+// executor's type, because the executor's tests import this package.
+type notStartedError interface{ DispatchNotStarted() bool }
+
+func isNotStarted(err error) bool {
+	var ns notStartedError
+	return errors.As(err, &ns) && ns.DispatchNotStarted()
+}
 
 // Config holds scheduler configuration.
 type Config struct {
@@ -288,6 +306,9 @@ type Scheduler struct {
 	// model circuit may be leased (permanent-failure design §8.8 D3). The
 	// config-blocked back-off's mechanism, keyed by task. Guarded by mu.
 	retryHeldUntil map[string]time.Time
+	// notStarted counts, per task, the consecutive dispatches whose
+	// execution never started (GitHub #1011). Cleared when one starts.
+	notStarted map[string]int
 }
 
 // defaultAbandonedExecutionGrace is well above the longest legitimate tail
@@ -445,6 +466,7 @@ func NewWithOptions(repo TaskRepository, config *Config, opts ...Option) *Schedu
 		watchTicks:        defaultWatchTicks,
 		blockedUntil:      make(map[string]time.Time),
 		retryHeldUntil:    make(map[string]time.Time),
+		notStarted:        make(map[string]int),
 	}
 
 	// Apply functional options
@@ -929,8 +951,14 @@ func (s *Scheduler) holdRetry(taskID string) string {
 
 func (s *Scheduler) dispatchViaExecutor(ctx context.Context, task *persistence.Task) (dispatchOutcome, string) {
 	if err := s.executor.ExecuteWithContext(ctx, task.ID); err != nil {
+		if isNotStarted(err) {
+			return dispatchNotStarted, err.Error()
+		}
 		return dispatchFailed, err.Error()
 	}
+	s.mu.Lock()
+	delete(s.notStarted, task.ID)
+	s.mu.Unlock()
 
 	ticks, stopTicks := s.watchTicks()
 	defer stopTicks()
@@ -1148,11 +1176,50 @@ func (s *Scheduler) releaseExecutorLease(task *persistence.Task, outcome dispatc
 		return s.repo.ReleaseLease(shutdownCtx, task.ID, taskLeaseID(task), persistence.TaskStatusQueued, persistence.ReleaseOptions{
 			Error: errorMsgOrStatus(errorMsg, persistence.TaskStatusQueued),
 		})
+	case dispatchNotStarted:
+		return s.releaseNotStarted(task, errorMsg)
 	default:
 		status := persistence.TaskStatusFailed
 		note := errorMsgOrStatus(errorMsg, status)
 		return s.taskFailed(task.ID, taskLeaseID(task), note, s.nonTerminalDetail(task.ID, note))
 	}
+}
+
+// releaseNotStarted puts a task whose execution never started back to QUEUED
+// with its attempt and error class kept, or, on the third consecutive one,
+// fails it through taskFailed as before (05-scheduler, amendment 2026-12-05,
+// GitHub #1011). The release matches the dispatch's own lease id, so a task
+// recovery re-leased meanwhile is untouched; the slot is this dispatch's and
+// is freed either way.
+func (s *Scheduler) releaseNotStarted(task *persistence.Task, errorMsg string) error {
+	note := "not started: " + errorMsg
+	s.mu.Lock()
+	s.notStarted[task.ID]++
+	n := s.notStarted[task.ID]
+	if n >= maxNotStartedInARow {
+		delete(s.notStarted, task.ID)
+	}
+	s.mu.Unlock()
+	if s.metrics != nil {
+		s.metrics.RecordNotStartedDispatch(task.ProjectID)
+	}
+	if n >= maxNotStartedInARow {
+		return s.taskFailed(task.ID, taskLeaseID(task), note, note)
+	}
+	s.decrementRunning()
+	s.logger.Warn().Str("task_id", task.ID).Str("project_id", task.ProjectID).Int("in_a_row", n).
+		Str("error", errorMsg).Msg("scheduler: the execution never started; task back to QUEUED with its attempt kept")
+	return s.repo.ReleaseLease(s.baseContext(), task.ID, taskLeaseID(task), persistence.TaskStatusQueued, persistence.ReleaseOptions{
+		Error:          note + "; dispatch retries on its own",
+		KeepErrorClass: true,
+	})
+}
+
+// notStartedCount reports the task's consecutive not-started dispatches.
+func (s *Scheduler) notStartedCount(taskID string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.notStarted[taskID]
 }
 
 func isTerminalTaskStatus(status persistence.TaskStatus) bool {

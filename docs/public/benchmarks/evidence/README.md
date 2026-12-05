@@ -64,3 +64,13 @@ A rollup carries the arm's name, attempts, cost, failures by class, and the
 efficiency and accuracy figures the row quotes. It carries no host detail:
 each was scanned for addresses, paths and names before it was committed. The
 2026.9.0 row has no rollup here; its journals are not on hand.
+
+## Community submission results
+
+`submissions/<id>/` holds the result files for a community submission whose
+run lives in the public repository under `benchmarks/submissions/<id>/`:
+`verification.json` (the checks' verdict, who ran them, and a hash of the
+submission), `reproduction.json` (the sample drawn for reproduction) and
+`reproductions/` (each comparison). They are kept here, not beside the
+submission, so a result can only come from a maintainer. The results page's
+community table is generated from them at each docs build.

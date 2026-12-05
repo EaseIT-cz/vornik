@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
 	"vornik.io/vornik/internal/membench"
@@ -141,7 +142,7 @@ import (
 //	    its canonical form without the three learning switches, which the new
 //	    learning axis carries. Every key changes, so v12 journals do not
 //	    compare with v13 ones.
-const HarnessVersion = "13"
+const HarnessVersion = "14"
 
 // ArmFields enumerates every axis that makes two agent-benchmark runs
 // incomparable.
@@ -166,6 +167,23 @@ type ArmFields struct {
 	// config: until 2026-11-18 this comment said it was, and it never was.
 	// The configs/ tree (swarms, workflows) is not hashed.
 	ConfigSHA256 string `json:"configSha256"`
+
+	// ServingSHA256 hashes the config's serving layer (which provider path
+	// serves the model: the chat provider, endpoint, key and router, and
+	// the agent LLM's endpoint, key, model, tiers and model limits). It is
+	// part of the models axis, so a model comparison may differ in it and
+	// any other comparison may not (GitHub #1004, design §12.47). Empty
+	// before harness 14.
+	ServingSHA256 string `json:"servingSha256,omitempty"`
+	// RoleMaxTokensFloor is the floor the run raised role reply caps to
+	// (--role-max-tokens), for the reader; RoleMaxTokens is each role's cap
+	// in the swarm file the run used, which is what enters the key, and only
+	// when a floor was given (GitHub #1004, design §12.50).
+	RoleMaxTokensFloor int            `json:"roleMaxTokensFloor,omitempty"`
+	RoleMaxTokens      map[string]int `json:"roleMaxTokens,omitempty"`
+	// ServingLimits is the agent model's model_limits entry, shown beside
+	// a comparison and not part of the key (design §12.47 item 3).
+	ServingLimits *ServingLimits `json:"servingLimits,omitempty"`
 
 	// Models is the (role → model) map, flattened deterministically. A model
 	// swap on one role changes cost and accuracy and must split the key.
@@ -256,7 +274,7 @@ func (a ArmFields) fieldPairs() [][2]string {
 		{"harness_version", a.HarnessVersion},
 		{"binary_sha256", a.BinarySHA256},
 		{"config_sha256", a.ConfigSHA256},
-		{"models", flattenModels(a.Models)},
+		{"models", a.modelsValue()},
 		{"agent_images", flattenModels(a.AgentImages)},
 		{"context_policy", a.ContextPolicy},
 		{"task_set_sha256", a.TaskSetSHA256},
@@ -274,6 +292,9 @@ func (a ArmFields) fieldPairs() [][2]string {
 	}
 	if lp := a.learningPair(); lp != nil {
 		pairs = append(pairs, [2]string{lp[0], lp[1]})
+	}
+	if a.RoleMaxTokensFloor > 0 {
+		pairs = append(pairs, [2]string{"role_max_tokens", flattenCaps(a.RoleMaxTokens)})
 	}
 	return pairs
 }
@@ -301,7 +322,9 @@ func ComparabilityAxes() []string {
 	for _, p := range pairs {
 		out = append(out, p[0])
 	}
-	return append(out, "scaffold", "learning")
+	// Conditional pairs never appear in the zero value's pairs above, so
+	// each is listed here explicitly or it could not be declared (§12.50).
+	return append(out, "scaffold", "learning", "role_max_tokens")
 }
 
 // CheckComparableExcept is CheckComparable with a declared independent variable.
@@ -363,6 +386,9 @@ func (a ArmFields) Key() string {
 // is the common cause: two runs against different daemons would otherwise key
 // alike and compare clean.
 func (a ArmFields) Partial() bool {
+	if a.ServingSHA256 == "" && harnessAtLeast(a.HarnessVersion, 14) {
+		return true // design §12.47 item 4
+	}
 	return strings.TrimSpace(a.HarnessVersion) == "" || a.BinarySHA256 == "" ||
 		a.ConfigSHA256 == "" || len(a.Models) == 0 || len(a.AgentImages) == 0 ||
 		strings.TrimSpace(a.ContextPolicy) == "" || a.TaskSetSHA256 == "" ||
@@ -472,6 +498,40 @@ func CheckComparable(a, b ArmFields) error {
 // flattenModels renders the role→model map deterministically. Map iteration
 // order is random in Go, so hashing the map directly would give one arm a
 // different key on every run.
+// flattenCaps renders role caps in role order, as flattenModels does.
+func flattenCaps(caps map[string]int) string {
+	roles := make([]string, 0, len(caps))
+	for r := range caps {
+		roles = append(roles, r)
+	}
+	sort.Strings(roles)
+	parts := make([]string, 0, len(roles))
+	for _, r := range roles {
+		parts = append(parts, r+"="+strconv.Itoa(caps[r]))
+	}
+	return strings.Join(parts, ",")
+}
+
+// modelsValue is the models pair: the observed model map, followed by the
+// serving hash only when there is one, so an arm recorded before harness 14
+// keeps its old value and the key recomputed from its stored fields still
+// matches the stored key (design §12.47 item 2).
+func (a ArmFields) modelsValue() string {
+	v := flattenModels(a.Models)
+	if a.ServingSHA256 != "" {
+		v += "|serving:" + a.ServingSHA256
+	}
+	return v
+}
+
+// harnessAtLeast reports whether a harness version string is at least n. A
+// version that is not a number counts as new, so it is never exempt from a
+// later version's requirement (review f67d F4).
+func harnessAtLeast(version string, n int) bool {
+	v, err := strconv.Atoi(strings.TrimSpace(version))
+	return err != nil || v >= n
+}
+
 func flattenModels(models map[string]string) string {
 	if len(models) == 0 {
 		return ""

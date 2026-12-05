@@ -7,7 +7,7 @@ sources:
     - path: internal/forge/github/github.go
       sha256: 466960e1c2eaeb34a2f9460c6b215fbae8cf095e5571099f751d78742c9088b8
     - path: internal/api/middleware.go
-      sha256: 77f7fe53ad31842c5c5f64f832139edde43329929bb889cba1d923caee7453e5
+      sha256: f05da63d02969843cea15f08d6d91241548122b816374f88380c25ec59d1913b
     - path: internal/api/admin_class_auth.go
       sha256: 8f952ecfcc872c4f41b6541e48fa1c80ce79728d9eb95d14c7c27b96a8ab8c9b
     - path: internal/spawn/spawn.go
@@ -41,7 +41,7 @@ sources:
 ---
 # Security model
 
-**Last reviewed:** 24 November 2026, against `main`.
+**Last reviewed:** 4 December 2026, against `main`.
 
 **In short:** models run in locked-down containers and only propose. The
 daemon decides what takes effect, holds the credentials, and scans
@@ -190,14 +190,19 @@ flowchart TB
   listener), the login page, static console assets, the A2A agent cards, and
   the EU AI Act Art 50(2) detection routes. The quickstart configuration
   requires an API key. Credentials are checked by one ordered chain
-  (session, signed webhook, database keys, static keys) that stops at the
-  first refusal. Key comparison is constant-time, and so are the other
+  (session, signed webhook, companion OAuth access token, database keys,
+  static keys) that stops at the first refusal. Key comparison is constant-time, and so are the other
   secret checks (the metrics scrape token, the broker's internal key, admin
   key rotation): they compare fixed-length digests, so timing reveals
   neither a secret's content nor its length.
-- **The Ollama-compatible API never forwards a provider's error text.** A
-  failed upstream call answers with a closed error class; the provider's own
-  message, which can quote the request, stays in the daemon's log.
+- **The model APIs the daemon serves never forward a provider's error
+  text.** The Ollama-compatible API answers a failed upstream call with a
+  closed error class. The chat proxy's OpenAI chat completions, Anthropic
+  Messages and OpenAI Responses routes return an error without the
+  provider's text. The provider's own message, which can quote the
+  request, stays in the daemon's log. The three chat-proxy dialects share
+  one request path: the same body cap, project and task checks and audit,
+  and an image given by URL is refused, never fetched.
 - **The detection routes are read-only and say little.** Only three exact
   shapes are public: `/provenance/<64 lowercase hex>`, `/provenance/verify`
   and `/.well-known/vornik-ai-mark-keys`. They answer whether exact content
@@ -572,17 +577,20 @@ flowchart TB
 - **Taint lineage.** Each autonomous step records whether it consumed
   untrusted content. In `enforce` mode, a write by a tainted task parks for
   operator review with its sources attached. The default mode is `advisory`.
-- **Memory ingest gates** run on every deposit: secret scan (a mostly
-  redacted "secret dump" is rejected outright; besides the typed patterns,
-  the labelled `key: value` shape and long high-entropy runs, memory alone
-  also catches a random 24 to 39 character token with mixed case and digits
-  and no label, except a Google Places ID; a token of one case, without
-  digits, or shorter is not caught), per-project deny patterns
-  (substring, not regex), optional injection detection, dedup and size
-  checks. A memory firewall attaches sensitivity, role, purpose and expiry
-  policy to chunks and audits every retrieval decision. A connected
-  assistant's deposits land unverified and low-confidence, and its
-  corrections cannot overrule an operator's.
+- **Memory ingest gates run on every deposit:**
+  - a secret scan. A mostly redacted "secret dump" is rejected outright.
+    Besides the typed patterns, the labelled `key: value` shape and long
+    high-entropy runs, memory alone also catches an unlabelled random token
+    of 24 to 39 characters with mixed case and digits, except a Google
+    Places ID. A token of one case, without digits, or shorter is not
+    caught;
+  - per-project deny patterns (substring, not regex);
+  - optional injection detection, dedup and size checks.
+
+  A memory firewall attaches sensitivity, role, purpose and expiry policy
+  to chunks and audits every retrieval decision. A connected assistant's
+  deposits land unverified and low-confidence, and its corrections cannot
+  overrule an operator's.
 - Learned skills are never drafted from third-party material: not from goals
   whose words came from a webhook, forge, chat or A2A, and not from a step
   whose memory searches returned fetched web content or anything the
@@ -657,68 +665,81 @@ flowchart TB
   stops routing a repository only when GitHub's listing was complete and
   named the installation's repositories; an outage, a rate limit or an
   empty answer changes nothing.
-- **Replacing the App takes effect at the next reload.** A forgotten App's
-  secret stops verifying, and its repositories stop being routed; their
-  projects stay.
-- **What it does not do.** One App serves an install. A public App would
-  let any GitHub account install it, and Vornik would onboard that
-  account's repositories: keep the App private to your account or
-  organisation.
+- **An install may register several Apps, each with its own key and
+  webhook secret.** A delivery is verified with its own App's secret and
+  changes only that App's bindings. Adding, replacing or forgetting an App
+  takes effect without a restart. Forgetting one deletes only its own key
+  file (inside the secrets directory) and secret, so a delivery for it is
+  refused; its repositories stop being routed, and their projects stay.
+- **An App onboards only its owner and the accounts it lists.** An
+  installation from a GitHub account outside the App's `allowed_accounts`
+  (by default its owner alone) binds nothing. Unlisting an account removes
+  its bindings within one reconciler period (five minutes); its projects
+  stay.
+- **What it does not do.** Accounts are matched by login, not by account
+  id, so a recycled login matches until it is unlisted.
 
 ### Outbound connections and SSRF
 
 - Every outbound client has a timeout and a read cap.
-- The daemon's dial guard refuses loopback, link-local, RFC 1918, IPv6
-  unique-local (fc00::/7), carrier-grade NAT (100.64.0.0/10), 0.0.0.0/8,
-  broadcast, multicast and unspecified addresses, IPv6 transition forms that embed a refused IPv4 address (NAT64,
-  6to4, IPv4-compatible), and the cloud instance-metadata addresses (IPv4
-  and the IPv6 ones in private ranges) even where private ranges are
-  allowed. A hostname is judged by the address it resolves to at each dial,
-  and guarded clients ignore proxy environment settings. One list decides
-  for every address guard: the daemon's model, MCP, agent API, hub and
-  broker clients, `vornikctl memory recheck-urls`, A2A webhooks, companion
-  push and the web-write check. The web-write check and the scraper also
-  refuse documentation, benchmarking, reserved, Teredo and every NAT64 and
-  6to4 address. The scraper, which is not Go, keeps one table that tests
-  hold equal to the daemon's web-write table and that refuses every
-  address shape the one list refuses. An operator-listed allowed host is an
-  explicit vouch and bypasses the list, metadata addresses included.
-  Operator-listed private ranges (`agent_admin.private_api_hosts`,
-  `companion_push.allowed_cidrs`) are allowed only where a feature needs
-  them, and never open a metadata address.
+- **One dial guard, one list.** It refuses:
+  - loopback, link-local, RFC 1918, IPv6 unique-local (fc00::/7),
+    carrier-grade NAT (100.64.0.0/10), 0.0.0.0/8, broadcast, multicast and
+    unspecified addresses;
+  - IPv6 transition forms that embed a refused IPv4 address (NAT64, 6to4,
+    IPv4-compatible);
+  - the cloud instance-metadata addresses (IPv4, and the IPv6 ones in
+    private ranges), even where private ranges are allowed.
+
+  A hostname is judged by the address it resolves to at each dial, and
+  guarded clients ignore proxy environment settings. The same list decides
+  for the daemon's model, MCP, agent API, hub and broker clients,
+  `vornikctl memory recheck-urls`, A2A webhooks, companion push and the
+  web-write check. The web-write check and the scraper also refuse
+  documentation, benchmarking, reserved, Teredo and every NAT64 and 6to4
+  address. The scraper, which is not Go, keeps one table that tests hold
+  equal to the daemon's web-write table and that refuses every address
+  shape the list refuses.
+- **Operator vouches.** An operator-listed allowed host bypasses the list,
+  metadata addresses included. Operator-listed private ranges
+  (`agent_admin.private_api_hosts`, `companion_push.allowed_cidrs`) apply
+  only where a feature needs them and never open a metadata address.
 - **Carrier-grade NAT, 100.64.0.0/10, is private.** Tailscale assigns
-  tailnet addresses from this range. An agent API or MCP server on a
-  tailnet peer dials like a LAN host: only over https, and only when the
-  operator lists its host, or its 100.x address, in
-  `agent_admin.private_api_hosts`.
-  Self-hosted model endpoints still reach the range, as they reach the LAN
-  (a managed instance's customer endpoint does not), but a model on a
-  tailnet peer still counts as remote and needs its approval. The OIDC, image-fetch,
-  push and broker clients refuse it with no list to undo that. Every guard
-  that checks addresses treats the range as private; companion push opens
-  it through a project's `allowed_cidrs`. `vornikctl doctor`
-  (`agent_connections_cgnat`) reports an ERROR for each approved agent
-  connection on the range that is not on the list.
-- An agent project's approved API or MCP server reaches a private address
-  only on a host the operator names in `agent_admin.private_api_hosts`, and
-  only over https, on the URL's own port. An entry is a name or an IP
-  address, optionally with a port, which then limits it to that port. It
-  may pin addresses (every dial of the host must land inside them, public
-  or private) and may name the agent projects it serves. A plain entry
-  serves every agent project; name projects when more than one exists. A
-  listed host never reaches loopback, link-local or metadata addresses,
-  which cannot be listed. Each API or server still needs its approval on
-  an approver device. The approval names the host and any pins, and
-  records which entry granted it; if a restart changed that grant before
-  the approval applies, the apply is refused and the agent must ask again.
-  A granted connection follows only redirects to its own origin. A
-  managed instance refuses the setting. Before approval, a failed tool
-  listing on a listed host tells the agent only that it could not
-  connect. `test_connection` reports a refused address as
-  `blocked_private_address`. `describe_installation` shows an agent the
-  listed hosts (not the pins) that serve its projects, and `vornikctl
-  doctor` (`agent_private_hosts_unused`) warns about an entry no approved
-  connection uses.
+  tailnet addresses from this range, and every guard that checks addresses
+  treats it as private:
+  - an agent API or MCP server on a tailnet peer dials like a LAN host:
+    only over https, and only when the operator lists its host, or its
+    100.x address, in `agent_admin.private_api_hosts`;
+  - self-hosted model endpoints reach the range as they reach the LAN (a
+    managed instance's customer endpoint does not), but a model on a
+    tailnet peer still counts as remote and needs its approval;
+  - companion push opens it through a project's `allowed_cidrs`;
+  - the OIDC, image-fetch, push and broker clients refuse it, with no list
+    to undo that.
+
+  `vornikctl doctor` (`agent_connections_cgnat`) reports an ERROR for each
+  approved agent connection on the range that is not on the list.
+- **An agent project reaches a private address only on a host the operator
+  lists** in `agent_admin.private_api_hosts`, only over https, and only on
+  the URL's own port. A managed instance refuses the setting.
+  - **An entry** is a name or an IP address, optionally with a port, which
+    then limits it to that port. It may pin addresses: every dial of the
+    host must land inside them, public or private. It may also name the
+    agent projects it serves; a plain entry serves every agent project, so
+    name projects when more than one exists. Loopback, link-local and metadata
+    addresses cannot be listed and are never reached.
+  - **Each API or server still needs its approval** on an approver device.
+    The approval names the host and any pins and records which entry
+    granted it. If a restart changed that grant before the approval
+    applies, the apply is refused and the agent must ask again. A granted
+    connection follows only redirects to its own origin.
+  - **What an agent learns.** Before approval, a failed tool listing on a
+    listed host says only that it could not connect. `test_connection`
+    reports a refused address as `blocked_private_address`.
+    `describe_installation` shows the listed hosts (not the pins) that
+    serve the agent's projects.
+  - `vornikctl doctor` (`agent_private_hosts_unused`) warns about an entry
+    no approved connection uses.
 - Redirects that would carry secrets are refused; gateway redirects stay on
   the same origin.
 
@@ -781,32 +802,39 @@ flowchart TB
   Each companion key may make 5 requests a second, with bursts of 50,
   unless the operator changes `api.rate_limit.companion_key`.
 
-  A CI job may authenticate as a companion key without holding its secret:
-  the operator binds the key to one GitHub Actions workflow (the
+  **A CI job may authenticate as a companion key without holding its
+  secret.** The operator binds the key to one GitHub Actions workflow: the
   repository's numeric id and name, the branch or tag ref, the workflow
-  file, the events), and the job presents the ID token GitHub issues to its
-  run. Vornik checks the token's RS256 signature against GitHub's published
-  keys, its issuer, expiry, `nbf` and `iat`, that it carries exactly one
-  audience equal to the trust's, and every bound claim exactly; there are no
-  wildcards. The key must still be a live companion key whose owner is not
-  disabled. Any failure is a 401 that counts toward the per-address
-  lockout, never a fall-through to another credential. `pull_request` is
-  refused as an event (its ref never names a branch); `pull_request_target`
-  is allowed only when the operator names it, because it serves the base
-  branch's identity to a job that may run a pull request's code.
+  file, the events. The job then presents the ID token GitHub issues to its
+  run.
+  - Vornik checks the RS256 signature against GitHub's published keys, then
+    the issuer, expiry, `nbf` and `iat`, exactly one audience equal to the
+    trust's, and every bound claim exactly. There are no wildcards.
+  - The key must still be a live companion key whose owner is not disabled.
+  - Any failure is a 401 that counts toward the per-address lockout, never
+    a fall-through to another credential.
+  - `pull_request` is refused as an event (its ref never names a branch).
+    `pull_request_target` is allowed only when the operator names it,
+    because it serves the base branch's identity to a job that may run a
+    pull request's code.
 - **The plugins keep hint state only in the plugin's own data directory**
   (or the user's runtime directory when the user owns it), never in a shared
   temp path, and refuse a state directory that is a symlink or that another
   user owns. A hint's text comes only from the catalogue; nothing from a
-  tool's input or output is put into it. The Hermes plugin (0.23.1) reads,
-  for a review or an ingest, only the files the model names: regular files
-  under Hermes's task workspace, never through a symlink or a hard link,
-  checked again on the opened file, at most 20 files and 2 MB. It refuses
-  credential files (`.env` and its variants, `.envrc`, in any case) and
-  anything under the Hermes home, and refuses when Hermes does not say where
-  the workspace or its home is. Its memory key may start the
-  review and ingest workflows in its own project within the key's budget;
-  neither reaches a credential, mail or the broker project.
+  tool's input or output is put into it.
+- **The Hermes plugin (0.23.1) reads only the files the model names** for a
+  review or an ingest:
+  - regular files under Hermes's task workspace, never through a symlink or
+    a hard link, checked again on the opened file;
+  - at most 20 files and 2 MB;
+  - never credential files (`.env` and its variants, `.envrc`, in any case)
+    or anything under the Hermes home;
+  - nothing at all when Hermes does not say where the workspace or its home
+    is.
+
+  Its memory key may start the review and ingest workflows in its own
+  project, within the key's budget; neither reaches a credential, mail or
+  the broker project.
 - **Broker projects** let an assistant ask for privileged work (read my mail,
   check my calendar) without ever holding the credentials or seeing raw
   data. A broker workflow takes typed, bounded inputs and returns one
@@ -858,6 +886,23 @@ flowchart TB
     then reported as not fully actioned, not marked done.
 - **AI Act Art 5**: the vision agent refuses identification, emotion
   inference and inference of sensitive characteristics.
+
+### Cryptography and post-quantum readiness
+
+- Every TLS connection Vornik makes or accepts offers the hybrid
+  post-quantum key exchange `X25519MLKEM768` first, and a rotated credential
+  is handed to a paired device with hybrid post-quantum HPKE. A build test
+  fails if a change would switch the hybrid off.
+- Symmetric cryptography (AES-256-GCM, HKDF-SHA256, HMAC-SHA256) and the
+  hashed random keys and tokens need no change.
+- Signatures are classical. Ed25519 on AI-disclosure marks is Vornik's
+  choice, and its verifier reads each key's algorithm from the key list, so
+  a post-quantum key can be added later. The rest (GitHub App tokens, Web
+  Push, OpenID and GitHub Actions tokens, TLS certificates, OpenPGP release
+  signatures) follow other parties' protocols.
+- **Does not cover:** a connection whose peer does not offer the hybrid, or
+  any post-quantum signature today. The full register, with what it does not
+  claim: [Post-quantum readiness](post-quantum.md).
 
 ### Supply chain and releases
 

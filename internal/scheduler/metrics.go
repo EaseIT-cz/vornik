@@ -59,6 +59,11 @@ type Metrics struct {
 	// left RUNNING (05-scheduler §4.12 C5, GitHub #142). Each is a goroutine
 	// wedged in a call with no bound.
 	AbandonedDispatchesTotal *prometheus.CounterVec
+	// NotStartedDispatchesTotal counts dispatches whose execution never
+	// started and were released to QUEUED with the attempt kept (05-scheduler,
+	// amendment 2026-12-05, GitHub #1011): a storage error under lock pressure
+	// shows here before it fails tasks.
+	NotStartedDispatchesTotal *prometheus.CounterVec
 
 	registry prometheus.Registerer
 }
@@ -184,9 +189,26 @@ func NewMetrics(registerer prometheus.Registerer) *Metrics {
 			},
 			[]string{"project_id"},
 		),
+		NotStartedDispatchesTotal: promauto.With(registerer).NewCounterVec(
+			prometheus.CounterOpts{
+				Namespace: schedulerNamespace,
+				Subsystem: schedulerSubsystem,
+				Name:      "dispatch_not_started_total",
+				Help:      "Dispatches whose execution never started (the executor could not read the task or write the execution record, or was stopping), released to QUEUED with the attempt kept.",
+			},
+			[]string{"project_id"},
+		),
 	}
 
 	return m
+}
+
+// RecordNotStartedDispatch counts a not-started release. Nil-safe.
+func (m *Metrics) RecordNotStartedDispatch(projectID string) {
+	if m == nil || m.NotStartedDispatchesTotal == nil {
+		return
+	}
+	m.NotStartedDispatchesTotal.WithLabelValues(projectID).Inc()
 }
 
 // RecordLoop increments the scheduler loop-iteration counter — called

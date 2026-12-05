@@ -37,6 +37,9 @@ func TestProviderErrorReply667_EachClass(t *testing.T) {
 		{"context overflow", errors.New("This model's maximum context length is 8192 tokens"), 400, "CONTEXT_OVERFLOW", "", "8192"},
 		{"typed 429", &chat.GatewayError{Status: 429, Message: acct667}, 429, chat.CodeUpstreamRateLimited, "", "acct-667"},
 		{"typed 503 with an account name", &chat.GatewayError{Status: 503, Message: "down for (acct-667)"}, 502, "PROVIDER_ERROR", "upstream provider returned an error", "acct-667"},
+		// GitHub #1014: a template render refusal is a request error with a fixed message.
+		{"template rejection", &chat.GatewayError{Status: 500, Message: "Jinja Exception: Conflicting thinking settings (acct-667)"}, 400, chat.CodeTemplateRejected, "", "acct-667"},
+		{"a rate-limit phrase beside a template marker keeps its class", errors.New("Jinja Exception; rate limit exceeded"), 429, chat.CodeUpstreamRateLimited, "", ""},
 	}
 	for _, c := range cases {
 		status, code, msg := providerErrorReply(c.err)
@@ -146,5 +149,13 @@ func TestOllamaStream667_NoProviderText(t *testing.T) {
 				t.Errorf("%s: done_reason %q forwards provider text or repeats the code", path, dr)
 			}
 		}
+	}
+}
+
+// GitHub #1014: a stream cut after text by a template rejection is an
+// invalid request in the Anthropic dialect, as its 400 is.
+func TestAnthropicErrorTypeForCode_TemplateRejected1014(t *testing.T) {
+	if got := anthropicErrorTypeForCode(chat.CodeTemplateRejected); got != "invalid_request_error" {
+		t.Fatalf("got %q, want invalid_request_error", got)
 	}
 }

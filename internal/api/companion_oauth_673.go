@@ -1,0 +1,465 @@
+package api
+
+// GitHub #673 (LLD 25 F2): Vornik as an OAuth 2.1 authorization server for
+// its companion endpoint. This file holds the non-browser endpoints:
+// discovery (F2.2), client registration (F2.3), the token endpoint (F2.6) and
+// revocation (F2.8). The authorize and consent pages are slice 3b. Every
+// endpoint answers 404 while companion.oauth.enabled is off, is public (each
+// applies its own per-address limit), and never echoes a client's scope.
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"vornik.io/vornik/internal/auth"
+	"vornik.io/vornik/internal/config"
+	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/ratelimit"
+)
+
+const (
+	oauthResourceMetadataPath = "/.well-known/oauth-protected-resource"
+	oauthServerMetadataPath   = "/.well-known/oauth-authorization-server"
+	oauthAuthorizePath        = "/oauth/authorize"
+	oauthTokenPath            = "/oauth/token"
+	oauthRegisterPath         = "/oauth/register"
+	oauthRevokePath           = "/oauth/revoke"
+
+	oauthClientNameMax = 100                 // runes kept of a client's self-chosen name
+	oauthFamilyMaxAge  = 90 * 24 * time.Hour // a refresh family ends 90 days after its first token (807b F1)
+	oauthBodyMax       = 16 << 10
+
+	// Per address: registration 1/s burst 5; the token and revoke endpoints
+	// 5/s burst 20. The global cap bounds registrations from shared egress
+	// addresses, where a per-address limit alone could be evaded (F2.3).
+	oauthRegisterRPS, oauthRegisterBurst = 1, 5
+	oauthTokenRPS, oauthTokenBurst       = 5, 20
+	oauthRegisterGlobalPerHour           = 200
+)
+
+// isOAuthPublicPath reports whether path is one of the OAuth surface's exact
+// public paths (LLD 25 F2.2). The authorize page joins in slice 3b.
+func isOAuthPublicPath(path string) bool {
+	switch path {
+	case oauthResourceMetadataPath, oauthResourceMetadataPath + companionMCPPath,
+		oauthServerMetadataPath, oauthRegisterPath, oauthTokenPath, oauthRevokePath:
+		return true
+	}
+	return false
+}
+
+// oauthState is the live companion.oauth block, nil when the surface is off
+// or unusable.
+func (s *Server) oauthState() (*config.CompanionOAuthConfig, string) {
+	cfg, _ := s.effectiveConfig()
+	if cfg == nil || !cfg.Companion.OAuth.Enabled || s.companionOAuth == nil {
+		return nil, ""
+	}
+	o := cfg.Companion.OAuth.Resolved()
+	base := strings.TrimRight(strings.TrimSpace(o.PublicURL), "/")
+	if base == "" {
+		return nil, ""
+	}
+	return &o, base
+}
+
+// registerCompanionOAuth mounts the endpoints.
+func (s *Server) registerCompanionOAuth(mux *http.ServeMux) {
+	mux.HandleFunc(oauthResourceMetadataPath, s.oauthResourceMetadata)
+	mux.HandleFunc(oauthResourceMetadataPath+companionMCPPath, s.oauthResourceMetadata)
+	mux.HandleFunc(oauthServerMetadataPath, s.oauthServerMetadata)
+	mux.HandleFunc(oauthRegisterPath, s.oauthRegister)
+	mux.HandleFunc(oauthTokenPath, s.oauthToken)
+	mux.HandleFunc(oauthRevokePath, s.oauthRevoke)
+}
+
+// oauthLimiters are the surface's own per-address limiters and the global
+// registration window.
+type oauthLimiters struct {
+	once     sync.Once
+	register *ratelimit.PerIPLimiter
+	token    *ratelimit.PerIPLimiter
+	revoke   *ratelimit.PerIPLimiter // its own, so revocations cannot starve exchanges (review 3ff0 F4)
+
+	mu          sync.Mutex
+	windowStart time.Time
+	windowCount int
+}
+
+func (s *Server) oauthLimit(w http.ResponseWriter, r *http.Request, which string) bool {
+	l := &s.oauthLimits
+	l.once.Do(func() {
+		l.register, l.token, l.revoke = ratelimit.NewPerIPLimiter(), ratelimit.NewPerIPLimiter(), ratelimit.NewPerIPLimiter()
+	})
+	switch which {
+	case "register":
+		return enforcePerIPRateLimit(w, r, l.register, nil, oauthRegisterRPS, oauthRegisterBurst)
+	case "revoke":
+		return enforcePerIPRateLimit(w, r, l.revoke, nil, oauthTokenRPS, oauthTokenBurst)
+	}
+	return enforcePerIPRateLimit(w, r, l.token, nil, oauthTokenRPS, oauthTokenBurst)
+}
+
+// registrationAllowed counts a registration against the global hourly cap.
+func (l *oauthLimiters) registrationAllowed(now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if now.Sub(l.windowStart) >= time.Hour {
+		l.windowStart, l.windowCount = now, 0
+	}
+	if l.windowCount >= oauthRegisterGlobalPerHour {
+		return false
+	}
+	l.windowCount++
+	return true
+}
+
+// oauthCORS: the metadata, register, token and revoke endpoints take no
+// cookies and no credential header, so any origin may call them (F2.2).
+// Preflight answers here. Content-Type is the only header granted: a grant of
+// Authorization or X-API-Key would open approval.CrossSiteWrite's
+// header-credential exemption to cross-site pages (GitHub #494), and
+// TestNoCORSAllowHeaderOutsideTests_Issue494 refuses one.
+func oauthCORS(w http.ResponseWriter, r *http.Request) bool {
+	h := w.Header()
+	h.Set("Access-Control-Allow-Origin", "*")
+	h.Set("Access-Control-Allow-Headers", "Content-Type")
+	h.Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusNoContent)
+		return true
+	}
+	return false
+}
+
+// oauthRefuse answers invalid_grant and audits the refusal (F2.9) with the
+// client and the reason, never the code, token or verifier.
+func (s *Server) oauthRefuse(w http.ResponseWriter, r *http.Request, clientID, desc string) {
+	s.oauthAudit(r, "companion.oauth.refused", clientID, "invalid_grant: "+desc)
+	oauthError(w, http.StatusBadRequest, "invalid_grant", desc)
+}
+
+func oauthError(w http.ResponseWriter, status int, code, desc string) {
+	w.Header().Set("Cache-Control", "no-store")
+	respondJSON(w, status, map[string]string{"error": code, "error_description": desc})
+}
+
+func (s *Server) oauthResourceMetadata(w http.ResponseWriter, r *http.Request) {
+	if _, base := s.oauthState(); base == "" {
+		http.NotFound(w, r)
+		return
+	} else if !oauthCORS(w, r) {
+		w.Header().Set("Cache-Control", "no-store")
+		respondJSON(w, http.StatusOK, map[string]any{
+			"resource":                 base + companionMCPPath,
+			"authorization_servers":    []string{base},
+			"bearer_methods_supported": []string{"header"},
+		})
+	}
+}
+
+func (s *Server) oauthServerMetadata(w http.ResponseWriter, r *http.Request) {
+	if _, base := s.oauthState(); base == "" {
+		http.NotFound(w, r)
+		return
+	} else if !oauthCORS(w, r) {
+		w.Header().Set("Cache-Control", "no-store")
+		respondJSON(w, http.StatusOK, map[string]any{
+			"issuer":                                base,
+			"authorization_endpoint":                base + oauthAuthorizePath,
+			"token_endpoint":                        base + oauthTokenPath,
+			"registration_endpoint":                 base + oauthRegisterPath,
+			"revocation_endpoint":                   base + oauthRevokePath,
+			"response_types_supported":              []string{"code"},
+			"grant_types_supported":                 []string{"authorization_code", "refresh_token"},
+			"code_challenge_methods_supported":      []string{"S256"},
+			"token_endpoint_auth_methods_supported": []string{"none"},
+		})
+	}
+}
+
+// oauthRegister is RFC 7591 for public clients only (F2.3).
+func (s *Server) oauthRegister(w http.ResponseWriter, r *http.Request) {
+	o, base := s.oauthState()
+	if base == "" {
+		http.NotFound(w, r)
+		return
+	}
+	if oauthCORS(w, r) || s.oauthLimit(w, r, "register") {
+		return
+	}
+	if r.Method != http.MethodPost {
+		oauthError(w, http.StatusMethodNotAllowed, "invalid_request", "POST only")
+		return
+	}
+	var req struct {
+		ClientName   string   `json:"client_name"`
+		RedirectURIs []string `json:"redirect_uris"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, oauthBodyMax)).Decode(&req); err != nil {
+		oauthError(w, http.StatusBadRequest, "invalid_client_metadata", "the body is not a JSON client registration")
+		return
+	}
+	if len(req.RedirectURIs) == 0 || !allRedirectsAllowed(req.RedirectURIs, o.AllowedRedirectURIs) {
+		s.oauthAudit(r, "companion.oauth.refused", "", "invalid_redirect_uri at registration")
+		oauthError(w, http.StatusBadRequest, "invalid_redirect_uri", "every redirect_uri must be one this server allows")
+		return
+	}
+	if !s.oauthLimits.registrationAllowed(time.Now()) {
+		oauthError(w, http.StatusTooManyRequests, "temporarily_unavailable", "too many registrations; try again later")
+		return
+	}
+	name := []rune(strings.TrimSpace(req.ClientName))
+	if len(name) > oauthClientNameMax {
+		name = name[:oauthClientNameMax]
+	}
+	c := persistence.OAuthClient{ID: "oac_" + randomToken(16), Name: string(name), RedirectURIs: req.RedirectURIs, CreatedAt: time.Now().UTC()}
+	if err := s.companionOAuth.CreateOAuthClient(r.Context(), c); err != nil {
+		oauthError(w, http.StatusInternalServerError, "server_error", "the client could not be stored")
+		return
+	}
+	s.oauthAudit(r, "companion.oauth.register", c.ID, "")
+	w.Header().Set("Cache-Control", "no-store")
+	respondJSON(w, http.StatusCreated, map[string]any{
+		"client_id":                  c.ID,
+		"client_name":                c.Name,
+		"redirect_uris":              c.RedirectURIs,
+		"token_endpoint_auth_method": "none",
+		"grant_types":                []string{"authorization_code", "refresh_token"},
+		"response_types":             []string{"code"},
+	})
+}
+
+func allRedirectsAllowed(got, allowed []string) bool {
+	for _, u := range got {
+		ok := false
+		for _, a := range allowed {
+			if u == a {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// oauthToken is the token endpoint (F2.6): authorization_code and
+// refresh_token, both claimed with one conditional update.
+func (s *Server) oauthToken(w http.ResponseWriter, r *http.Request) {
+	o, base := s.oauthState()
+	if base == "" {
+		http.NotFound(w, r)
+		return
+	}
+	if oauthCORS(w, r) || s.oauthLimit(w, r, "token") {
+		return
+	}
+	if r.Method != http.MethodPost {
+		oauthError(w, http.StatusMethodNotAllowed, "invalid_request", "POST only")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, oauthBodyMax)
+	if err := r.ParseForm(); err != nil {
+		oauthError(w, http.StatusBadRequest, "invalid_request", "the body is not a form")
+		return
+	}
+	resource := base + companionMCPPath
+	switch r.PostForm.Get("grant_type") {
+	case "authorization_code":
+		s.oauthExchangeCode(w, r, o, resource)
+	case "refresh_token":
+		s.oauthRefresh(w, r, o, resource)
+	default:
+		oauthError(w, http.StatusBadRequest, "unsupported_grant_type", "authorization_code or refresh_token")
+	}
+}
+
+func (s *Server) oauthExchangeCode(w http.ResponseWriter, r *http.Request, o *config.CompanionOAuthConfig, resource string) {
+	f := r.PostForm
+	now := time.Now().UTC()
+	code, err := s.companionOAuth.ConsumeOAuthCode(r.Context(), auth.HashOAuthToken(f.Get("code")), now)
+	if errors.Is(err, persistence.ErrOAuthConsumed) {
+		// A second use of a code revokes every token issued from it (F2.6).
+		_ = s.companionOAuth.RevokeOAuthFamily(r.Context(), code.FamilyID, now)
+		s.oauthAudit(r, "companion.oauth.code_reuse", code.ClientID, "family "+code.FamilyID+" revoked")
+		oauthError(w, http.StatusBadRequest, "invalid_grant", "the code was already used")
+		return
+	}
+	if errors.Is(err, persistence.ErrNotFound) {
+		s.oauthRefuse(w, r, f.Get("client_id"), "unknown code")
+		return
+	}
+	if err != nil {
+		// A store failure is not a bad code: say so, so an outage does not
+		// read as guessing (review 3ff0 F5).
+		oauthError(w, http.StatusInternalServerError, "server_error", "the code could not be checked")
+		return
+	}
+	switch {
+	case !now.Before(code.ExpiresAt):
+		s.oauthRefuse(w, r, code.ClientID, "the code expired")
+	case code.ClientID != f.Get("client_id"), code.RedirectURI != f.Get("redirect_uri"):
+		s.oauthRefuse(w, r, code.ClientID, "the code was issued to another client or redirect_uri")
+	case code.Resource != resource || (f.Get("resource") != "" && f.Get("resource") != resource):
+		s.oauthRefuse(w, r, code.ClientID, "the code was issued for another resource")
+	case !pkceS256Matches(f.Get("code_verifier"), code.CodeChallenge):
+		s.oauthRefuse(w, r, code.ClientID, "the code_verifier does not match")
+	default:
+		s.oauthIssue(w, r, o, code.ClientID, code.KeyID, code.UserID, resource, code.FamilyID, now, now, "companion.oauth.code_exchange")
+	}
+}
+
+func (s *Server) oauthRefresh(w http.ResponseWriter, r *http.Request, o *config.CompanionOAuthConfig, resource string) {
+	f := r.PostForm
+	now := time.Now().UTC()
+	old, err := s.companionOAuth.ConsumeOAuthRefreshToken(r.Context(), auth.HashOAuthToken(f.Get("refresh_token")), now)
+	if errors.Is(err, persistence.ErrOAuthConsumed) {
+		// Used twice: it leaked. The whole family ends, the newest tokens
+		// included (LLD 25 F2.6, single use is atomic).
+		_ = s.companionOAuth.RevokeOAuthFamily(r.Context(), old.FamilyID, now)
+		s.oauthAudit(r, "companion.oauth.refresh_reuse", old.ClientID, "family "+old.FamilyID+" revoked")
+		oauthError(w, http.StatusBadRequest, "invalid_grant", "the refresh token was already used")
+		return
+	}
+	if errors.Is(err, persistence.ErrNotFound) {
+		s.oauthRefuse(w, r, f.Get("client_id"), "unknown refresh token")
+		return
+	}
+	if err != nil {
+		oauthError(w, http.StatusInternalServerError, "server_error", "the refresh token could not be checked")
+		return
+	}
+	switch {
+	case old.RevokedAt != nil, !now.Before(old.ExpiresAt):
+		s.oauthRefuse(w, r, old.ClientID, "the refresh token is no longer valid")
+	case now.Sub(old.FamilyStartedAt) > oauthFamilyMaxAge:
+		_ = s.companionOAuth.RevokeOAuthFamily(r.Context(), old.FamilyID, now)
+		s.oauthRefuse(w, r, old.ClientID, "this sign-in is older than 90 days; sign in again")
+	case old.ClientID != f.Get("client_id"):
+		s.oauthRefuse(w, r, old.ClientID, "the refresh token was issued to another client")
+	case old.Resource != resource || (f.Get("resource") != "" && f.Get("resource") != resource):
+		s.oauthRefuse(w, r, old.ClientID, "the refresh token was issued for another resource")
+	default:
+		s.oauthIssue(w, r, o, old.ClientID, old.KeyID, old.UserID, resource, old.FamilyID, old.FamilyStartedAt, now, "companion.oauth.refresh")
+	}
+}
+
+// oauthIssue mints an access and a refresh token in family and answers them.
+func (s *Server) oauthIssue(w http.ResponseWriter, r *http.Request, o *config.CompanionOAuthConfig,
+	clientID, keyID, userID, resource, family string, familyStarted, now time.Time, action string) {
+	access := auth.CompanionAccessTokenPrefix + randomToken(32)
+	refresh := auth.CompanionRefreshTokenPrefix + randomToken(32)
+	for _, t := range []persistence.OAuthToken{
+		{Kind: persistence.OAuthTokenAccess, TokenHash: auth.HashOAuthToken(access), ExpiresAt: now.Add(o.AccessTokenTTL)},
+		{Kind: persistence.OAuthTokenRefresh, TokenHash: auth.HashOAuthToken(refresh), ExpiresAt: now.Add(o.RefreshTokenTTL)},
+	} {
+		t.ID, t.ClientID, t.KeyID, t.UserID, t.Resource, t.FamilyID = "oat_"+randomToken(12), clientID, keyID, userID, resource, family
+		t.FamilyStartedAt, t.CreatedAt = familyStarted, now
+		if err := s.companionOAuth.CreateOAuthToken(r.Context(), t); err != nil {
+			oauthError(w, http.StatusInternalServerError, "server_error", "the token could not be stored")
+			return
+		}
+	}
+	_ = s.companionOAuth.TouchOAuthClient(r.Context(), clientID, now)
+	s.oauthAudit(r, action, clientID, "key "+keyID)
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
+	respondJSON(w, http.StatusOK, map[string]any{
+		"access_token":  access,
+		"token_type":    "Bearer",
+		"expires_in":    int(o.AccessTokenTTL.Seconds()),
+		"refresh_token": refresh,
+	})
+}
+
+// oauthRevoke is RFC 7009: it revokes the presented token's family and always
+// answers 200, so it reveals nothing about which tokens exist.
+func (s *Server) oauthRevoke(w http.ResponseWriter, r *http.Request) {
+	if _, base := s.oauthState(); base == "" {
+		http.NotFound(w, r)
+		return
+	}
+	if oauthCORS(w, r) || s.oauthLimit(w, r, "revoke") {
+		return
+	}
+	if r.Method != http.MethodPost {
+		oauthError(w, http.StatusMethodNotAllowed, "invalid_request", "POST only")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, oauthBodyMax)
+	if err := r.ParseForm(); err != nil {
+		oauthError(w, http.StatusBadRequest, "invalid_request", "the body is not a form")
+		return
+	}
+	if tok, err := s.companionOAuth.OAuthTokenByHash(r.Context(), auth.HashOAuthToken(r.PostForm.Get("token"))); err == nil {
+		_ = s.companionOAuth.RevokeOAuthFamily(r.Context(), tok.FamilyID, time.Now().UTC())
+		s.oauthAudit(r, "companion.oauth.revoke", tok.ClientID, "family "+tok.FamilyID)
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+}
+
+// pkceS256Matches checks an RFC 7636 verifier against an S256 challenge.
+func pkceS256Matches(verifier, challenge string) bool {
+	if l := len(verifier); l < 43 || l > 128 || challenge == "" {
+		return false
+	}
+	// RFC 7636 4.1: unreserved characters only (review 3ff0 F6).
+	for _, c := range verifier {
+		if !isPKCEUnreserved(c) {
+			return false
+		}
+	}
+	sum := sha256.Sum256([]byte(verifier))
+	got := base64.RawURLEncoding.EncodeToString(sum[:])
+	return subtle.ConstantTimeCompare([]byte(got), []byte(challenge)) == 1
+}
+
+// isPKCEUnreserved reports whether c is an RFC 3986 unreserved character.
+func isPKCEUnreserved(c rune) bool {
+	switch {
+	case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9':
+		return true
+	}
+	return c == '-' || c == '.' || c == '_' || c == '~'
+}
+
+// randomToken is n random bytes, base64url without padding.
+func randomToken(n int) string {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		panic("crypto/rand: " + err.Error())
+	}
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+// oauthAudit writes one admin-audit row (F2.9): never a token, a code or a
+// verifier.
+func (s *Server) oauthAudit(r *http.Request, action, target, detail string) {
+	if s.adminAuditRepo == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = s.adminAuditRepo.Insert(ctx, &persistence.AdminAuditEntry{
+		Principal: "oauth-client:" + target,
+		Source:    "api",
+		Action:    action,
+		Target:    target,
+		After:     detail,
+		IP:        clientIPFromRequest(r),
+		UserAgent: r.UserAgent(),
+	})
+}

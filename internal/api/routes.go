@@ -184,6 +184,7 @@ func NewRouter(server *Server, cfg *config.Config) *Router {
 	// EU AI Act Art 50(2) detection (#117, Art 50 design §14.9): public,
 	// read-only, each route rate-limited by its own handler.
 	server.registerAIMarkDetection(mux)
+	server.registerCompanionOAuth(mux)
 	mux.HandleFunc("/health/live", server.Livez)   // Liveness probe alias
 	mux.HandleFunc("/health/ready", server.Readyz) // Readiness probe alias
 
@@ -1398,6 +1399,12 @@ func WithOIDCTrusts(trusts auth.OIDCTrustStore, keys auth.APIKeyByID, client *ht
 	return func(c *AuthConfig) { c.OIDCTrusts, c.APIKeyByID, c.OIDCHTTPClient = trusts, keys, client }
 }
 
+// WithCompanionOAuthTokens enables OAuth access tokens on the companion
+// endpoint (GitHub #673, LLD 25 F2.7); state is read on every request.
+func WithCompanionOAuthTokens(tokens auth.CompanionOAuthTokens, keys auth.APIKeyByID, state func() (bool, string)) AuthConfigOption {
+	return func(c *AuthConfig) { c.CompanionOAuthTokens, c.APIKeyByID, c.CompanionOAuthState = tokens, keys, state }
+}
+
 func WithOwnerAccessCheck(check auth.OwnerAccessCheck) AuthConfigOption {
 	return func(c *AuthConfig) { c.OwnerAccess = check }
 }
@@ -1551,6 +1558,9 @@ func serverAuthOptions(server *Server) []AuthConfigOption {
 	}
 	if server != nil && server.oidcTrusts != nil && server.apiKeyRepo != nil {
 		opts = append(opts, WithOIDCTrusts(server.oidcTrusts, server.apiKeyRepo, oidcJWKSClient()))
+	}
+	if server != nil && server.companionOAuth != nil && server.apiKeyRepo != nil {
+		opts = append(opts, WithCompanionOAuthTokens(server.companionOAuth, server.apiKeyRepo, server.companionOAuthState))
 	}
 	if server != nil && server.rateLimitMetrics != nil {
 		opts = append(opts, WithAuthRateLimitMetrics(server.rateLimitMetrics))

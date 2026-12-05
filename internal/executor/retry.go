@@ -481,6 +481,13 @@ func isModelShapedFailure(err error) bool {
 	if strings.Contains(errorBeforeLogTail(msg), "Output cap:") {
 		return true
 	}
+	// The model server's chat template refused the request (GitHub #1014):
+	// identical inputs reproduce it, and a different model, with a different
+	// template, is the one input that changes. The proxy's code or a direct
+	// call's raw text, matched on the daemon's part only.
+	if chat.IsTemplateRejection(errors.New(errorBeforeLogTail(msg))) {
+		return true
+	}
 	// A circuit-open fast-reject (LLD 2026-07-11-model-health): the primary's
 	// (route, model) breaker is open, so a different model is exactly what to
 	// try. This also makes MODEL_UNHEALTHY a fail-over trigger without waiting

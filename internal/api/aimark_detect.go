@@ -161,13 +161,17 @@ func (s *Server) AIMarkKeys(w http.ResponseWriter, r *http.Request) {
 	}
 	keys := make([]map[string]string, 0, len(rows))
 	for i, k := range rows {
+		// A key the verifier cannot use is not published (review 817c F3).
+		if aimark.AlgOf(k) == "" {
+			continue
+		}
 		until := ""
 		if i+1 < len(rows) {
 			until = rows[i+1].FirstUsedAt.UTC().Format("2006-01-02T15:04:05Z")
 		}
 		keys = append(keys, map[string]string{
 			"kid":         k.KID,
-			"alg":         "Ed25519",
+			"alg":         aimark.AlgOf(k),
 			"public_key":  aimark.EncodeKey(k.PublicKey),
 			"valid_from":  k.FirstUsedAt.UTC().Format("2006-01-02T15:04:05Z"),
 			"valid_until": until,

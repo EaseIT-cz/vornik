@@ -183,9 +183,10 @@ func TestSQLTraceStore_ReadsTheTerminalAndItsRecoveryFlag_655(t *testing.T) {
 func TestHarnessVersionMovesForTheCheckpointRule_655(t *testing.T) {
 	// 10 for §12.29; 11 since §12.30 replaced the history too; 12 since
 	// §12.33 keeps only the baseline (#808); 13 since the canonical config
-	// hash and the learning axis (#809).
-	if HarnessVersion != "13" {
-		t.Fatalf("HarnessVersion = %q, want 13 (benchmark LLD §12.29, §12.30, §12.33, #809)", HarnessVersion)
+	// hash and the learning axis (#809); 14 since the serving layer left the
+	// config hash (#1004, §12.47).
+	if HarnessVersion != "14" {
+		t.Fatalf("HarnessVersion = %q, want 14 (benchmark LLD §12.29, §12.30, §12.33, #809, §12.47)", HarnessVersion)
 	}
 	if WorkspaceResetBaseline == WorkspaceResetTargetsStateAndHistory {
 		t.Fatal("the baseline reset needs its own provenance value")

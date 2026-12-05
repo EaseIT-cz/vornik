@@ -54,6 +54,9 @@ echo "ee-ci"     > "$SRC/.github/workflows/ci.yaml"
 echo "public-ci" > "$DST/.github/workflows/ci.yaml"
 echo "ee-law"     > "$SRC/internal/architecture/import_law_test.go"
 echo "public-law" > "$DST/internal/architecture/import_law_test.go"
+# A community benchmark submission exists only in the public repo.
+mkdir -p "$DST/benchmarks/submissions/2026-12-01-m-swarm"
+echo "community" > "$DST/benchmarks/submissions/2026-12-01-m-swarm/submission.json"
 
 # Nested same-named files: these MUST sync (updated, and created when absent).
 echo "four skills"   > "$SRC/contrib/claude-code-companion/README.md"
@@ -82,6 +85,8 @@ chk "root README.md SYNCS (no longer frozen — see PUBLISH_EXCL)" \
 chk "public CI workflow SYNCS from the template (2026-10-23)" grep -qx 'ee-ci' "$DST/.github/workflows/ci.yaml"
 chk "injected import-law test preserved" \
   grep -qx 'public-law' "$DST/internal/architecture/import_law_test.go"
+chk "a community benchmark submission survives the sync (design 9.2 A)" \
+  grep -qx 'community' "$DST/benchmarks/submissions/2026-12-01-m-swarm/submission.json"
 
 chk "contrib/claude-code-companion/README.md syncs (the 2026-07-26 regression)" \
   grep -qx 'four skills' "$DST/contrib/claude-code-companion/README.md"

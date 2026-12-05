@@ -445,7 +445,7 @@ func anthropicErrorTypeForCode(code string) string {
 		return "overloaded_error"
 	case chat.CodeUpstreamRateLimited:
 		return "rate_limit_error"
-	case "CONTEXT_OVERFLOW":
+	case "CONTEXT_OVERFLOW", chat.CodeTemplateRejected:
 		return "invalid_request_error"
 	}
 	return "api_error"

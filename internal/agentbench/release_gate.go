@@ -33,6 +33,21 @@ type TaskRun struct {
 	Succeeded    bool     `json:"succeeded"`
 	ErrorText    string   `json:"errorText,omitempty"`
 	ExecutionIDs []string `json:"executionIds,omitempty"`
+	// ProducedSHA256 is each file the repeat produced under its target, by
+	// its path relative to the target, as the grader read it before grading
+	// (GitHub #1001, design §2.4, §8.2). It binds the evidence bundle to this
+	// journal. EvidenceIncomplete marks a repeat whose files exceeded the
+	// copy cap, so its evidence was not written; ProducedNonRegular lists
+	// symlinks and other entries that were not hashed.
+	//
+	// Absent on a repeat the grader never read: one that was not graded, a
+	// harness error before the export, or pipeline_failed (no package
+	// reached HEAD). Those are not scored, so a verifier needs no evidence.
+	ProducedSHA256     map[string]string `json:"producedSha256,omitempty"`
+	EvidenceIncomplete bool              `json:"evidenceIncomplete,omitempty"`
+	// EvidenceError is why the evidence could not be written, when it could not.
+	EvidenceError      string   `json:"evidenceError,omitempty"`
+	ProducedNonRegular []string `json:"producedNonRegular,omitempty"`
 	// UpstreamErrors and OtherCallErrors count this repeat's failed model
 	// calls by code, from the chat proxy's llm_call_failures record (GitHub
 	// #996, agent-quality benchmark design §12.46.6): upstream codes (a rate

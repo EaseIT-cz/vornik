@@ -200,6 +200,13 @@ func (c *Client) CompleteWithToolsStream(ctx context.Context, messages []Message
 		// A model that refuses the reasoning field (GitHub #869): remember
 		// it and stream once more, which then sends no field, so this
 		// cannot loop. The 400 arrives before any text reaches onText.
+		// A template that refuses the level without its variable (#1015):
+		// learn it and stream once more, which then sends the variable, so
+		// this cannot loop either. Checked before the field refusal.
+		if _, ok := c.learnTemplateConflict(gerr, ReasoningEffortFromContext(ctx), req.ChatTemplateKwargs); ok {
+			c.metrics.RecordReasoning(c.model, ReasoningEffortFromContext(ctx), ReasoningLearned)
+			return c.CompleteWithToolsStream(ctx, messages, tools, onText)
+		}
 		if req.ReasoningEffort != "" && isReasoningRefusal(gerr) {
 			rememberReasoningRefusal(c.endpoint, c.model)
 			return c.CompleteWithToolsStream(ctx, messages, tools, onText)

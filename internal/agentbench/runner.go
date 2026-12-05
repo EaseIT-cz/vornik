@@ -178,6 +178,9 @@ type Runner struct {
 	// Grader, when set, grades each repeat with the task's hidden acceptance
 	// suite (benchmark LLD §12.24).
 	Grader AcceptanceGrader
+	// EvidenceDir, when set, receives each graded repeat's produced files
+	// under <task>-r<repeat>/ (GitHub #1001, design §8.2 item 1).
+	EvidenceDir string
 }
 
 // Run executes the arm and returns its journal.
@@ -290,6 +293,7 @@ func (r *Runner) Run(ctx context.Context, cfg RunConfig) (Journal, error) {
 			if r.Grader != nil {
 				res := r.grade(ctx, spec, taskRun)
 				taskRun.Acceptance = &res
+				r.recordProduced(&taskRun, res.Produced)
 			}
 			j.TaskRuns = append(j.TaskRuns, taskRun)
 			j.Records = append(j.Records, records...)

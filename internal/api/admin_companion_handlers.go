@@ -32,11 +32,9 @@ import (
 // only the prefix. Operators capture the secret at grant time and feed
 // it to the host LLM client's plugin store.
 
-// knownCompanionClients enumerates the host-LLM clients we currently
-// support. Kept as a closed set so a typo at grant time (e.g.
-// "claude-cli" instead of "claude-code") fails loudly rather than
-// silently producing a key that filters incorrectly in list views.
-// Add new clients here when their plugin adapter ships.
+// knownCompanionClients lists the host-LLM clients Vornik ships an adapter
+// for. It no longer gates a grant (companionClientKindRe does, GitHub #86):
+// it names the known clients in the refusal's error text.
 var knownCompanionClients = map[string]bool{
 	"claude-code": true,
 	"codex":       true,
@@ -143,7 +141,7 @@ type companionGrantResponse struct {
 //
 // Validation, in order (every failure surfaces a distinct error code
 // so the CLI/UI can pinpoint the operator's mistake):
-//   - clientKind is in the closed set of known clients
+//   - clientKind matches companionClientKindRe (any client, GitHub #86)
 //   - projectId references a loaded project
 //   - allowedWorkflows (if present) is non-empty + each ID resolves
 //     in the project registry

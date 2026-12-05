@@ -170,3 +170,17 @@ func TestClassifyFailure_ADirtyWorkspaceIsOurFailureNotTheAgents(t *testing.T) {
 			got, FailureHarness)
 	}
 }
+
+// GitHub #1014: a template rejection is a configuration error, not the
+// agent's failure, whether it arrives as the proxy's code or as the server's
+// raw text.
+func TestClassifyFailure_TemplateRejectionIsHarness1014(t *testing.T) {
+	for _, msg := range []string{
+		"agent reported FAILED status: TEMPLATE_REJECTED: the model server's chat template refused the request",
+		"agent reported FAILED status: HTTP 500: Error: Jinja Exception: Conflicting thinking settings: enable_thinking=false with reasoning_effort=low.",
+	} {
+		if got := ClassifyFailure(false, msg); got != FailureHarness {
+			t.Errorf("%q: %v, want harness", msg, got)
+		}
+	}
+}

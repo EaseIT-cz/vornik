@@ -396,7 +396,7 @@ func TestBenchAgent_ReleaseArtifactCommandsWriteHashedEvidence(t *testing.T) {
 		"trip": agentbench.TaskTierTripwire, "gate-a": agentbench.TaskTierGate, "gate-b": agentbench.TaskTierGate,
 	}
 	arm := agentbench.ArmFields{HarnessVersion: agentbench.HarnessVersion, BinarySHA256: "bin",
-		ConfigSHA256: "cfg", Models: map[string]string{"worker": "model"},
+		ConfigSHA256: "cfg", ServingSHA256: "serving", Models: map[string]string{"worker": "model"},
 		AgentImages: map[string]string{"worker": "sha256:image"}, ContextPolicy: "policy",
 		TaskSetSHA256: "tasks", TierPolicySHA256: "tiers", ScoringPolicySHA256: "scores",
 		Probes: []string{"schema-following"}}
@@ -782,7 +782,7 @@ func TestBenchAgentCalibrate_AcceptsTheChunksOfOneBatchedRun(t *testing.T) {
 	dir := t.TempDir()
 	resetAgentFlags()
 	arm := agentbench.ArmFields{HarnessVersion: agentbench.HarnessVersion, BinarySHA256: "bin",
-		ConfigSHA256: "cfg", Models: map[string]string{"worker": "model"},
+		ConfigSHA256: "cfg", ServingSHA256: "serving", Models: map[string]string{"worker": "model"},
 		AgentImages: map[string]string{"worker": "sha256:image"}, ContextPolicy: "policy",
 		TaskSetSHA256: "tasks", TierPolicySHA256: "tiers", ScoringPolicySHA256: "scores",
 		Probes: []string{"schema-following"}}
@@ -849,7 +849,7 @@ func TestBenchAgentCalibrate_RefusesChunksThatRestampedTheRepeatIndex(t *testing
 	dir := t.TempDir()
 	resetAgentFlags()
 	arm := agentbench.ArmFields{HarnessVersion: agentbench.HarnessVersion, BinarySHA256: "bin",
-		ConfigSHA256: "cfg", Models: map[string]string{"worker": "model"},
+		ConfigSHA256: "cfg", ServingSHA256: "serving", Models: map[string]string{"worker": "model"},
 		AgentImages: map[string]string{"worker": "sha256:image"}, ContextPolicy: "policy",
 		TaskSetSHA256: "tasks", TierPolicySHA256: "tiers", ScoringPolicySHA256: "scores",
 		Probes: []string{"schema-following"}}

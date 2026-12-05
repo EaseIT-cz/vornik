@@ -529,6 +529,7 @@ var wipeValueOverrides = map[string]any{
 	"control_plane_proposals.kind":     "config",
 	"groups.role":                      "user",
 	"memory_verification_events.kind":  "sweep",
+	"companion_oauth_tokens.kind":      "access",
 	"memory_chunk_provenance.state":    "unverified",
 }
 

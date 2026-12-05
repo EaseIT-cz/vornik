@@ -92,7 +92,21 @@ name that turned one computer into a series.
   for another App's repository is refused, and a forgotten App's
   repositories stop being reviewed until it is registered again.
 
+- **The doctor reports an MCP server whose calls keep failing.** A new
+  `mcp_call_failures` check warns when three calls in a row to one
+  project's server time out or lose their connection, with the last
+  successful call and the remedy. Before, a server that stayed connected
+  while every call timed out was reported as healthy everywhere.
+
 ### Fixes
+
+- **A Qwen-style model on llama.cpp no longer fails calls that ask for a
+  reasoning level.** Its chat template refuses a level unless its own
+  variable (`enable_thinking`) comes with it, and the server answered 500.
+  Vornik now learns the variable from that refusal, retries once, and sends
+  it from then on until restart; set
+  `runtime.agent_llm.model_limits.<model>.reasoning_template_variable` to
+  make it permanent.
 
 - **A failure on the model's output limit is named as such.** `task
   explain` named the project budget cap for a step cut off at the model's
@@ -116,6 +130,23 @@ name that turned one computer into a series.
   upgrade with none. It now matches the version. The updater runs this check
   from the installed copy, so the first upgrade off 2026.12.0 or 2026.12.1
   still shows every box: none of them applies to those releases.
+
+- **A task no longer fails because the database was busy when it started.**
+  Under heavy write load, SQLite can time out while the daemon records a new
+  run. The task then failed and spent an attempt it never used. It now goes
+  back to the queue with its attempt kept. A failure that repeats three
+  times in a row fails the task as before, so a real fault still shows.
+  `vornik_scheduler_dispatch_not_started_total` counts these.
+
+- **A model server's template error no longer marks the model down.** When a
+  server refused a request while rendering its chat template (a Qwen
+  template on llama.cpp refuses a reasoning level without its thinking
+  setting), five refusals opened the model's circuit and failed the agents'
+  next steps on that model. The refusal is now treated as a request error:
+  the circuit stays closed, agent steps skip the infra retries and try the
+  role's fallback model, and the chat proxy answers `400 TEMPLATE_REJECTED`
+  naming the setting to check. The doctor's `model_template_refusals` check
+  lists each model whose template refused requests since the daemon started.
 
 ### Upgrade requirements
 

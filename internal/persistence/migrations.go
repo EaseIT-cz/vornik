@@ -10218,4 +10218,62 @@ DROP INDEX IF EXISTS idx_llm_call_failures_exec;
 DROP TABLE IF EXISTS llm_call_failures;
 `,
 	},
+	{
+		Version: 270,
+		Name:    "companion_oauth",
+		// GitHub #673 (LLD 25 F2): Vornik as an OAuth 2.1 authorization
+		// server for its companion endpoint. Registered public clients,
+		// authorization codes and tokens; codes and tokens are stored as
+		// SHA-256 hashes only. Each code and token stands for one companion
+		// key and goes with it; deleting a client deletes its codes and
+		// tokens. SQLite: the same tables in schemaSQL.
+		Up: `
+CREATE TABLE IF NOT EXISTS companion_oauth_clients (
+    id            TEXT PRIMARY KEY,
+    client_name   TEXT NOT NULL,
+    redirect_uris TEXT NOT NULL,
+    created_at    TIMESTAMPTZ NOT NULL,
+    last_used_at  TIMESTAMPTZ
+);
+CREATE TABLE IF NOT EXISTS companion_oauth_codes (
+    id             TEXT PRIMARY KEY,
+    code_hash      TEXT NOT NULL UNIQUE,
+    client_id      TEXT NOT NULL REFERENCES companion_oauth_clients(id) ON DELETE CASCADE,
+    key_id         TEXT NOT NULL REFERENCES api_keys(id) ON DELETE CASCADE,
+    user_id        TEXT NOT NULL DEFAULT '',
+    redirect_uri   TEXT NOT NULL,
+    code_challenge TEXT NOT NULL,
+    resource       TEXT NOT NULL,
+    family_id      TEXT NOT NULL,
+    expires_at     TIMESTAMPTZ NOT NULL,
+    created_at     TIMESTAMPTZ NOT NULL,
+    consumed_at    TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_companion_oauth_codes_client ON companion_oauth_codes (client_id);
+CREATE INDEX IF NOT EXISTS idx_companion_oauth_codes_key ON companion_oauth_codes (key_id);
+CREATE TABLE IF NOT EXISTS companion_oauth_tokens (
+    id                TEXT PRIMARY KEY,
+    token_hash        TEXT NOT NULL UNIQUE,
+    kind              TEXT NOT NULL CHECK (kind IN ('access', 'refresh')),
+    client_id         TEXT NOT NULL REFERENCES companion_oauth_clients(id) ON DELETE CASCADE,
+    key_id            TEXT NOT NULL REFERENCES api_keys(id) ON DELETE CASCADE,
+    user_id           TEXT NOT NULL DEFAULT '',
+    resource          TEXT NOT NULL,
+    family_id         TEXT NOT NULL,
+    family_started_at TIMESTAMPTZ NOT NULL,
+    expires_at        TIMESTAMPTZ NOT NULL,
+    created_at        TIMESTAMPTZ NOT NULL,
+    consumed_at       TIMESTAMPTZ,
+    revoked_at        TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_companion_oauth_tokens_family ON companion_oauth_tokens (family_id);
+CREATE INDEX IF NOT EXISTS idx_companion_oauth_tokens_client ON companion_oauth_tokens (client_id);
+CREATE INDEX IF NOT EXISTS idx_companion_oauth_tokens_key ON companion_oauth_tokens (key_id);
+`,
+		Down: `
+DROP TABLE IF EXISTS companion_oauth_tokens;
+DROP TABLE IF EXISTS companion_oauth_codes;
+DROP TABLE IF EXISTS companion_oauth_clients;
+`,
+	},
 }

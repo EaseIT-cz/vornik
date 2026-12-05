@@ -547,6 +547,12 @@ vornik reads its configuration from `config.yaml`. The keys below are the custom
 |---|---|---|---|
 | `bench` | struct | Benchmark-instance marker and the learning study's bench-only switches. | — |
 
+## companion
+
+| Key | Type | Description | Environment override |
+|---|---|---|---|
+| `companion` | struct | Companion-endpoint settings: the OAuth surface for an org-wide Claude connector. | — |
+
 ## integrations
 
 | Key | Type | Description | Environment override |

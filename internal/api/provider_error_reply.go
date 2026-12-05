@@ -38,5 +38,13 @@ func providerErrorReply(err error) (status int, code, message string) {
 		return http.StatusTooManyRequests, chat.CodeUpstreamRateLimited,
 			chat.CodeUpstreamRateLimited + ": the model provider refused the call for a usage or rate limit"
 	}
+	// A template render refusal is a request error from a model that is up
+	// (GitHub #1014). After the rate-limit branch, so a rate-limit phrase
+	// keeps its class.
+	if chat.IsTemplateRejection(err) {
+		return http.StatusBadRequest, chat.CodeTemplateRejected,
+			chat.CodeTemplateRejected + ": the model server's chat template refused the request; " +
+				"if it names a thinking setting, set runtime.agent_llm.model_limits.<model>.reasoning_template_variable"
+	}
 	return http.StatusBadGateway, "PROVIDER_ERROR", "upstream provider returned an error"
 }

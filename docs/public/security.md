@@ -24,4 +24,6 @@ Enterprise overlay is covered separately under its commercial terms.
 ## How Vornik is secured
 
 The threat model, trust boundaries, controls and residual risks are described
-in the [public security model](security-model.md).
+in the [public security model](security-model.md). Which cryptography is
+post-quantum today, and which is not, is in
+[Post-quantum readiness](post-quantum.md).

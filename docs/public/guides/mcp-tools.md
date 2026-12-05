@@ -615,6 +615,17 @@ connection state, run `vornikctl doctor` and read `mcp_project_connections`.
 It lists every project server that has been trying to reconnect for more
 than two minutes, with its last error.
 
+**A connected server whose calls keep failing** shows in
+`mcp_call_failures`. The server's connection can be fine while its calls
+are not: a server that answers its event stream but never answers a tool
+call. The check warns when three calls in a row to one project's server
+failed with a timeout or a connection fault and the last failure is under
+15 minutes old. It names the project, the server, the count and the last
+successful call; a completed call clears the count. Restart that server to
+recover. A call that you cancelled, or that ended on its own deadline, does
+not count, and neither does a server that answered with a tool error. The
+counts start again when the daemon restarts.
+
 The daemon retries a project server whose connect failed. It retries in the
 background with backoff (15 s, then up to every 5 minutes), and immediately
 when a task calls one of the server's tools. After 10 minutes it sends one

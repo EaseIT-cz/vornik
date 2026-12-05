@@ -341,6 +341,8 @@ type DoctorHandlers struct {
 	// design, D4); mcpNow is its clock seam, set only by tests (nil means
 	// time.Now). Nil source → SKIPPED.
 	mcpPending func() (int, []mcp.PendingServer)
+	// mcpCallHealth backs mcp_call_failures (GitHub #1010).
+	mcpCallHealth func() []mcp.CallHealth
 	// mcpWithheld lists servers withheld at config resolution.
 	mcpWithheld func() []string
 	// mcpNoGrant lists oauth servers withheld for want of a grant (auth
@@ -769,6 +771,8 @@ func (h *DoctorHandlers) RunReportReadOnly(ctx context.Context) DoctorReport {
 	report.Checks = append(report.Checks, h.checkStuckBrokerActions(ctx))
 	report.Checks = append(report.Checks, h.checkBrokerAuditChannel(ctx))
 	report.Checks = append(report.Checks, h.checkMCPProjectConnections())
+	report.Checks = append(report.Checks, h.checkMCPCallFailures(time.Now()))
+	report.Checks = append(report.Checks, h.checkModelTemplateRefusals())
 	report.Checks = append(report.Checks, h.checkAgentReadRejudge())
 	report.Checks = append(report.Checks, h.checkUnclassifiedShare(ctx))
 	report.Checks = append(report.Checks, h.checkMemoryTextDamage(ctx))
@@ -896,6 +900,8 @@ func (h *DoctorHandlers) RunDoctor(w http.ResponseWriter, r *http.Request) {
 	report.Checks = append(report.Checks, h.checkStuckBrokerActions(ctx))
 	report.Checks = append(report.Checks, h.checkBrokerAuditChannel(ctx))
 	report.Checks = append(report.Checks, h.checkMCPProjectConnections())
+	report.Checks = append(report.Checks, h.checkMCPCallFailures(time.Now()))
+	report.Checks = append(report.Checks, h.checkModelTemplateRefusals())
 	report.Checks = append(report.Checks, h.checkAgentReadRejudge())
 	report.Checks = append(report.Checks, h.checkUnclassifiedShare(ctx))
 	report.Checks = append(report.Checks, h.checkMemoryTextDamage(ctx))

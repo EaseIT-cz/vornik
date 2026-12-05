@@ -33,7 +33,7 @@ func swarmFixture1000(t *testing.T) (dir, f string, orig []byte) {
 func TestPinSwarmFilePinsKeepsAndRestores1000(t *testing.T) {
 	dir, f, orig := swarmFixture1000(t)
 	keep := filepath.Join(dir, "swarm.orig.md")
-	sha, err := pinSwarmFile(f, keep, "m-a")
+	sha, err := pinSwarmFile(f, keep, "m-a", 0)
 	if err != nil || len(sha) != 64 {
 		t.Fatalf("pin: %q %v", sha, err)
 	}
@@ -45,11 +45,11 @@ func TestPinSwarmFilePinsKeepsAndRestores1000(t *testing.T) {
 		t.Fatal("the file was not pinned")
 	}
 	// Resume: pinning again to the same model is accepted, same hash.
-	if sha2, err := pinSwarmFile(f, keep, "m-a"); err != nil || sha2 != sha {
+	if sha2, err := pinSwarmFile(f, keep, "m-a", 0); err != nil || sha2 != sha {
 		t.Fatalf("re-pin: %q %v", sha2, err)
 	}
 	// Arm B pins from the kept original, not from arm A's pin.
-	if _, err := pinSwarmFile(f, keep, "m-b"); err == nil || !strings.Contains(err.Error(), "pinned to m-a") {
+	if _, err := pinSwarmFile(f, keep, "m-b", 0); err == nil || !strings.Contains(err.Error(), "pinned to m-a") {
 		t.Fatalf("a file pinned to m-a is neither the original nor the m-b pin: must refuse naming m-a, got %v", err)
 	}
 	if err := restoreSwarmFile(f, keep); err != nil {
@@ -61,7 +61,7 @@ func TestPinSwarmFilePinsKeepsAndRestores1000(t *testing.T) {
 	if _, err := os.Stat(keep); !os.IsNotExist(err) {
 		t.Fatal("restore left the kept copy")
 	}
-	if _, err := pinSwarmFile(f, keep, "m-b"); err != nil {
+	if _, err := pinSwarmFile(f, keep, "m-b", 0); err != nil {
 		t.Fatalf("pin B after restore: %v", err)
 	}
 }
@@ -75,7 +75,7 @@ func TestPinSwarmFileRefusesForeignFile1000(t *testing.T) {
 	if err := os.WriteFile(f, append([]byte(nil), append(orig, []byte("\nedited by hand\n")...)...), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pinSwarmFile(f, keep, "m-a"); err == nil || !strings.Contains(err.Error(), keep) {
+	if _, err := pinSwarmFile(f, keep, "m-a", 0); err == nil || !strings.Contains(err.Error(), keep) {
 		t.Fatalf("a hand-edited swarm file must be refused naming both paths, got %v", err)
 	}
 }
@@ -265,13 +265,13 @@ func TestRollupTakesADirectory1000(t *testing.T) {
 func TestPinSwarmFileRefusesPinnedFileWithoutKeep1000(t *testing.T) {
 	dir, f, _ := swarmFixture1000(t)
 	keep := filepath.Join(dir, "swarm.orig.md")
-	if _, err := pinSwarmFile(f, keep, "m-a"); err != nil {
+	if _, err := pinSwarmFile(f, keep, "m-a", 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(keep); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pinSwarmFile(f, keep, "m-b"); err == nil || !strings.Contains(err.Error(), "already pinned") {
+	if _, err := pinSwarmFile(f, keep, "m-b", 0); err == nil || !strings.Contains(err.Error(), "already pinned") {
 		t.Fatalf("got %v", err)
 	}
 	if _, err := os.Stat(keep); !os.IsNotExist(err) {

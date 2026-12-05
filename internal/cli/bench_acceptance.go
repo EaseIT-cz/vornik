@@ -64,6 +64,21 @@ func (g podmanGrader) Grade(ctx context.Context, spec agentbench.TaskSpec) agent
 		return acceptanceHarnessError(err)
 	}
 	pkg := filepath.Join(tree, filepath.Clean(spec.Targets[0]))
+	// GitHub #1001 (public agent benchmark design §8.2 item 1): read what
+	// the agents produced before gradeTree removes the pipeline's tests and
+	// copies the hidden suite in. Every outcome after the export carries it.
+	produced, err := agentbench.HashProduced(pkg, agentbench.EvidenceCapBytes)
+	if err != nil {
+		return acceptanceHarnessError(fmt.Errorf("read the produced files: %w", err))
+	}
+	res := g.gradeTree(ctx, spec, suite, tree, pkg)
+	res.Produced = &produced
+	return res
+}
+
+// gradeTree grades the exported tree: the suite language, the pipeline's
+// tests removed, the hidden suite copied in, the sandboxed run.
+func (g podmanGrader) gradeTree(ctx context.Context, spec agentbench.TaskSpec, suite, tree, pkg string) agentbench.AcceptanceResult {
 	suiteFiles, err := agentbench.SuiteFiles(suite)
 	if err != nil {
 		return acceptanceHarnessError(err)

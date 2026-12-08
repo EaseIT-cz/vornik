@@ -20,7 +20,7 @@ import (
 // firewall with the key's own request context, and never lists a refuted or
 // superseded row (LLD 22, "Memory the user can see").
 
-var memListCols = []string{"id", "task_id", "source_name", "content_class", "content", "created_at", "repo_scope", "has_embedding"}
+var memListCols = []string{"id", "task_id", "source_name", "content_class", "content", "created_at", "repo_scope", "author_label", "has_embedding"}
 
 func memListPolicyRows(allowedRole, blockedRole string) *sqlmock.Rows {
 	cols := []string{"id", "tenant_id", "sensitivity_tier", "provenance_source", "provenance_producer", "provenance_trust",
@@ -44,10 +44,10 @@ func TestMemoryList_GoesThroughTheFirewall(t *testing.T) {
 
 	at := time.Date(2026, 10, 8, 9, 0, 0, 0, time.UTC)
 	mock.ExpectQuery(regexp.QuoteMeta("validation_status NOT IN ('refuted','superseded')")).
-		WithArgs("alpha", 2, nil, "").
+		WithArgs("alpha", 2, nil, "", nil).
 		WillReturnRows(sqlmock.NewRows(memListCols).
-			AddRow("mine", "", "companion:hermes:note", "decision", "kept", at, "", true).
-			AddRow("not-mine", "", "companion:hermes:note", "decision", "withheld", at.Add(-time.Second), "", true))
+			AddRow("mine", "", "companion:hermes:note", "decision", "kept", at, "", "", true).
+			AddRow("not-mine", "", "companion:hermes:note", "decision", "withheld", at.Add(-time.Second), "", "", true))
 	mock.ExpectQuery("FROM project_memory_chunks").WillReturnRows(memListPolicyRows("companion:hermes", "someone-else"))
 
 	page, err := lister.ListMemory(context.Background(), api.MemoryListRequest{

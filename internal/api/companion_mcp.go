@@ -443,6 +443,10 @@ func companionToolDefs() []mcpToolDef {
 						"type":        "boolean",
 						"description": "When true AND repo_scope is non-empty, drops the NULL-scope fallthrough. Use this to spot NULL-scoped leaks or to verify a scope is actually populated.",
 					},
+					"author": map[string]any{
+						"type":        "string",
+						"description": "Optional: keep only hits written by the key with this label (each hit carries `author`). Applied to the top 50 hits of the search, so a rare author's older chunks can fall outside that window; use memory_list or recent_memory with author to enumerate one author's chunks.",
+					},
 				},
 				"required": []string{"query"},
 			},
@@ -513,6 +517,10 @@ func companionToolDefs() []mcpToolDef {
 						"type":        "boolean",
 						"description": "When true AND repo_scope is non-empty, drops the NULL-scope fallthrough so only properly-tagged chunks appear.",
 					},
+					"author": map[string]any{
+						"type":        "string",
+						"description": "Optional: keep only chunks written by the key with this label (each row carries `author`). list_scopes shows who is writing.",
+					},
 					"only_untagged": map[string]any{
 						"type":        "boolean",
 						"description": "When true, return ONLY untagged (NULL repo_scope) chunks, ignoring repo_scope/strict_scope. The retag-triage selector: list_scopes shows the untagged count, this enumerates its contents/sources so you know what `vornikctl memory scope retag` should touch.",
@@ -536,6 +544,7 @@ func companionToolDefs() []mcpToolDef {
 					"cursor": map[string]any{"type": "string", "description": "next_cursor from the previous page, unchanged."},
 					"limit":  map[string]any{"type": "integer", "minimum": 1, "maximum": memoryListMaxLimit, "default": memoryListDefaultLimit},
 					"query":  map[string]any{"type": "string", "description": "Optional: search instead of listing (the recall path)."},
+					"author": map[string]any{"type": "string", "description": "Optional: keep only items written by the key with this label. With query, applied to the top 50 hits."},
 				},
 				"additionalProperties": false,
 			},

@@ -43,12 +43,12 @@ func recentAuditExpectRecentQuery(mock sqlmock.Sqlmock, cleanID, blockedID strin
 	created := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	rows := sqlmock.NewRows([]string{
 		"id", "task_id", "source_name", "content_class",
-		"content", "created_at", "repo_scope", "has_embedding",
+		"content", "created_at", "repo_scope", "author_label", "has_embedding",
 	}).
 		AddRow(cleanID, "", "companion:claude-code:note", "decision",
-			"a safe architectural decision", created, "", true).
+			"a safe architectural decision", created, "", "", true).
 		AddRow(blockedID, "", "companion:claude-code:note", "research",
-			"REFUTED hallucinated claim", created, "", true)
+			"REFUTED hallucinated claim", created, "", "", true)
 	mock.ExpectQuery(regexp.QuoteMeta("FROM project_memory_chunks")).
 		WillReturnRows(rows)
 }
@@ -86,7 +86,7 @@ func TestRecentWithContext_EnforceDropsBlockedChunk(t *testing.T) {
 	recentAuditExpectPolicyQuery(mock, cleanID, blockedID)
 
 	got, err := s.RecentWithContext(
-		context.Background(), "proj", 10, "", false, false,
+		context.Background(), "proj", 10, "", false, false, "",
 		memoryfirewall.RequestContext{
 			Role:       "companion:claude-code",
 			OperatorID: "key_123",
@@ -121,7 +121,7 @@ func TestRecentWithContext_AdvisoryAnnotatesBlockedChunk(t *testing.T) {
 	recentAuditExpectPolicyQuery(mock, cleanID, blockedID)
 
 	got, err := s.RecentWithContext(
-		context.Background(), "proj", 10, "", false, false,
+		context.Background(), "proj", 10, "", false, false, "",
 		memoryfirewall.RequestContext{Purpose: memoryfirewall.PurposeOperational},
 	)
 	require.NoError(t, err)

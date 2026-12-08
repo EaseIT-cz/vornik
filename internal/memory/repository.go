@@ -1957,6 +1957,42 @@ func (r *Repository) PatchScopeByArtifact(ctx context.Context, projectID, artifa
 	return err
 }
 
+// PatchAuthorByArtifact stamps the authenticated key that deposited an
+// artifact on every chunk under (project_id, artifact_id) (migration 271).
+// The label is read from api_keys in the same statement, so it comes from
+// the key record and never from caller input; an unknown key id stamps the
+// id with an empty label. Chunks already carrying an author are left alone.
+func (r *Repository) PatchAuthorByArtifact(ctx context.Context, projectID, artifactID, keyID string) error {
+	if r == nil || r.db == nil || projectID == "" || artifactID == "" || keyID == "" {
+		return nil
+	}
+	_, err := r.db.ExecContext(ctx, `
+		UPDATE project_memory_chunks
+		SET author_key_id = $3,
+		    author_label  = (SELECT name FROM api_keys WHERE id = $3)
+		WHERE project_id = $1 AND artifact_id = $2 AND author_key_id IS NULL
+	`, projectID, artifactID, keyID)
+	return err
+}
+
+// PatchAuthorFromTaskByArtifact stamps workflow-produced chunks with the
+// key that created the task (tasks.created_by_api_key_id). A task with no
+// creator key leaves the chunks unattributed.
+func (r *Repository) PatchAuthorFromTaskByArtifact(ctx context.Context, projectID, artifactID, taskID string) error {
+	if r == nil || r.db == nil || projectID == "" || artifactID == "" || taskID == "" {
+		return nil
+	}
+	_, err := r.db.ExecContext(ctx, `
+		UPDATE project_memory_chunks c
+		SET author_key_id = t.created_by_api_key_id,
+		    author_label  = (SELECT name FROM api_keys WHERE id = t.created_by_api_key_id)
+		FROM tasks t
+		WHERE t.id = $3 AND t.created_by_api_key_id IS NOT NULL
+		  AND c.project_id = $1 AND c.artifact_id = $2 AND c.author_key_id IS NULL
+	`, projectID, artifactID, taskID)
+	return err
+}
+
 // RepoScopeCount is one row of the scope inventory: the scope
 // token (or empty for uncategorized) and how many chunks are
 // tagged with it. Mirrors the shape `vornikctl memory scope list`
@@ -2606,6 +2642,11 @@ type RecentChunkRow struct {
 	// migration-grace leak surface. 2026-05-28.
 	RepoScope string
 
+	// AuthorLabel is the label of the key that wrote the chunk (migration
+	// 271). Empty = unknown (NULL: written before attribution and not
+	// backfilled).
+	AuthorLabel string
+
 	// HasEmbedding flags whether the embedding column is populated.
 	// The async embed Worker fills it ~5s after ingest; until then
 	// recall's vector half can't score this chunk. Lets the
@@ -2628,7 +2669,7 @@ type RecentChunkRow struct {
 // 2026-05-28: new ListRecentChunksWithOptions is the strict-aware
 // surface; this wrapper preserves backward compatibility.
 func (r *Repository) ListRecentChunks(ctx context.Context, projectID string, limit int, repoScope string) ([]RecentChunkRow, error) {
-	return r.ListRecentChunksWithOptions(ctx, projectID, limit, repoScope, false, false)
+	return r.ListRecentChunksWithOptions(ctx, projectID, limit, repoScope, false, false, "")
 }
 
 // ListRecentChunksWithOptions returns up to limit chunks for a
@@ -2645,7 +2686,10 @@ func (r *Repository) ListRecentChunks(ctx context.Context, projectID string, lim
 // Each row carries RepoScope + HasEmbedding so the companion
 // adapter can derive ingest_status + show the chunk's true
 // scope to the MCP client.
-func (r *Repository) ListRecentChunksWithOptions(ctx context.Context, projectID string, limit int, repoScope string, strictScope, onlyUntagged bool) ([]RecentChunkRow, error) {
+//
+// author, when non-empty, keeps only chunks whose author_label equals it
+// (migration 271).
+func (r *Repository) ListRecentChunksWithOptions(ctx context.Context, projectID string, limit int, repoScope string, strictScope, onlyUntagged bool, author string) ([]RecentChunkRow, error) {
 	if r == nil || r.db == nil || projectID == "" {
 		return nil, nil
 	}
@@ -2672,6 +2716,11 @@ func (r *Repository) ListRecentChunksWithOptions(ctx context.Context, projectID 
 	case strictScope:
 		scopeClause = "AND ($3::text IS NULL OR repo_scope = $3 OR repo_scope = '*')"
 	}
+	authorClause := ""
+	if author != "" {
+		queryArgs = append(queryArgs, author)
+		authorClause = fmt.Sprintf("AND author_label = $%d", len(queryArgs))
+	}
 	q := `
 SELECT id,
        COALESCE(task_id, ''),
@@ -2680,12 +2729,14 @@ SELECT id,
        content,
        created_at,
        COALESCE(repo_scope, ''),
+       COALESCE(author_label, ''),
        (embedding IS NOT NULL) AS has_embedding
 FROM project_memory_chunks
 WHERE project_id = $1
   AND ` + liveValidationPredicate + `
   AND ` + r.expiryClause(projectID, "") + " AND " + persistence.ChunkNotRestrictedSQL("project_memory_chunks.id") + `
   ` + scopeClause + `
+  ` + authorClause + `
 ORDER BY created_at DESC
 LIMIT $2`
 	rows, err := r.db.QueryContext(ctx, q, queryArgs...)
@@ -2696,7 +2747,7 @@ LIMIT $2`
 	out := make([]RecentChunkRow, 0, min(limit, maxRecentChunkPrealloc))
 	for rows.Next() {
 		var row RecentChunkRow
-		if err := rows.Scan(&row.ChunkID, &row.TaskID, &row.SourceName, &row.ContentClass, &row.Content, &row.CreatedAt, &row.RepoScope, &row.HasEmbedding); err != nil {
+		if err := rows.Scan(&row.ChunkID, &row.TaskID, &row.SourceName, &row.ContentClass, &row.Content, &row.CreatedAt, &row.RepoScope, &row.AuthorLabel, &row.HasEmbedding); err != nil {
 			return nil, fmt.Errorf("scan recent chunk: %w", err)
 		}
 		out = append(out, row)

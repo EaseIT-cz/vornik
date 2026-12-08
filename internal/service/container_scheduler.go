@@ -972,6 +972,9 @@ func (c *Container) initScheduler() error {
 			memIngestAuditRepo := c.repos.MemoryIngestAudit
 			provenanceCfg := c.memoryProvenanceConfig()
 			pipeline := memory.NewPipeline(mgr.Indexer, memory.PipelineConfig{
+				AuthorAttribution: func() bool {
+					return c.Config == nil || c.Config.Companion.AuthorAttributionEnabled()
+				},
 				// GitHub #482 (design 22, "Amendment 2026-10-21 (#482)"): an
 				// agent role in a companion-delegated task is verified only
 				// by provenance.

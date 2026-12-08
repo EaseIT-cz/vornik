@@ -48,6 +48,7 @@
       "dry_run"
     ],
     "memory_list": [
+      "author",
       "cursor",
       "limit",
       "query"
@@ -66,10 +67,12 @@
       "class",
       "repo_scope",
       "strict_scope",
-      "sufficient"
+      "sufficient",
+      "author"
     ],
     "recent_memory": [
       "limit",
+      "author",
       "repo_scope",
       "strict_scope",
       "only_untagged"

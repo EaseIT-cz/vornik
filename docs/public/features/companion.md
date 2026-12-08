@@ -36,12 +36,12 @@ The companion exposes these MCP tools. Each refuses an argument it does not decl
 
 | Tool | Purpose |
 |------|---------|
-| `recall` | semantic search over the project's memory (ranked snippets + provenance) |
+| `recall` | semantic search over the project's memory (ranked snippets + provenance; each hit carries `author`; optional `author` filter) |
 | `remember` | deposit a note into the project's memory |
-| `recent_memory` | the most recently learned chunks, newest first |
-| `list_scopes` | list the repo scopes the project's memory is partitioned into |
+| `recent_memory` | the most recently learned chunks, newest first (each carries `author`; optional `author` filter) |
+| `list_scopes` | list the repo scopes the project's memory is partitioned into, and the live chunk count per author |
 | `memory_correct` | soft-refute a wrong or stale memory chunk, optionally storing the correction |
-| `memory_list` | what the key's project memory holds, newest first, a page at a time (short id, age, source, origin, snippet), or a search; carries `export_url`, the link to the memory page on the paired approver device |
+| `memory_list` | what the key's project memory holds, newest first, a page at a time (short id, age, source, origin, author, snippet), or a search; optional `author` filter; carries `export_url`, the link to the memory page on the paired approver device |
 | `whoami` | show this key's project, the repo scope your calls resolve to right now, the database this daemon writes (so a destructive tool can verify its target instead of trusting a name you typed), and this project's embedding readiness — how much of its memory is semantically searchable, plus the embed-queue depth, so a caller can wait for ingest to finish instead of querying a half-indexed corpus. Also reports the daemon's build revision and its resolved embedding model, which a benchmark needs to attribute a run to a release and to an embedding space. |
 | `report_problem` | build an anonymized problem report + prefilled issue URL for you to review and submit |
 | `delegate` | queue an async task on vornik; returns a task id and a poll hint. For a broker workflow that proposes no writes, `max_age_seconds` (up to 900) reuses your own run of the same workflow with the same inputs started at most that long ago, instead of running it again (`reused: true`, `as_of`) |
@@ -695,6 +695,20 @@ corrected as wrong stays forgotten even if the same text is stored again (a
 reworded note is a new memory). Since 0.15.0, `/vornik-memory` pages
 through everything Vornik keeps and `/vornik-memory export` prints the link
 to the approver device's memory page.
+
+**Who wrote a memory.** Every chunk records the label of the key that
+deposited it (`author`), set by the daemon from the authenticated key. A
+`remember` call cannot set or change it: `source_name` and `tags` are free
+text and play no part, and an `author` argument is refused. A workflow's
+chunks take the key that created the task. Chunks written before this was
+recorded were backfilled where one key's deposit matched the chunk exactly;
+the rest show no author. `recall`, `recent_memory` and `memory_list` accept
+an `author` filter, and `list_scopes` returns `authors`, the live chunk count
+per author (empty author = unknown). On `recall` and on `memory_list` with a
+`query`, the filter applies to the top 50 hits of the search, so a rare
+author's older chunks can fall outside it; `recent_memory` and `memory_list`
+without `query` filter inside the database. The label is a copy of the key's
+name at write time, kept when the key is renamed or deleted.
 
 **Seeing and exporting memory, from any assistant.** `memory_list` works the
 same for Claude Code, Codex and Hermes: it lists what Vornik's memory holds

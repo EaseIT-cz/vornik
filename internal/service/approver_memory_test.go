@@ -158,9 +158,9 @@ func TestDeviceMemory_ExportReadsThroughTheFirewallAsAuditReview(t *testing.T) {
 	v, mock, audit := memoryViewFixture(t)
 	at := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
 	mock.ExpectQuery(regexp.QuoteMeta("validation_status NOT IN ('refuted','superseded')")).
-		WithArgs("hermes-memory", memory.ListPageMax, nil, "").
-		WillReturnRows(sqlmock.NewRows([]string{"id", "task_id", "source_name", "content_class", "content", "created_at", "repo_scope", "has_embedding"}).
-			AddRow("c1", "", "companion:hermes:note", "decision", "[USER] tea ⟦vm:0123456789abcdef⟧", at, "", true))
+		WithArgs("hermes-memory", memory.ListPageMax, nil, "", nil).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "task_id", "source_name", "content_class", "content", "created_at", "repo_scope", "author_label", "has_embedding"}).
+			AddRow("c1", "", "companion:hermes:note", "decision", "[USER] tea ⟦vm:0123456789abcdef⟧", at, "", "", true))
 	var got []approverdevice.MemoryExportItem
 	c, err := v.Export(context.Background(), "hermes-memory", "dev_42", func(it approverdevice.MemoryExportItem) error {
 		got = append(got, it)

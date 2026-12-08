@@ -71,7 +71,7 @@ func TestIntegration_DeviceForget_RefutesForEveryKeyOfTheProject(t *testing.T) {
 				t.Fatalf("recall from %s returned the forgotten note", key.role)
 			}
 		}
-		recent, err := s.RecentWithContext(ctx, project, 20, "", false, false,
+		recent, err := s.RecentWithContext(ctx, project, 20, "", false, false, "",
 			memoryfirewall.RequestContext{Role: key.role, OperatorID: key.id, Purpose: memoryfirewall.PurposeOperational})
 		if err != nil {
 			t.Fatal(err)
@@ -81,7 +81,7 @@ func TestIntegration_DeviceForget_RefutesForEveryKeyOfTheProject(t *testing.T) {
 				t.Fatalf("recent_memory from %s listed the forgotten note", key.role)
 			}
 		}
-		page, err := s.ListPageWithContext(ctx, project, nil, 100,
+		page, err := s.ListPageWithContext(ctx, project, nil, 100, "",
 			memoryfirewall.RequestContext{Role: key.role, OperatorID: key.id, Purpose: memoryfirewall.PurposeOperational})
 		if err != nil {
 			t.Fatal(err)

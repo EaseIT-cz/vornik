@@ -260,12 +260,13 @@ func (s *Searcher) RecentWithContext(
 	limit int,
 	repoScope string,
 	strictScope, onlyUntagged bool,
+	author string,
 	reqCtx memoryfirewall.RequestContext,
 ) ([]RecentChunkRow, error) {
 	if s == nil || s.repo == nil {
 		return nil, nil
 	}
-	rows, err := s.repo.ListRecentChunksWithOptions(ctx, projectID, limit, repoScope, strictScope, onlyUntagged)
+	rows, err := s.repo.ListRecentChunksWithOptions(ctx, projectID, limit, repoScope, strictScope, onlyUntagged, author)
 	if err != nil {
 		return nil, err
 	}

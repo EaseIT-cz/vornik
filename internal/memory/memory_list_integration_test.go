@@ -43,7 +43,7 @@ func pageAll(t *testing.T, s *memory.Searcher, project string, limit int) ([]str
 	var sizes []int
 	var after *memory.ChunkCursor
 	for i := 0; i < 50; i++ {
-		page, err := s.ListPageWithContext(context.Background(), project, after, limit, memoryfirewall.RequestContext{Purpose: memoryfirewall.PurposeOperational})
+		page, err := s.ListPageWithContext(context.Background(), project, after, limit, "", memoryfirewall.RequestContext{Purpose: memoryfirewall.PurposeOperational})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -106,7 +106,7 @@ func TestIntegration_MemoryList_PagesKeysetWithTiesAndExcludesForgotten(t *testi
 	if n, err := repo.MarkRefutedByIDs(ctx, project, []string{ids[249]}, memory.RefuteRouteMemoryCorrect); err != nil || n != 1 {
 		t.Fatalf("refute newest: %d %v", n, err)
 	}
-	recent, err := repo.ListRecentChunksWithOptions(ctx, project, 50, "", false, false)
+	recent, err := repo.ListRecentChunksWithOptions(ctx, project, 50, "", false, false, "")
 	if err != nil {
 		t.Fatal(err)
 	}

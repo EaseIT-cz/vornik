@@ -607,6 +607,24 @@ func (idx *Indexer) PatchScopeByArtifact(ctx context.Context, projectID, artifac
 	return idx.repo.PatchScopeByArtifact(ctx, projectID, artifactID, repoScope)
 }
 
+// PatchAuthorByArtifact stamps the depositing key on an artifact's chunks
+// (migration 271). Nil-safe; an empty key id is a no-op.
+func (idx *Indexer) PatchAuthorByArtifact(ctx context.Context, projectID, artifactID, keyID string) error {
+	if idx == nil || idx.repo == nil {
+		return nil
+	}
+	return idx.repo.PatchAuthorByArtifact(ctx, projectID, artifactID, keyID)
+}
+
+// PatchAuthorFromTaskByArtifact stamps a workflow artifact's chunks with the
+// task creator's key (migration 271). Nil-safe.
+func (idx *Indexer) PatchAuthorFromTaskByArtifact(ctx context.Context, projectID, artifactID, taskID string) error {
+	if idx == nil || idx.repo == nil {
+		return nil
+	}
+	return idx.repo.PatchAuthorFromTaskByArtifact(ctx, projectID, artifactID, taskID)
+}
+
 // chunkID derives a stable, unique ID for a chunk.
 func chunkID(projectID, artifactID, sourceName string, chunkIndex int) string {
 	// Escape the delimiter (and the escape char itself) within each segment

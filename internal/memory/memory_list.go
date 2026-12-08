@@ -135,7 +135,9 @@ func HumanAge(d time.Duration) string {
 // ListLiveChunksPage returns up to limit live rows of one project, newest
 // first, strictly after the (createdAt, id) position when after is set.
 // Live: not refuted, not superseded, not expired.
-func (r *Repository) ListLiveChunksPage(ctx context.Context, projectID string, after *ChunkCursor, limit int) ([]RecentChunkRow, error) {
+// author, when non-empty, keeps only chunks whose author_label equals it
+// (migration 271).
+func (r *Repository) ListLiveChunksPage(ctx context.Context, projectID string, after *ChunkCursor, limit int, author string) ([]RecentChunkRow, error) {
 	if r == nil || r.db == nil || projectID == "" {
 		return nil, nil
 	}
@@ -158,15 +160,17 @@ SELECT id,
        content,
        created_at,
        COALESCE(repo_scope, ''),
+       COALESCE(author_label, ''),
        (embedding IS NOT NULL) AS has_embedding
 FROM project_memory_chunks
 WHERE project_id = $1
   AND ` + liveValidationPredicate + `
   AND ` + r.expiryClause(projectID, "") + " AND " + persistence.ChunkNotRestrictedSQL("project_memory_chunks.id") + `
   AND ($3::timestamptz IS NULL OR (created_at, id) < ($3::timestamptz, $4::text))
+  AND ($5::text IS NULL OR author_label = $5)
 ORDER BY created_at DESC, id DESC
 LIMIT $2`
-	rows, err := r.db.QueryContext(ctx, q, projectID, limit, at, afterID)
+	rows, err := r.db.QueryContext(ctx, q, projectID, limit, at, afterID, nullableString(author))
 	if err != nil {
 		return nil, fmt.Errorf("ListLiveChunksPage: %w", err)
 	}
@@ -174,7 +178,7 @@ LIMIT $2`
 	out := make([]RecentChunkRow, 0, min(limit, maxRecentChunkPrealloc))
 	for rows.Next() {
 		var row RecentChunkRow
-		if err := rows.Scan(&row.ChunkID, &row.TaskID, &row.SourceName, &row.ContentClass, &row.Content, &row.CreatedAt, &row.RepoScope, &row.HasEmbedding); err != nil {
+		if err := rows.Scan(&row.ChunkID, &row.TaskID, &row.SourceName, &row.ContentClass, &row.Content, &row.CreatedAt, &row.RepoScope, &row.AuthorLabel, &row.HasEmbedding); err != nil {
 			return nil, fmt.Errorf("scan live chunk: %w", err)
 		}
 		out = append(out, row)
@@ -233,7 +237,7 @@ type ListPage struct {
 
 // ListPageWithContext reads one page and runs it through the firewall step
 // recent_memory uses (firewallListedRows).
-func (s *Searcher) ListPageWithContext(ctx context.Context, projectID string, after *ChunkCursor, limit int, reqCtx memoryfirewall.RequestContext) (ListPage, error) {
+func (s *Searcher) ListPageWithContext(ctx context.Context, projectID string, after *ChunkCursor, limit int, author string, reqCtx memoryfirewall.RequestContext) (ListPage, error) {
 	if s == nil || s.repo == nil {
 		return ListPage{}, nil
 	}
@@ -243,7 +247,7 @@ func (s *Searcher) ListPageWithContext(ctx context.Context, projectID string, af
 	if limit > ListPageMax {
 		limit = ListPageMax
 	}
-	rows, err := s.repo.ListLiveChunksPage(ctx, projectID, after, limit)
+	rows, err := s.repo.ListLiveChunksPage(ctx, projectID, after, limit, author)
 	if err != nil {
 		return ListPage{}, err
 	}

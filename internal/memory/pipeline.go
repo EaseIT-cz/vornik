@@ -21,9 +21,13 @@ import (
 // Quarantine repo is required; everything else is optional and
 // nil-safe (skips the corresponding gate or stage).
 type PipelineConfig struct {
-	Quarantine  persistence.MemoryQuarantineRepository
-	Epochs      persistence.CorpusEpochRepository
-	ChunkExists func(ctx context.Context, projectID, contentHash string) (bool, error)
+	// AuthorAttribution reports whether new chunks are stamped with their
+	// author (migration 271). Read on every ingest, so a config reload takes
+	// effect. Nil means on.
+	AuthorAttribution func() bool
+	Quarantine        persistence.MemoryQuarantineRepository
+	Epochs            persistence.CorpusEpochRepository
+	ChunkExists       func(ctx context.Context, projectID, contentHash string) (bool, error)
 	// ReinstateMirrored brings back a refuted Hermes-mirrored note on a
 	// dedup_hash reject in companion-note ingest (opts.ReinstateMirrored),
 	// returning the reinstated chunk id or "". Wired to
@@ -557,6 +561,13 @@ type IngestArtifactOptions struct {
 	// caller that set it would lose role-of-record and gain only provenance,
 	// which needs byte equality with the trusted branch.
 	ProvenanceOnly bool
+
+	// AuthorKeyID is the authenticated key that made this deposit
+	// (migration 271). Set only from the authenticated companion key, never
+	// from caller input; the chunk's author_label is read from api_keys by
+	// that id. Empty on a workflow ingest, which takes the task creator's
+	// key instead.
+	AuthorKeyID string
 }
 
 // IngestArtifact runs one source artifact through the pipeline with
@@ -853,6 +864,14 @@ func (p *Pipeline) IngestArtifactWithOptions(
 				Str("artifact_id", artifactID).
 				Msg("pipeline: backfill class metadata failed (non-fatal)")
 		}
+		// Author attribution (migration 271): fail-soft like the policy
+		// backfill, so a stamping error never unwinds an admitted deposit.
+		if authErr := p.stampAuthor(ctx, projectID, taskID, artifactID, opts.AuthorKeyID); authErr != nil {
+			p.logger.Warn().Err(authErr).
+				Str("project_id", projectID).
+				Str("artifact_id", artifactID).
+				Msg("pipeline: author stamp failed (non-fatal)")
+		}
 		// Phase 3: stamp the epoch_id on the just-written chunks
 		// so the search-side filter through corpus_epochs_active
 		// includes them. Same fail-soft posture as the policy
@@ -973,6 +992,21 @@ func (p *Pipeline) IngestArtifactWithOptions(
 	// Unreachable in normal operation — RunStandardGates always
 	// returns one of the four actions above.
 	return stats, fmt.Errorf("pipeline: unhandled gate action %d", final.Action)
+}
+
+// stampAuthor records who wrote the chunks of an artifact: the depositing
+// key when there is one, else the creator of the task that produced them.
+func (p *Pipeline) stampAuthor(ctx context.Context, projectID, taskID, artifactID, keyID string) error {
+	if p.cfg.AuthorAttribution != nil && !p.cfg.AuthorAttribution() {
+		return nil
+	}
+	if keyID != "" {
+		return p.indexer.PatchAuthorByArtifact(ctx, projectID, artifactID, keyID)
+	}
+	if taskID != "" {
+		return p.indexer.PatchAuthorFromTaskByArtifact(ctx, projectID, artifactID, taskID)
+	}
+	return nil
 }
 
 // recordQuarantine inserts the per-chunk quarantine row.
@@ -1280,7 +1314,7 @@ func (p *Pipeline) ingestCompanionDeposit(
 	// the default — the MCP schema validates `ttl_days >= 1` so the
 	// zero-means-no-expiry interpretation is reachable only from
 	// in-process callers, and none rely on it today.
-	opts := IngestArtifactOptions{ClassOverride: class, RepoScope: repoScope, EventTime: eventTime, ReinstateMirrored: true}
+	opts := IngestArtifactOptions{ClassOverride: class, RepoScope: repoScope, EventTime: eventTime, ReinstateMirrored: true, AuthorKeyID: keyID}
 	if ttlDays > 0 {
 		d := time.Duration(ttlDays) * 24 * time.Hour
 		opts.TTLOverride = &d

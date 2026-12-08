@@ -368,7 +368,10 @@ type MemorySearchResult struct {
 	// Provenance says what provenance established for a companion-delegated
 	// document (#506 C7): "verified", "unavailable: …", "unverified: …", or
 	// "" when it does not apply (memory.ProvenanceLabel).
-	Provenance string  `json:"provenance,omitempty"`
+	Provenance string `json:"provenance,omitempty"`
+	// Author is the label of the key that wrote the chunk (migration 271);
+	// empty = unknown (written before attribution and not backfilled).
+	Author     string  `json:"author,omitempty"`
 	ChunkID    string  `json:"chunk_id"`
 	ProjectID  string  `json:"project_id"`
 	TaskID     string  `json:"task_id"`

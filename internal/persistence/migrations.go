@@ -10276,4 +10276,58 @@ DROP TABLE IF EXISTS companion_oauth_codes;
 DROP TABLE IF EXISTS companion_oauth_clients;
 `,
 	},
+	{
+		Version: 271,
+		Name:    "memory_chunk_author",
+		// Author attribution for RAG memory: which authenticated key wrote a
+		// chunk. Before this the only trail was memory_ingest_audit
+		// (bounded retention, content-hash link), so recall could not say who
+		// deposited a note. author_key_id / author_label are stamped from the
+		// authenticated key (never caller input) and survive audit cleanup.
+		// Label is a denormalised copy of api_keys.name at write time, so a
+		// later key rename or deletion does not rewrite history.
+		//
+		// Backfill is best effort and unambiguous-only: companion chunks join
+		// memory_ingest_audit on content_hash (a multi-chunk note hashes
+		// differently per chunk, so those stay NULL); workflow chunks take the
+		// task creator. Everything else stays NULL and reads as 'unknown'.
+		Up: `
+ALTER TABLE project_memory_chunks ADD COLUMN IF NOT EXISTS author_key_id TEXT;
+ALTER TABLE project_memory_chunks ADD COLUMN IF NOT EXISTS author_label  TEXT;
+CREATE INDEX IF NOT EXISTS idx_memory_chunks_author
+    ON project_memory_chunks (project_id, author_label)
+    WHERE author_label IS NOT NULL;
+
+UPDATE project_memory_chunks c
+   SET author_key_id = a.actor_id,
+       author_label  = k.name
+  FROM (
+        SELECT project_id, content_hash, MIN(actor_id) AS actor_id
+          FROM memory_ingest_audit
+         WHERE actor_kind LIKE 'companion%'
+           AND decision = 'admitted'
+           AND actor_id IS NOT NULL
+         GROUP BY project_id, content_hash
+        HAVING COUNT(DISTINCT actor_id) = 1
+       ) a
+  JOIN api_keys k ON k.id = a.actor_id
+ WHERE c.project_id = a.project_id
+   AND c.content_hash = a.content_hash
+   AND c.author_key_id IS NULL;
+
+UPDATE project_memory_chunks c
+   SET author_key_id = t.created_by_api_key_id,
+       author_label  = k.name
+  FROM tasks t
+  JOIN api_keys k ON k.id = t.created_by_api_key_id
+ WHERE c.task_id = t.id
+   AND c.author_key_id IS NULL
+   AND t.created_by_api_key_id IS NOT NULL;
+`,
+		Down: `
+DROP INDEX IF EXISTS idx_memory_chunks_author;
+ALTER TABLE project_memory_chunks DROP COLUMN IF EXISTS author_label;
+ALTER TABLE project_memory_chunks DROP COLUMN IF EXISTS author_key_id;
+`,
+	},
 }

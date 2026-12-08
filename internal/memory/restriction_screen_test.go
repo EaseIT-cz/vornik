@@ -153,7 +153,7 @@ func TestRecentWithContext_ExcludesRestrictedWithoutAFirewall(t *testing.T) {
 
 	recentAuditExpectRecentQuery(mock, "clean", "blocked")
 
-	rows, err := s.RecentWithContext(context.Background(), "p", 10, "", false, false, memoryfirewall.RequestContext{})
+	rows, err := s.RecentWithContext(context.Background(), "p", 10, "", false, false, "", memoryfirewall.RequestContext{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +171,7 @@ func TestRecentWithContext_ScreenErrorWithholdsEverything(t *testing.T) {
 
 	recentAuditExpectRecentQuery(mock, "clean", "blocked")
 
-	rows, err := s.RecentWithContext(context.Background(), "p", 10, "", false, false, memoryfirewall.RequestContext{})
+	rows, err := s.RecentWithContext(context.Background(), "p", 10, "", false, false, "", memoryfirewall.RequestContext{})
 	if err != nil {
 		t.Fatal(err)
 	}

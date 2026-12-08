@@ -127,6 +127,7 @@ func (a *memoryCompanionAdapter) Recall(ctx context.Context, projectID, query st
 	}
 	if a.repo != nil {
 		labelHitsProvenance(ctx, a.repo, projectID, out)
+		labelHitsAuthor(ctx, a.repo, projectID, out)
 	}
 	return out, nil
 }
@@ -151,6 +152,47 @@ func labelHitsProvenance(ctx context.Context, l provenanceLabeler, projectID str
 	for i := range hits {
 		hits[i].Provenance = labels[hits[i].ChunkID]
 	}
+}
+
+// authorLabeler reads hits' author labels (migration 271).
+type authorLabeler interface {
+	ChunkAuthorLabels(ctx context.Context, projectID string, chunkIDs []string) (map[string]string, error)
+}
+
+// labelHitsAuthor fills each hit's author. Like labelHitsProvenance, a lookup
+// failure leaves the labels empty: a search never fails because a label could
+// not be read.
+func labelHitsAuthor(ctx context.Context, l authorLabeler, projectID string, hits []api.MemorySearchResult) {
+	if l == nil || len(hits) == 0 {
+		return
+	}
+	ids := make([]string, len(hits))
+	for i, h := range hits {
+		ids[i] = h.ChunkID
+	}
+	labels, err := l.ChunkAuthorLabels(ctx, projectID, ids)
+	if err != nil {
+		return
+	}
+	for i := range hits {
+		hits[i].Author = labels[hits[i].ChunkID]
+	}
+}
+
+// ListAuthors serves list_scopes.authors: the live chunk count per author.
+func (a *memoryCompanionAdapter) ListAuthors(ctx context.Context, projectID string) ([]api.AuthorCount, error) {
+	if a == nil || a.repo == nil {
+		return nil, nil
+	}
+	rows, err := a.repo.ListAuthors(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]api.AuthorCount, len(rows))
+	for i, r := range rows {
+		out[i] = api.AuthorCount{Author: r.Author, Chunks: r.Chunks}
+	}
+	return out, nil
 }
 
 // memorySearchResultToAPI is the ONE conversion from a memory result to the
@@ -224,6 +266,7 @@ func (a *memoryCompanionAdapter) RecallRouting(ctx context.Context, projectID, q
 	// (live check 2026-10-23: hits came back without their provenance).
 	if a.repo != nil {
 		labelHitsProvenance(ctx, a.repo, projectID, out)
+		labelHitsAuthor(ctx, a.repo, projectID, out)
 	}
 	return out, routingVerdictToWire(verdict), nil
 }
@@ -240,7 +283,7 @@ func (a *memoryCompanionAdapter) RecallRouting(ctx context.Context, projectID, q
 // presence + content_class: "ready" when both are present;
 // "pending_embedding" when no embedding yet; "pending_classification"
 // when embedding present but class is empty / "unclassified".
-func (a *memoryCompanionAdapter) RecentMemory(ctx context.Context, projectID string, limit int, repoScope string, strictScope, onlyUntagged bool, actorKind, actorID string) ([]api.RecentMemoryEntry, error) {
+func (a *memoryCompanionAdapter) RecentMemory(ctx context.Context, projectID string, limit int, repoScope string, strictScope, onlyUntagged bool, author, actorKind, actorID string) ([]api.RecentMemoryEntry, error) {
 	if a == nil || a.s == nil {
 		return nil, nil
 	}
@@ -270,7 +313,7 @@ func (a *memoryCompanionAdapter) RecentMemory(ctx context.Context, projectID str
 		reqCtx.Role = rc.ActorKind
 		reqCtx.OperatorID = rc.ActorID
 	}
-	rows, err := a.s.RecentWithContext(ctx, projectID, limit, repoScope, strictScope, onlyUntagged, reqCtx)
+	rows, err := a.s.RecentWithContext(ctx, projectID, limit, repoScope, strictScope, onlyUntagged, author, reqCtx)
 	if err != nil {
 		return nil, err
 	}
@@ -284,6 +327,7 @@ func (a *memoryCompanionAdapter) RecentMemory(ctx context.Context, projectID str
 			Content:       r.Content,
 			CreatedAt:     r.CreatedAt.UTC().Format(time.RFC3339),
 			RepoScope:     r.RepoScope,
+			Author:        r.AuthorLabel,
 			IngestStatus:  deriveIngestStatus(r.HasEmbedding, r.ContentClass),
 			PolicyWarning: r.PolicyWarning,
 		}
@@ -304,7 +348,7 @@ func (a *memoryCompanionAdapter) ListMemory(ctx context.Context, in api.MemoryLi
 		return api.MemoryListPage{}, err
 	}
 	reqCtx := memoryfirewall.RequestContext{Purpose: memoryfirewall.PurposeOperational, Role: in.ActorKind, OperatorID: in.ActorID}
-	page, err := a.s.ListPageWithContext(ctx, in.ProjectID, after, in.Limit, reqCtx)
+	page, err := a.s.ListPageWithContext(ctx, in.ProjectID, after, in.Limit, in.Author, reqCtx)
 	if err != nil {
 		return api.MemoryListPage{}, err
 	}
@@ -315,7 +359,7 @@ func (a *memoryCompanionAdapter) ListMemory(ctx context.Context, in api.MemoryLi
 	for _, r := range page.Rows {
 		out.Entries = append(out.Entries, api.MemoryListEntry{
 			ChunkID: r.ChunkID, TaskID: r.TaskID, SourceName: r.SourceName, ContentClass: r.ContentClass,
-			Content: r.Content, PolicyWarning: r.PolicyWarning, CreatedAt: r.CreatedAt,
+			Content: r.Content, PolicyWarning: r.PolicyWarning, CreatedAt: r.CreatedAt, Author: r.AuthorLabel,
 		})
 	}
 	return out, nil

@@ -33,6 +33,8 @@ type MemoryListRequest struct {
 	Limit     int
 	ActorKind string
 	ActorID   string
+	// Author keeps only chunks written by the key with this label.
+	Author string
 }
 
 // MemoryListPage is one page after the firewall. Examined counts the rows
@@ -52,6 +54,7 @@ type MemoryListEntry struct {
 	Content       string
 	PolicyWarning string
 	CreatedAt     time.Time
+	Author        string
 }
 
 const (
@@ -74,6 +77,8 @@ var companionMemoryTools = map[string]bool{
 }
 
 type memoryListArgs struct {
+	// Author keeps only items written by the key with this label (migration 271).
+	Author string `json:"author"`
 	Cursor string `json:"cursor"`
 	Limit  *int   `json:"limit"`
 	Query  string `json:"query"`
@@ -89,6 +94,7 @@ type memoryListItem struct {
 	ContentClass  string `json:"content_class,omitempty"`
 	Snippet       string `json:"snippet"`
 	PolicyWarning string `json:"policy_warning,omitempty"`
+	Author        string `json:"author,omitempty"`
 }
 
 type memoryListResult struct {
@@ -136,6 +142,7 @@ func (s *Server) companionToolMemoryList(ctx context.Context, key *persistence.A
 		return "", errors.New("BAD_REQUEST: cursor does not decode; pass next_cursor from a previous memory_list page unchanged")
 	}
 	query := strings.TrimSpace(args.Query)
+	author := strings.TrimSpace(args.Author)
 	if query != "" && args.Cursor != "" {
 		return "", errors.New("BAD_REQUEST: a query does not page; omit cursor")
 	}
@@ -148,8 +155,12 @@ func (s *Server) companionToolMemoryList(ctx context.Context, key *persistence.A
 		// like the recall tool it carries no per-hit policy_warning and no
 		// withheld count (LLD 22, as built A2, review 6172 F1).
 		recallLimit := min(limit, 50)
+		fetchLimit := recallLimit
+		if author != "" {
+			fetchLimit = 50 // the author filter runs after the search
+		}
 		hits, err := s.memoryCompanion.Recall(ctx, key.ProjectID, query, RecallOptions{
-			Limit:     recallLimit,
+			Limit:     fetchLimit,
 			RepoScope: effectiveRepoScope(key, ""),
 			ActorKind: companionActorKind(key),
 			ActorID:   key.ID,
@@ -157,13 +168,16 @@ func (s *Server) companionToolMemoryList(ctx context.Context, key *persistence.A
 		if err != nil {
 			return "", fmt.Errorf("memory_list failed: %w", err)
 		}
-		if len(hits) > recallLimit { // one page, whatever the adapter returned (review 6172 F2)
-			hits = hits[:recallLimit]
-		}
 		for _, h := range hits {
+			if author != "" && h.Author != author {
+				continue
+			}
+			if len(entries) == recallLimit { // one page, whatever the adapter returned (review 6172 F2)
+				break
+			}
 			at, _ := time.Parse(time.RFC3339, h.CreatedAt)
 			entries = append(entries, MemoryListEntry{ChunkID: h.ChunkID, TaskID: h.TaskID, SourceName: h.SourceName,
-				ContentClass: h.ContentClass, Content: h.Content, CreatedAt: at})
+				ContentClass: h.ContentClass, Content: h.Content, CreatedAt: at, Author: h.Author})
 		}
 		out.Examined = len(hits)
 	} else {
@@ -173,6 +187,8 @@ func (s *Server) companionToolMemoryList(ctx context.Context, key *persistence.A
 			Limit:     limit,
 			ActorKind: companionActorKind(key),
 			ActorID:   key.ID,
+
+			Author: author,
 		})
 		if err != nil {
 			return "", fmt.Errorf("memory_list failed: %w", err)
@@ -200,6 +216,7 @@ func shapeMemoryListItem(e MemoryListEntry, now time.Time) memoryListItem {
 		ContentClass:  e.ContentClass,
 		Snippet:       memory.Snippet(e.Content, memoryListSnippetBytes),
 		PolicyWarning: e.PolicyWarning,
+		Author:        e.Author,
 	}
 	if !e.CreatedAt.IsZero() {
 		it.CreatedAt = e.CreatedAt.UTC().Format(time.RFC3339)

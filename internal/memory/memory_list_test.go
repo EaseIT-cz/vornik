@@ -19,7 +19,7 @@ import (
 // GitHub #119 item 6 (2026-10-08): the user sees what is kept, paged, with
 // source and age (LLD 22, "Memory the user can see").
 
-var listCols = []string{"id", "task_id", "source_name", "content_class", "content", "created_at", "repo_scope", "has_embedding"}
+var listCols = []string{"id", "task_id", "source_name", "content_class", "content", "created_at", "repo_scope", "author_label", "has_embedding"}
 
 func TestListLiveChunksPage_StatementExcludesRefutedAndSupersededAndPagesByKeyset(t *testing.T) {
 	db, mock, err := sqlmock.New()
@@ -30,9 +30,9 @@ func TestListLiveChunksPage_StatementExcludesRefutedAndSupersededAndPagesByKeyse
 	mock.ExpectQuery(regexp.QuoteMeta("validation_status NOT IN ('refuted','superseded')")+`(?s).*`+
 		regexp.QuoteMeta("(created_at, id) < ($3::timestamptz, $4::text)")+`(?s).*`+
 		regexp.QuoteMeta("ORDER BY created_at DESC, id DESC")).
-		WithArgs("proj", 100, at, "c-7").
-		WillReturnRows(sqlmock.NewRows(listCols).AddRow("c-6", "", "companion:hermes:note", "unclassified", "x", at, "", true))
-	rows, err := repo.ListLiveChunksPage(context.Background(), "proj", &ChunkCursor{CreatedAt: at, ID: "c-7"}, 100)
+		WithArgs("proj", 100, at, "c-7", nil).
+		WillReturnRows(sqlmock.NewRows(listCols).AddRow("c-6", "", "companion:hermes:note", "unclassified", "x", at, "", "", true))
+	rows, err := repo.ListLiveChunksPage(context.Background(), "proj", &ChunkCursor{CreatedAt: at, ID: "c-7"}, 100, "")
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	assert.Equal(t, "c-6", rows[0].ChunkID)
@@ -44,9 +44,9 @@ func TestListLiveChunksPage_CapsTheLimit(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = db.Close() }()
 	mock.ExpectQuery("FROM project_memory_chunks").
-		WithArgs("proj", ListPageMax, nil, "").
+		WithArgs("proj", ListPageMax, nil, "", nil).
 		WillReturnRows(sqlmock.NewRows(listCols))
-	_, err = NewRepository(db).ListLiveChunksPage(context.Background(), "proj", nil, 10_000)
+	_, err = NewRepository(db).ListLiveChunksPage(context.Background(), "proj", nil, 10_000, "")
 	require.NoError(t, err)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
@@ -60,7 +60,7 @@ func TestListRecentChunks_ExcludesRefutedAndSuperseded(t *testing.T) {
 	defer func() { _ = db.Close() }()
 	mock.ExpectQuery(regexp.QuoteMeta("validation_status NOT IN ('refuted','superseded')")).
 		WillReturnRows(sqlmock.NewRows(listCols))
-	_, err = NewRepository(db).ListRecentChunksWithOptions(context.Background(), "proj", 5, "", false, false)
+	_, err = NewRepository(db).ListRecentChunksWithOptions(context.Background(), "proj", 5, "", false, false, "")
 	require.NoError(t, err, "the recency statement must carry the live predicate")
 	require.NoError(t, mock.ExpectationsWereMet())
 }
@@ -141,10 +141,10 @@ func TestListPageWithContext_FirewallDropsButPagingContinues(t *testing.T) {
 	t0 := t1.Add(-time.Minute)
 	mock.ExpectQuery("FROM project_memory_chunks").
 		WillReturnRows(sqlmock.NewRows(listCols).
-			AddRow("keep", "", "companion:hermes:note", "decision", "fine", t1, "", true).
-			AddRow("blocked", "", "companion:hermes:note", "decision", "blocked by policy", t0, "", true))
+			AddRow("keep", "", "companion:hermes:note", "decision", "fine", t1, "", "", true).
+			AddRow("blocked", "", "companion:hermes:note", "decision", "blocked by policy", t0, "", "", true))
 	recentAuditExpectPolicyQuery(mock, "keep", "blocked")
-	page, err := s.ListPageWithContext(context.Background(), "proj", nil, 2, memoryfirewall.RequestContext{
+	page, err := s.ListPageWithContext(context.Background(), "proj", nil, 2, "", memoryfirewall.RequestContext{
 		Role: "companion:hermes", OperatorID: "key_1", Purpose: memoryfirewall.PurposeOperational,
 	})
 	require.NoError(t, err)

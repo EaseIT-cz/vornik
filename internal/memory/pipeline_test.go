@@ -383,6 +383,10 @@ func TestIngestArtifact_AdmittedHappy_RoleOfRecord(t *testing.T) {
 	// backfillClassMetadata.
 	mock.ExpectExec("UPDATE project_memory_chunks").
 		WillReturnResult(sqlmock.NewResult(0, 1))
+	// stampAuthor: a workflow chunk takes the task creator's key.
+	mock.ExpectExec("UPDATE project_memory_chunks c").
+		WithArgs("p", "a", "t").
+		WillReturnResult(sqlmock.NewResult(0, 1))
 	// Reviewer is role_of_record (Decision class) → MarkVerifiedByArtifact.
 	mock.ExpectExec("UPDATE project_memory_chunks").
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -624,12 +628,14 @@ func TestIngestCompanionNote_Admitted(t *testing.T) {
 	// backfillClassMetadata stamps companion_note.
 	mock.ExpectExec("UPDATE project_memory_chunks").
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	// SupersedeBySameSource still fires (companion-class is not
-	// role-of-record, so no MarkVerified — but supersede always
-	// runs). For source_name "companion:claude-code:note" the
-	// synth-aware supersede generates a no-extension stem/pattern.
+	// Author attribution (migration 271): the chunk is stamped with the
+	// authenticated key id passed to IngestCompanionNote, never anything
+	// the caller put in source_name or tags.
 	mock.ExpectExec("UPDATE project_memory_chunks").
-		WillReturnResult(sqlmock.NewResult(0, 0))
+		WithArgs("companion-example", sqlmock.AnyArg(), "akey-mem").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	// No supersede UPDATE: a companion deposit has no task id, so
+	// SupersedeBySameSource does not issue a statement.
 
 	got, err := p.IngestCompanionNote(
 		context.Background(),
@@ -654,6 +660,9 @@ func TestIngestCompanionNote_Admitted(t *testing.T) {
 	}
 	if !strings.HasPrefix(got.ArtifactID, "companion_") {
 		t.Errorf("ArtifactID = %q, want prefix 'companion_'", got.ArtifactID)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("author stamp / supersede not issued as expected: %v", err)
 	}
 }
 

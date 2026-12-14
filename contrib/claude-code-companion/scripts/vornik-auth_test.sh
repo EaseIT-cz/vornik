@@ -70,6 +70,19 @@ rc=$(run VORNIK_COMPANION_AUTH=signin -- --header-json)
 if [ "$rc" = 0 ] && [ "$(out)" = '{"Authorization":"Bearer vo_at_stub"}' ]; then ok "the flag alone: VORNIK_COMPANION_AUTH decides"; else bad "flag alone: rc=$rc out=$(out)"; fi
 rc=$(run VORNIK_COMPANION_TOKEN=sk-vornik-env -- --header-json)
 if [ "$rc" = 0 ] && [ "$(out)" = '{}' ] && ! stubran; then ok "the flag alone, no env mode: key"; else bad "flag alone key: rc=$rc out=$(out)"; fi
+# GitHub #1117: Claude Code refuses ${user_config.*} in a headersHelper, so the
+# helper is called with the flag alone and finds the mode in its environment:
+# the option's variable when Claude Code passes it, else VORNIK_COMPANION_AUTH.
+rc=$(run CLAUDE_PLUGIN_OPTION_COMPANION_AUTH=signin -- --header-json)
+if [ "$rc" = 0 ] && [ "$(out)" = '{"Authorization":"Bearer vo_at_stub"}' ]; then ok "#1117: the flag alone takes signin from the option's variable"; else bad "#1117 option var: rc=$rc out=$(out)"; fi
+rc=$(run CLAUDE_PLUGIN_OPTION_COMPANION_AUTH=key VORNIK_COMPANION_AUTH=signin VORNIK_COMPANION_TOKEN=sk-vornik-env -- --header-json)
+if [ "$(out)" = '{}' ] && ! stubran; then ok "#1117: the option's key is not overridden by VORNIK_COMPANION_AUTH"; else bad "#1117 option key: out=$(out)"; fi
+rc=$(run CLAUDE_PLUGIN_OPTION_COMPANION_AUTH=signin VORNIK_COMPANION_TOKEN=sk-vornik-env -- key --header-json)
+if [ "$(out)" = '{}' ] && ! stubran; then ok "#1117: an explicit mode argument still wins"; else bad "#1117 arg wins: out=$(out)"; fi
+# The regression itself: the MCP entry's helper carries no option.
+if ! grep -q 'headersHelper.*\${user_config' "$HERE/../.mcp.json"; then ok "#1117: .mcp.json's headersHelper holds no \${user_config}"; else bad "#1117: .mcp.json's headersHelper substitutes an option: $(grep headersHelper "$HERE/../.mcp.json")"; fi
+grep -q '"headersHelper": "\${CLAUDE_PLUGIN_ROOT}/scripts/vornik-auth.sh --header-json"' "$HERE/../.mcp.json" && ok "#1117: the helper is the resolver with the flag alone" || bad "#1117 helper line: $(grep headersHelper "$HERE/../.mcp.json")"
+
 # signin failing without --header-json prints nothing (no empty token)
 rc=$(run STUB_FAIL=1 -- signin)
 if [ "$rc" = 1 ] && [ -z "$(out)" ]; then ok "signin failing, plain: nothing, exit 1"; else bad "signin fail plain: rc=$rc out=$(out)"; fi

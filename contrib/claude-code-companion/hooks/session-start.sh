@@ -53,6 +53,13 @@ TOKEN="${VORNIK_COMPANION_TOKEN:-}"
 # environment or the options is not used, and none is exported.
 AUTH_MODE="${CLAUDE_PLUGIN_OPTION_COMPANION_AUTH:-${VORNIK_COMPANION_AUTH:-key}}"
 SIGNIN_REASON=""
+# GitHub #1117: the option reaches this hook but not the MCP entry's helper,
+# which sees only Claude Code's own environment. An option-only signin
+# therefore signs in the hooks and commands, not the MCP tools.
+MCP_SIGNIN_NOTE=""
+if [[ "${CLAUDE_PLUGIN_OPTION_COMPANION_AUTH:-}" == "signin" && "${VORNIK_COMPANION_AUTH:-}" != "signin" ]]; then
+  MCP_SIGNIN_NOTE="The Sign-in method option is signin, but Claude Code does not pass plugin options to the MCP connection's helper: Vornik's MCP tools sign in only with VORNIK_COMPANION_AUTH=signin where Claude Code starts (your shell profile, then a new Claude Code). The hooks and slash commands already use the sign-in."
+fi
 if [[ "$AUTH_MODE" == "signin" ]]; then
   TOKEN_FROM_OPTION=0
   if ! TOKEN=$(bash "$(dirname "${BASH_SOURCE[0]}")/../scripts/vornik-auth.sh" signin 2>/dev/null); then
@@ -142,7 +149,7 @@ if [[ -z "$TOKEN" ]]; then
   if [[ -n "$SIGNIN_REASON" ]]; then
     jq -n --arg ctx "## vornik-companion: Vornik sign-in not usable
 
-The plugin is set to sign in with vornikctl (companion_auth or VORNIK_COMPANION_AUTH is signin), but $SIGNIN_REASON. Vornik's tools will report that the server needs authentication. Run \`vornikctl companion login\` in a terminal, then start a new session." '{
+The plugin is set to sign in with vornikctl (companion_auth or VORNIK_COMPANION_AUTH is signin), but $SIGNIN_REASON. Vornik's tools will report that the server needs authentication. Run \`vornikctl companion login\` in a terminal, then start a new session.${MCP_SIGNIN_NOTE:+ $MCP_SIGNIN_NOTE}" '{
       hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: $ctx }
     }'
   fi
@@ -233,7 +240,7 @@ MCP_URL="$VORNIK_URL/api/v1/mcp/companion"
 # client by its signature (error 1010), which blocked every /upload (GitHub
 # #628). Keep the version equal to plugin.json; scripts/user_agent_test.sh
 # checks it.
-VORNIK_UA="vornik-companion/0.52.0 (claude-code)"
+VORNIK_UA="vornik-companion/0.52.1 (claude-code)"
 
 # build_digest emits the digest's markdown to stdout. Wrapped in a
 # function so the caller can capture it once at the end and emit the
@@ -559,6 +566,9 @@ emit_guidance_directive() {
 }
 GUIDANCE_DIRECTIVE=$(emit_guidance_directive)
 DIGEST=$(printf '%s\n%s' "$DIGEST" "$GUIDANCE_DIRECTIVE")
+if [[ -n "$MCP_SIGNIN_NOTE" ]]; then
+  DIGEST=$(printf '%s\n\n## vornik-companion: set VORNIK_COMPANION_AUTH=signin for the MCP tools\n\n%s\n' "$DIGEST" "$MCP_SIGNIN_NOTE")
+fi
 if [[ $ENV_FILE_NOTICE -eq 1 ]]; then
   DIGEST=$(printf '%s\n\n## vornik-companion: slash commands need VORNIK_COMPANION_TOKEN and VORNIK_URL in your shell\n\nThe values in the plugin'"'"'s options are not of the expected shape (an http(s) URL; a key of letters, digits, _ and -), so they were not passed on to /upload, /rag-ingest, /remember and /memory-correct. The tools work; set the two variables in your shell for the commands.\n' "$DIGEST")
 fi

@@ -263,4 +263,16 @@ grep -q "Vornik sign-in not usable" <<<"$(printf '%s' "$OUT" | jq -r '.hookSpeci
 OUT="$(env -i HOME="$SI" PATH="/usr/bin:/bin" VORNIK_COMPANION_AUTH=signin VORNIK_URL="http://127.0.0.1:1" bash "$HOOK" </dev/null 2>/dev/null)"
 grep -q "not on the PATH" <<<"$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.additionalContext')" || fail "a missing vornikctl was not named: $OUT"
 
+# GitHub #1117: the option reaches the hooks but not the MCP entry's helper,
+# so an option-only signin says the MCP connection needs the variable.
+: > "$SI/env"
+OUT="$(env -i HOME="$SI" PATH="$SI/bin:/usr/bin:/bin" CLAUDE_ENV_FILE="$SI/env" CLAUDE_PLUGIN_OPTION_COMPANION_AUTH=signin \
+  VORNIK_URL="http://127.0.0.1:1" bash "$HOOK" </dev/null 2>/dev/null)"
+grep -q "VORNIK_COMPANION_AUTH=signin where Claude Code starts" <<<"$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.additionalContext')" || fail "#1117: an option-only signin did not name the variable: $OUT"
+OUT="$(env -i HOME="$SI" PATH="$SI/bin:/usr/bin:/bin" CLAUDE_ENV_FILE="$SI/env" CLAUDE_PLUGIN_OPTION_COMPANION_AUTH=signin VORNIK_COMPANION_AUTH=signin \
+  VORNIK_URL="http://127.0.0.1:1" bash "$HOOK" </dev/null 2>/dev/null)"
+if grep -q "where Claude Code starts" <<<"$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.additionalContext')"; then fail "#1117: the notice appeared with VORNIK_COMPANION_AUTH=signin set"; fi
+OUT="$(env -i HOME="$SI" PATH="$SI/bin:/usr/bin:/bin" STUB_FAIL=1 CLAUDE_PLUGIN_OPTION_COMPANION_AUTH=signin VORNIK_URL="http://127.0.0.1:1" bash "$HOOK" </dev/null 2>/dev/null)"
+grep -q "where Claude Code starts" <<<"$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.additionalContext')" || fail "#1117: an unusable option-only signin did not name the variable: $OUT"
+
 echo "PASS: session-start.sh emits every standing directive on both paths, skips the digest on --refresh, and degrades cleanly without a token"

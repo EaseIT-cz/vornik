@@ -4,9 +4,10 @@
 #
 # Usage: vornik-auth.sh <mode> [--header-json]
 #
-#   mode   the plugin option companion_auth: "key", "signin", or empty.
-#          Empty means VORNIK_COMPANION_AUTH decides, and when that is empty
-#          too, "key". A set mode is never overridden, so a key user is never
+#   mode   "key", "signin", or absent. The hooks and commands pass the
+#          plugin option companion_auth; the MCP entry's helper passes none
+#          (GitHub #1117). Absent or empty: CLAUDE_PLUGIN_OPTION_COMPANION_AUTH,
+#          then VORNIK_COMPANION_AUTH, then "key". A set mode is never overridden, so a key user is never
 #          switched to a sign-in.
 #   key    prints the companion key: VORNIK_COMPANION_TOKEN, else the plugin
 #          option CLAUDE_PLUGIN_OPTION_COMPANION_TOKEN. No key: nothing, exit 1.
@@ -37,6 +38,12 @@ for a in "$@"; do
     *) mode="$a" ;;
   esac
 done
+# No mode argument (the MCP entry's helper, since Claude Code refuses
+# ${user_config.*} in a headersHelper: GitHub #1117): the option's variable,
+# when Claude Code passes it, then VORNIK_COMPANION_AUTH. Claude Code 2.1.346
+# passes neither options nor a server's env block to the helper, only its own
+# process environment (measured 2026-12-14).
+[ -n "$mode" ] || mode="${CLAUDE_PLUGIN_OPTION_COMPANION_AUTH:-}"
 [ -n "$mode" ] || mode="${VORNIK_COMPANION_AUTH:-}"
 [ -n "$mode" ] || mode=key
 

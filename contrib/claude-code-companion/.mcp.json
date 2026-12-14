@@ -6,7 +6,7 @@
       "headers": {
         "Authorization": "Bearer ${VORNIK_COMPANION_TOKEN:-${user_config.companion_token}}"
       },
-      "headersHelper": "${CLAUDE_PLUGIN_ROOT}/scripts/vornik-auth.sh ${user_config.companion_auth} --header-json"
+      "headersHelper": "${CLAUDE_PLUGIN_ROOT}/scripts/vornik-auth.sh --header-json"
     }
   }
 }

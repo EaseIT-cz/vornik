@@ -80,8 +80,11 @@ if [ "$(out)" = '{}' ] && ! stubran; then ok "#1117: the option's key is not ove
 rc=$(run CLAUDE_PLUGIN_OPTION_COMPANION_AUTH=signin VORNIK_COMPANION_TOKEN=sk-vornik-env -- key --header-json)
 if [ "$(out)" = '{}' ] && ! stubran; then ok "#1117: an explicit mode argument still wins"; else bad "#1117 arg wins: out=$(out)"; fi
 # The regression itself: the MCP entry's helper carries no option.
+# shellcheck disable=SC2016 # the patterns match the file's literal ${...}
+{
 if ! grep -q 'headersHelper.*\${user_config' "$HERE/../.mcp.json"; then ok "#1117: .mcp.json's headersHelper holds no \${user_config}"; else bad "#1117: .mcp.json's headersHelper substitutes an option: $(grep headersHelper "$HERE/../.mcp.json")"; fi
-grep -q '"headersHelper": "\${CLAUDE_PLUGIN_ROOT}/scripts/vornik-auth.sh --header-json"' "$HERE/../.mcp.json" && ok "#1117: the helper is the resolver with the flag alone" || bad "#1117 helper line: $(grep headersHelper "$HERE/../.mcp.json")"
+if grep -q '"headersHelper": "\${CLAUDE_PLUGIN_ROOT}/scripts/vornik-auth.sh --header-json"' "$HERE/../.mcp.json" ; then ok "#1117: the helper is the resolver with the flag alone"; else bad "#1117 helper line: $(grep headersHelper "$HERE/../.mcp.json")"; fi
+}
 
 # signin failing without --header-json prints nothing (no empty token)
 rc=$(run STUB_FAIL=1 -- signin)

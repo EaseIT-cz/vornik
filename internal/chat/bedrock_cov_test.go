@@ -518,6 +518,9 @@ func TestBedrockCov_LiveCatalog_SuccessAndCache(t *testing.T) {
 					"providerName":     "Anthropic",
 					"inputModalities":  []string{"TEXT"},
 					"outputModalities": []string{"TEXT"},
+					// Invocable on demand, as Bedrock reports for such a
+					// model; since #1037 the list keeps only invocable ones.
+					"inferenceTypesSupported": []string{"ON_DEMAND"},
 				},
 				map[string]any{ // filtered out: image output
 					"modelId":          "amazon.titan-image",

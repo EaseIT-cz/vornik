@@ -450,10 +450,19 @@ func (c *Config) Validate() error {
 	if err := c.validateDatabase(); err != nil {
 		return err
 	}
+	if err := c.validateModelSampling(); err != nil {
+		return err
+	}
 	if err := c.Companion.OAuth.validate(); err != nil {
 		return err
 	}
 	if err := c.Bench.validate(c.Database.Name, c.Database.Driver); err != nil {
+		return err
+	}
+	if err := validateInstinctEvery(c.Bench, c.Instinct.Enabled); err != nil {
+		return err
+	}
+	if err := c.Blackbox.validate(); err != nil {
 		return err
 	}
 	// A doctor threshold outside its range produces a check that can never
@@ -475,6 +484,9 @@ func (c *Config) Validate() error {
 		return err
 	}
 	if err := c.Admin.ValidateOperatorKeyIDs(); err != nil {
+		return err
+	}
+	if err := c.Scraper.Screenshot.Validate(); err != nil {
 		return err
 	}
 	if err := c.Doctor.Thresholds.Validate(); err != nil {
@@ -909,12 +921,31 @@ func (c *Config) validateDatabase() error {
 		if c.Database.User == "" {
 			return c.requiredErr("database user is required")
 		}
+		if err := c.Database.validatePool(); err != nil {
+			return err
+		}
 	case "sqlite":
 		if c.Database.Path == "" {
 			return c.requiredErr("database path is required for sqlite driver")
 		}
 	default:
 		return fmt.Errorf("unsupported database driver: %s", driver)
+	}
+	return nil
+}
+
+// validatePool refuses a negative pool setting, and an idle limit above the
+// open limit, comparing the effective values (#1042): max_idle_conns: 30
+// alone is refused against the default 25.
+func (d DatabaseConfig) validatePool() error {
+	if d.MaxOpenConns < 0 {
+		return fmt.Errorf("database.max_open_conns must not be negative (0 means the default, %d)", DefaultDBMaxOpenConns)
+	}
+	if d.MaxIdleConns < 0 {
+		return fmt.Errorf("database.max_idle_conns must not be negative (0 means the default, %d)", DefaultDBMaxIdleConns)
+	}
+	if open, idle := d.PoolLimits(); idle > open {
+		return fmt.Errorf("database.max_idle_conns (%d) must not exceed database.max_open_conns (%d)", idle, open)
 	}
 	return nil
 }

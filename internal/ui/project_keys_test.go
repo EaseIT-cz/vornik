@@ -117,6 +117,8 @@ func (m *uiMemAPIKeyRepo) UpdateAllowPush(_ context.Context, id string, allowed 
 	}
 	return persistence.ErrAPIKeyNotFound
 }
+
+func (*uiMemAPIKeyRepo) UpdateDefaultRepoScope(context.Context, string, string) error { return nil }
 func (m *uiMemAPIKeyRepo) RevokeByName(_ context.Context, name string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

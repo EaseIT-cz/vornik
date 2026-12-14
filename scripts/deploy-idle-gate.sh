@@ -7,15 +7,18 @@
 # request because the gate it replaces looked at tasks only.
 # see LLD § https://docs.vornik.io §8
 #
-# --drain (GitHub #290): once idle, set the daemon's drain bit FIRST
-# (`vornikctl daemon drain`, a lease of --drain-ttl seconds), then read tasks
-# and in-flight again AFTER it, waiting under drain until in-flight is 0. A
+# --drain (GitHub #290): at 0 tasks (since 2026-12-06 even with chat requests
+# in flight) set the daemon's drain bit FIRST (`vornikctl daemon drain`, a
+# lease of --drain-ttl seconds), then read tasks and in-flight again AFTER
+# it, waiting under drain until in-flight is 0. One drained wait lasts at
+# most --drain-rounds; after it the gate undrains and drains again only at
+# an idle moment. A
 # request that starts after the bit gets 503, so none can start uncounted
 # before the restart. A task appearing under drain undrains and waits
 # undrained. Every non-zero exit while drained undrains first. On exit 0 the
 # drain is LEFT SET: restart at once (SIGTERM makes it permanent); if the
 # deploy aborts instead, run `vornikctl daemon undrain` (or let it expire).
-# see LLD § https://docs.vornik.io §9
+# see LLD § https://docs.vornik.io §9, §14
 #
 # --config FILE (GitHub #581 D3): on a managed image, read the operations
 # URL and the instance_admin key from the instance's own config file, through
@@ -26,8 +29,9 @@
 # see LLD § https://docs.vornik.io, amendment 2026-10-29 (#581) D3
 #
 # Usage: deploy-idle-gate.sh [--rounds N] [--interval SECONDS]
-#                            [--drain [--drain-ttl SECONDS]] [--config FILE]
-#   defaults: 80 rounds, 30 s apart (a 40-minute ceiling); drain TTL 300 s
+#                            [--drain [--drain-ttl SECONDS] [--drain-rounds N]] [--config FILE]
+#   defaults: 80 rounds, 30 s apart (a 40-minute ceiling); drain TTL 300 s;
+#   one drained wait at most 12 rounds;
 #   (1 to 3600).
 # Reads vornikctl from PATH; without --config the caller exports
 # VORNIK_API_URL and an admin VORNIK_API_KEY. A failed read is never taken
@@ -37,28 +41,35 @@
 # (aborted); 3 never idle within the rounds; 64 bad usage; 129/130/143 a
 # signal.
 #
-# Deploy order: this gate (undrained) → swap binaries → this gate --drain →
-# systemctl restart, with nothing in between the last two.
+# Deploy order: swap binaries → this gate --drain → systemctl restart, with
+# nothing in between the last two (the undrained pre-gate was dropped
+# 2026-12-06: under steady chat traffic it never passed; LLD §14.6).
 set -u
 
 rounds=80
 interval=30
 drain=0
 drain_ttl=300
+# drain_rounds bounds one drained wait: 12 rounds at the default 30 s
+# interval is 6 minutes, longer than the 5-minute provider timeout a chat
+# request runs under (a shorter --interval shortens it; running out only
+# undrains, it never cuts a request). 2026-12-06.
+drain_rounds=12
 config=
 usage() {
   echo "deploy-idle-gate: $1" >&2
-  echo "usage: deploy-idle-gate.sh [--rounds N] [--interval SECONDS] [--drain [--drain-ttl SECONDS]] [--config FILE]" >&2
+  echo "usage: deploy-idle-gate.sh [--rounds N] [--interval SECONDS] [--drain [--drain-ttl SECONDS] [--drain-rounds N]] [--config FILE]" >&2
   exit 64
 }
 while [ $# -gt 0 ]; do
   case "$1" in
-    --rounds|--interval|--drain-ttl|--config)
+    --rounds|--interval|--drain-ttl|--drain-rounds|--config)
       [ $# -ge 2 ] || usage "$1 needs a value"
       case "$1" in
         --rounds) rounds=$2 ;;
         --interval) interval=$2 ;;
         --config) config=$2; [ -n "$config" ] || usage "--config needs a file" ;;
+        --drain-rounds) drain_rounds=$2 ;;
         *) drain_ttl=$2 ;;
       esac
       shift 2 ;;
@@ -67,13 +78,16 @@ while [ $# -gt 0 ]; do
     *) usage "unknown argument: $1" ;;
   esac
 done
-for v in "$rounds" "$interval" "$drain_ttl"; do
+for v in "$rounds" "$interval" "$drain_ttl" "$drain_rounds"; do
   case "$v" in
-    ''|*[!0-9]*) usage "--rounds, --interval and --drain-ttl take whole numbers" ;;
+    ''|*[!0-9]*) usage "--rounds, --interval, --drain-ttl and --drain-rounds take whole numbers" ;;
   esac
 done
 if [ "$drain_ttl" -lt 1 ] || [ "$drain_ttl" -gt 3600 ]; then
   usage "--drain-ttl must be from 1 to 3600 seconds"
+fi
+if [ "$drain_rounds" -lt 1 ]; then
+  usage "--drain-rounds must be at least 1"
 fi
 
 # accepted returns 0 when the daemon answers the in-flight read with the key in
@@ -184,19 +198,32 @@ read_round() {
   [ -n "$busy_requests" ] || busy_requests="?"
 }
 
+# drain_busy: with --drain, phase A drains at 0 tasks even with chat
+# requests in flight (under steady traffic an idle instant may never come;
+# the bit refuses new requests and those in flight finish). After one
+# drained wait runs out, it drains only at an idle instant, as before
+# (2026-12-06, LLD deploy-idle-gate §14).
+drain_busy=1
+drained_round=0
+# may_drain: phase A may set the bit this round: at an idle instant, or
+# with --drain at 0 tasks while the busy fallback is not spent.
+may_drain() {
+  [ "$rc" = 0 ] || { [ "$drain" = 1 ] && [ "$drain_busy" = 1 ]; }
+}
 i=1
 while [ "$i" -le "$rounds" ]; do
   if [ "$drained" = 1 ]; then
     set_drain # renew: the lease must outlive the wait
   fi
   read_round
-  if [ "$drained" = 0 ] && [ "$tasks" = 0 ] && [ "$rc" = 0 ]; then
+  if [ "$drained" = 0 ] && [ "$tasks" = 0 ] && may_drain; then
     if [ "$drain" = 0 ]; then
       echo "deploy-idle-gate: idle (0 tasks, 0 in-flight requests)"
       exit 0
     fi
-    # Idle undrained: set the bit, then read again AFTER it, this round.
+    # Set the bit, then read again AFTER it, this round.
     set_drain
+    drained_round=0
     read_round
   fi
   if [ "$drained" = 1 ]; then
@@ -207,6 +234,13 @@ while [ "$i" -le "$rounds" ]; do
     if [ "$tasks" != 0 ]; then
       echo "deploy-idle-gate: $tasks task(s) under drain; undraining to wait without refusing requests"
       undrain
+    else
+      drained_round=$((drained_round + 1))
+      if [ "$drained_round" -ge "$drain_rounds" ]; then
+        echo "deploy-idle-gate: $busy_requests request(s) still in flight after $drained_round drained round(s); undraining, and draining again only at an idle moment"
+        undrain
+        drain_busy=0
+      fi
     fi
   fi
   echo "deploy-idle-gate: busy: $tasks task(s), $busy_requests in-flight request(s); waiting (round $i/$rounds)"

@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"vornik.io/vornik/internal/chat"
+	"vornik.io/vornik/internal/counterfactual"
 	"vornik.io/vornik/internal/executor/agenthealth"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/registry"
@@ -55,6 +56,9 @@ func agentModelExecutor(t *testing.T, rt *MockRuntime, maxAttempts int, roleMode
 	res.swarms["hermes--fin"].Roles[0].Model = roleModel
 	task, _ := tr.Get(context.Background(), "t-agent")
 	task.Payload = payload
+	if counterfactual.ExtractPayload(payload).IsReplay {
+		task.GoalOrigin = persistence.TaskGoalOriginCounterfactual // #1073: a replay the engine created
+	}
 	tr.AddTask(task)
 	return e, tr
 }

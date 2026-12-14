@@ -38,7 +38,19 @@ INPUT="$(cat 2>/dev/null)"
 
 [[ "$MODE" == observe || "$MODE" == recalled ]] || exit 0
 [[ "${VORNIK_NUDGE:-}" == off ]] && exit 0
-[[ -n "${VORNIK_COMPANION_TOKEN:-${CLAUDE_PLUGIN_OPTION_COMPANION_TOKEN:-}}" ]] || exit 0
+# A credential must exist; this hook makes no network call. In "signin" mode
+# (LLD 25 F4.1 A) that is the vornikctl key file, checked on disk without
+# starting vornikctl; best effort: the file can exist while its sign-in is
+# unusable.
+if [[ "${CLAUDE_PLUGIN_OPTION_COMPANION_AUTH:-${VORNIK_COMPANION_AUTH:-key}}" == "signin" ]]; then
+  # Where vornikctl keeps it: Go's os.UserConfigDir, which on macOS is
+  # ~/Library/Application Support whatever XDG_CONFIG_HOME says.
+  if [[ "${OSTYPE:-}" == darwin* ]]; then _kf="$HOME/Library/Application Support/vornik/companion/default.key"
+  else _kf="${XDG_CONFIG_HOME:-$HOME/.config}/vornik/companion/default.key"; fi
+  [[ -f "$_kf" ]] || exit 0
+else
+  [[ -n "${VORNIK_COMPANION_TOKEN:-${CLAUDE_PLUGIN_OPTION_COMPANION_TOKEN:-}}" ]] || exit 0
+fi
 command -v jq >/dev/null 2>&1 || exit 0
 
 THRESHOLD="${VORNIK_NUDGE_THRESHOLD:-3}"

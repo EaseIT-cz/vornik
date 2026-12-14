@@ -33,7 +33,7 @@
             {{end}}
             {{with .AgentApprovals}}
             <div class="mb-4 space-y-2">
-                <h2 class="text-sm font-semibold text-gray-400 uppercase tracking-wide">Waiting on your approver device</h2>
+                <h2 class="text-sm font-semibold text-gray-400">Waiting on your approver device</h2>
                 <p class="text-xs text-gray-500">Your assistant's requests are decided on the phone you paired, not here.</p>
                 <ul class="v-list">
                     {{range .}}<li class="v-inbox-row"><div class="v-inbox-row__body flex flex-wrap items-center justify-between gap-2">
@@ -45,7 +45,7 @@
             {{end}}
             {{with .AgentApplyFailed}}
             <div class="mb-4 space-y-2">
-                <h2 class="text-sm font-semibold text-gray-400 uppercase tracking-wide">Approved, but could not be applied</h2>
+                <h2 class="text-sm font-semibold text-gray-400">Approved, but could not be applied</h2>
                 <ul class="v-list">
                     {{range .}}<li class="v-inbox-row"><div class="v-inbox-row__body flex flex-wrap items-center justify-between gap-2">
                         <div class="min-w-0"><p class="text-sm text-gray-100">{{.Sentence}}</p><p class="text-xs text-gray-500">{{with .Approved}}Approved {{.}}. {{end}}{{.Reason}}</p>
@@ -58,7 +58,7 @@
             {{end}}
             {{with .ApproverNotices}}
             <div class="mb-4 space-y-2">
-                <h2 class="text-sm font-semibold text-gray-400 uppercase tracking-wide">Notices</h2>
+                <h2 class="text-sm font-semibold text-gray-400">Notices</h2>
                 <ul class="v-list">
                     {{range .}}<li class="v-inbox-row"><div class="v-inbox-row__body flex flex-wrap items-center justify-between gap-2">
                         <p class="min-w-0 text-sm text-gray-100">{{.Text}}</p>
@@ -72,7 +72,7 @@
             {{end}}
             {{if .AgentApprovalsFailed}}
             <div class="mb-4 space-y-2">
-                <h2 class="text-sm font-semibold text-gray-400 uppercase tracking-wide">Waiting on your approver device</h2>
+                <h2 class="text-sm font-semibold text-gray-400">Waiting on your approver device</h2>
                 <p class="rounded-lg border border-amber-600/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">Could not load the requests waiting on your approver device, so they are not listed or counted here. They are still waiting there: open Vornik approvals on the phone you paired.</p>
             </div>
             {{end}}
@@ -87,7 +87,7 @@
             {{end}}
             {{with .StandingGrants}}
             <div class="mt-4 space-y-2">
-                <h2 class="text-sm font-semibold text-gray-400 uppercase tracking-wide">Standing approvals</h2>
+                <h2 class="text-sm font-semibold text-gray-400">Standing approvals</h2>
                 <p class="text-xs text-gray-500">Writes these cover are sent without showing you their text. Pause or revoke takes effect on the next write; a write already being sent completes.</p>
                 <ul class="v-list">{{range .}}
                     <li class="v-inbox-row"><div class="v-inbox-row__body space-y-1.5 text-xs text-gray-300">
@@ -114,7 +114,7 @@
                  (approve/reject/answer/retry/fix-it) live on the pinned
                  "Needs your attention" queue above, not here. */}}
             <div class="mt-8 space-y-3">
-                <h2 class="text-sm font-semibold text-gray-400 uppercase tracking-wide">Your requests</h2>
+                <h2 class="text-sm font-semibold text-gray-400">Your requests</h2>
                 {{if or .Requests .RecentRequests}}
                 <ul class="v-list">
                     {{range .Requests}}{{template "requestCardItem" .}}{{end}}
@@ -128,8 +128,8 @@
                          rendering path. */}}
                     {{range .RecentRequests}}{{template "requestCardItem" .}}{{end}}
                 </ul>
-                {{if .HasMoreRecent}}
-                <p class="text-xs text-amber-600 dark:text-amber-400 mt-2">…and more requests waiting — showing the most recent {{.RecentRequestsPageSize}}.</p>
+                {{if or .MoreRecent .HasMoreRecent}}
+                <p class="text-xs text-gray-400 mt-2">Showing the 10 most recent. <a href="/ui/results" class="text-brand-400 hover:text-brand-300 underline">See all results</a></p>
                 {{end}}
                 {{else}}
                 {{template "emptyState" (dict "Icon" "tasks" "Title" "Describe what you want and Vornik will set it up" "Hint" "The guided composer is coming soon — for now, start from the project wizard." "CTAHref" "/ui/projects/new" "CTALabel" "Start a project")}}

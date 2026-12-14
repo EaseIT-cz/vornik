@@ -107,6 +107,9 @@ func (e *Executor) handleCallProjectStep(
 	step *registry.WorkflowStep,
 	stepResults map[string]json.RawMessage,
 ) (callProjectResult, error) {
+	if isReplayTask(task) { // #1076: no task in another project
+		return callProjectResult{}, e.refuseInReplay(task, "call_project", currentStepID)
+	}
 	if !interProjectEnabled() || e.cpcRepo == nil {
 		return callProjectResult{}, errCrossProjectDisabled
 	}

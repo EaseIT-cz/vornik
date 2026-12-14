@@ -128,7 +128,7 @@ func TestCompanionMCP_Initialize(t *testing.T) {
 	require.Nil(t, resp.Error)
 	result, ok := resp.Result.(map[string]any)
 	require.True(t, ok)
-	assert.Equal(t, companionMCPProtocolVersion, result["protocolVersion"])
+	assert.Equal(t, companionMCPLatestProtocolVersion, result["protocolVersion"]) // no version asked: the latest (LLD 25 F5.5)
 	srvInfo, _ := result["serverInfo"].(map[string]any)
 	assert.Equal(t, companionMCPServerName, srvInfo["name"])
 }

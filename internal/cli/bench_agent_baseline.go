@@ -239,7 +239,10 @@ func probeModel(ctx context.Context, client *http.Client, endpoint, apiKey, mode
 			"bench daemon's one agent endpoint; otherwise compare them by hand (docs: Run a model comparison)",
 			endpoint, model, strings.Join(ids, ", "))
 	}
-	body, err := json.Marshal(map[string]any{"model": model, "max_tokens": 4,
+	// 64, not 4 (GitHub #1053): a reasoning model behind Bedrock refused
+	// max_tokens 4 with HTTP 400 and answered "stop" at 64. The probe checks
+	// that the model answers under its own id, not how short it can be.
+	body, err := json.Marshal(map[string]any{"model": model, "max_tokens": probeMaxTokens,
 		"messages": []map[string]string{{"role": "user", "content": "Reply with OK."}}})
 	if err != nil {
 		return err
@@ -247,7 +250,23 @@ func probeModel(ctx context.Context, client *http.Client, endpoint, apiKey, mode
 	var reply struct {
 		Model string `json:"model"`
 	}
-	if err := probeCall(ctx, client, http.MethodPost, endpoint+"/chat/completions", apiKey, body, &reply); err != nil {
+	err = probeCall(ctx, client, http.MethodPost, endpoint+"/chat/completions", apiKey, body, &reply)
+	var refused *probeHTTPError
+	if errors.As(err, &refused) && refused.status >= 400 && refused.status < 500 {
+		// Some models refuse the max_tokens parameter itself (they take
+		// max_completion_tokens): ask once more without it (review 83d7 F3).
+		bare, mErr := json.Marshal(map[string]any{"model": model,
+			"messages": []map[string]string{{"role": "user", "content": "Reply with OK."}}})
+		if mErr != nil {
+			return mErr
+		}
+		if err = probeCall(ctx, client, http.MethodPost, endpoint+"/chat/completions", apiKey, bare, &reply); err != nil {
+			return fmt.Errorf("probe-model: %s lists %q, but a one-line completion returned HTTP %d, with max_tokens %d "+
+				"and without it (%.300s); check the request against the provider's limits for this model",
+				endpoint, model, refused.status, probeMaxTokens, refused.body)
+		}
+	}
+	if err != nil {
 		return err
 	}
 	if reply.Model != model {
@@ -256,6 +275,21 @@ func probeModel(ctx context.Context, client *http.Client, endpoint, apiKey, mode
 			endpoint, model, reply.Model)
 	}
 	return nil
+}
+
+// probeMaxTokens is the completion cap the probe sends (GitHub #1053).
+const probeMaxTokens = 64
+
+// probeHTTPError is a non-200 answer, kept typed so probeModel can tell a
+// refused request (4xx) from an endpoint that is down.
+type probeHTTPError struct {
+	url    string
+	status int
+	body   string
+}
+
+func (e *probeHTTPError) Error() string {
+	return fmt.Sprintf("probe-model: %s: HTTP %d: %.300s", e.url, e.status, e.body)
 }
 
 func probeCall(ctx context.Context, client *http.Client, method, url, apiKey string, body []byte, out any) error {
@@ -279,7 +313,7 @@ func probeCall(ctx context.Context, client *http.Client, method, url, apiKey str
 		return fmt.Errorf("probe-model: read %s: %w", url, err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("probe-model: %s: HTTP %d: %.300s", url, resp.StatusCode, raw)
+		return &probeHTTPError{url: url, status: resp.StatusCode, body: string(raw)}
 	}
 	if err := json.Unmarshal(raw, out); err != nil {
 		return fmt.Errorf("probe-model: %s: %w", url, err)

@@ -743,6 +743,7 @@ func runBenchAgentRun(cmd *cobra.Command, _ []string) error {
 	// the journal is written, so the evidence is kept.
 	pinErr := stampPin(&journal, benchAgentExpectModel, benchAgentPinnedSwarmSHA256)
 	stampCallFailures(cmd.Context(), store, &journal)
+	stampLearningActs(cmd.Context(), store, &journal, cmd.ErrOrStderr()) // #1062 D
 
 	f, err := os.Create(filepath.Clean(benchAgentJournalPath))
 	if err != nil {
@@ -807,7 +808,17 @@ func stampObservedModels(ctx context.Context, store *agentbench.SQLTraceStore, j
 		}
 	}
 	observed, err := store.ObservedModels(ctx, execIDs)
-	if err != nil || len(observed) == 0 {
+	if err != nil {
+		return
+	}
+	// An attempts fan-out runs its models in child tasks (#606, design
+	// §12.53). Best-effort as above: a store that cannot answer adds nothing.
+	if children, err := store.ChildModelsOfExecutions(ctx, execIDs); err == nil {
+		for role, model := range children {
+			agentbench.AddObservedModel(observed, role, model)
+		}
+	}
+	if len(observed) == 0 {
 		return
 	}
 	journal.Manifest.Arm.Models = observed
@@ -1520,6 +1531,13 @@ func runBenchAgentCompare(cmd *cobra.Command, args []string) error {
 	// pre-registration did not yet name a supported metric.
 	if _, err := agentbench.CompareJournals(a, b, 0); err != nil {
 		return err
+	}
+	// A learning arm whose learning never acted makes no learning claim
+	// (GitHub #1062 D, design item 4); the comparison itself still prints.
+	for _, j := range []agentbench.Journal{a, b} {
+		if refusal := learningClaimRefusal(j); refusal != "" {
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "REFUSED learning claim: %s\n", refusal)
+		}
 	}
 
 	metricA := strings.TrimSpace(a.Manifest.PreRegistration.Metric)

@@ -307,7 +307,8 @@ func NewRouter(server *Server, cfg *config.Config) *Router {
 		mux.HandleFunc("/api/v1/admin/operator-credentials", server.AdminOperatorCredentials)
 		mux.HandleFunc("/api/v1/admin/operator-credentials/", server.AdminOperatorCredentials)
 		// Leader-lock release (issue #60): the predicate in DeleteExpired is
-		// the control, enforced here, daemon-side; the admin gate fronts it.
+		// the control, enforced here, daemon-side; an admin-class check fronts
+		// it in both editions (#1051), not the Enterprise admin suite gate.
 		mux.HandleFunc("/api/v1/admin/leader-locks/release", server.LeaderLockRelease)
 		// Chat-audit list endpoint — CLI mirror of /ui/admin/chat-audit.
 		// One row per dispatcher turn (system prompt hash, model, tool
@@ -459,6 +460,8 @@ func NewRouter(server *Server, cfg *config.Config) *Router {
 		mux.HandleFunc("/api/v1/instincts", server.ListInstincts)
 		mux.HandleFunc("/api/v1/instincts/", server.instinctsRouter)
 		mux.HandleFunc("/api/v1/admin/instincts/recompute", server.AdminInstinctsRecompute)
+		// GitHub #1062 B: demote active retry-resolved lessons (explicit, audited).
+		mux.HandleFunc("/api/v1/admin/instincts/demote", server.AdminInstinctsDemote)
 
 		// Companion MCP server (LLD 21). Speaks MCP JSON-RPC over HTTP;
 		// the host-LLM plugin connects with the bearer key minted via
@@ -484,6 +487,7 @@ func NewRouter(server *Server, cfg *config.Config) *Router {
 		mux.HandleFunc("/api/v1/admin/bench/freeze", server.AdminBenchFreeze)
 		mux.HandleFunc("/api/v1/admin/bench/learned-state", server.AdminBenchLearnedState)
 		mux.HandleFunc("/api/v1/admin/bench/triggers", server.AdminBenchCreateTrigger)
+		mux.HandleFunc("/api/v1/admin/bench/instinct-tick", server.AdminBenchInstinctTick) // #1062 E
 		mux.HandleFunc("/api/v1/admin/workflow-healing/triggers", server.AdminHealingTriggersList)
 		mux.HandleFunc("/api/v1/admin/workflow-healing/triggers/", server.adminHealingTriggersItem)
 		// Override surface (Phase B operator-tuning, migration 81) —

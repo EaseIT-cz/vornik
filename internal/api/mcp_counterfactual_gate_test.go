@@ -111,7 +111,8 @@ func TestApplyCounterfactualMCPGate_RepoErrorBubbles(t *testing.T) {
 // is NOT replay-safe (the operator deliberately chose this stub).
 func TestApplyCounterfactualMCPGate_OperatorStubWins(t *testing.T) {
 	repo := gateTaskRepo(&persistence.Task{
-		ID: "t-cf",
+		ID:         "t-cf",
+		GoalOrigin: persistence.TaskGoalOriginCounterfactual, // #1073: a replay the engine created
 		Payload: json.RawMessage(`{"context":{"counterfactual":{
 			"tool_result_override":{"mcp__broker__place_order":"{\"status\":\"stubbed\"}"}
 		}}}`),
@@ -139,7 +140,8 @@ func TestApplyCounterfactualMCPGate_OperatorStubWins(t *testing.T) {
 // (the deny-by-default branch).
 func TestApplyCounterfactualMCPGate_NotReplaySafeBlock(t *testing.T) {
 	repo := gateTaskRepo(&persistence.Task{
-		ID: "t-cf",
+		ID:         "t-cf",
+		GoalOrigin: persistence.TaskGoalOriginCounterfactual, // #1073: a replay the engine created
 		Payload: json.RawMessage(`{"context":{"counterfactual":{
 			"model_override_all_roles":"opus",
 			"original_tools":["mcp__broker__place_order"]
@@ -175,7 +177,8 @@ func TestApplyCounterfactualMCPGate_NotReplaySafeBlock(t *testing.T) {
 // proves the production default never lets a live order through replay.
 func TestApplyCounterfactualMCPGate_DefaultAllowListStubsQualifiedBroker(t *testing.T) {
 	repo := gateTaskRepo(&persistence.Task{
-		ID: "t-cf",
+		ID:         "t-cf",
+		GoalOrigin: persistence.TaskGoalOriginCounterfactual, // #1073: a replay the engine created
 		Payload: json.RawMessage(`{"context":{"counterfactual":{
 			"model_override_all_roles":"opus",
 			"original_tools":["mcp__broker__place_order"]
@@ -204,7 +207,8 @@ func TestApplyCounterfactualMCPGate_DefaultAllowListStubsQualifiedBroker(t *test
 // sees real read-only data).
 func TestApplyCounterfactualMCPGate_ReplaySafePasses(t *testing.T) {
 	repo := gateTaskRepo(&persistence.Task{
-		ID: "t-cf",
+		ID:         "t-cf",
+		GoalOrigin: persistence.TaskGoalOriginCounterfactual, // #1073: a replay the engine created
 		Payload: json.RawMessage(`{"context":{"counterfactual":{
 			"model_override_all_roles":"opus",
 			"original_tools":["mcp__broker__read_only_query"]
@@ -231,7 +235,8 @@ func TestApplyCounterfactualMCPGate_ReplaySafePasses(t *testing.T) {
 // non-deny-listed tool ran live).
 func TestApplyCounterfactualMCPGate_InOriginalButNotReplaySafeStubbed(t *testing.T) {
 	repo := gateTaskRepo(&persistence.Task{
-		ID: "t-cf",
+		ID:         "t-cf",
+		GoalOrigin: persistence.TaskGoalOriginCounterfactual, // #1073: a replay the engine created
 		Payload: json.RawMessage(`{"context":{"counterfactual":{
 			"original_tools":["mcp__unknown__do_thing"]
 		}}}`),
@@ -254,7 +259,8 @@ func TestApplyCounterfactualMCPGate_InOriginalButNotReplaySafeStubbed(t *testing
 // response (the LLD's "we can't fabricate a recorded output" rule).
 func TestApplyCounterfactualMCPGate_NotInOriginalBlocked(t *testing.T) {
 	repo := gateTaskRepo(&persistence.Task{
-		ID: "t-cf",
+		ID:         "t-cf",
+		GoalOrigin: persistence.TaskGoalOriginCounterfactual, // #1073: a replay the engine created
 		Payload: json.RawMessage(`{"context":{"counterfactual":{
 			"model_override_all_roles":"opus",
 			"original_tools":["mcp__fs__read_file"]
@@ -281,7 +287,8 @@ func TestApplyCounterfactualMCPGate_NotInOriginalBlocked(t *testing.T) {
 // also on the replay-safe allow-list.
 func TestApplyCounterfactualMCPGate_InOriginalPasses(t *testing.T) {
 	repo := gateTaskRepo(&persistence.Task{
-		ID: "t-cf",
+		ID:         "t-cf",
+		GoalOrigin: persistence.TaskGoalOriginCounterfactual, // #1073: a replay the engine created
 		Payload: json.RawMessage(`{"context":{"counterfactual":{
 			"original_tools":["mcp__fs__read_file"]
 		}}}`),
@@ -305,8 +312,9 @@ func TestApplyCounterfactualMCPGate_InOriginalPasses(t *testing.T) {
 // the deny-list, so every unstubbed tool is blocked.
 func TestApplyCounterfactualMCPGate_OriginalToolsUnknownFailsClosed(t *testing.T) {
 	repo := gateTaskRepo(&persistence.Task{
-		ID:      "t-cf",
-		Payload: json.RawMessage(`{"context":{"counterfactual":{"model_override_all_roles":"opus"}}}`),
+		ID:         "t-cf",
+		GoalOrigin: persistence.TaskGoalOriginCounterfactual, // #1073: a replay the engine created
+		Payload:    json.RawMessage(`{"context":{"counterfactual":{"model_override_all_roles":"opus"}}}`),
 	})
 	s := NewServer(WithTaskRepository(repo), WithBlackBoxReplaySafety(newStubClassifier(nil)))
 	gate, err := s.applyCounterfactualMCPGate(context.Background(), "t-cf", "mcp__net__fetch_url")
@@ -327,7 +335,8 @@ func TestApplyCounterfactualMCPGate_NoClassifier_AllowsAllTools(t *testing.T) {
 		ID: "t-cf",
 		// The task has original_tools recorded so we get past the
 		// original_tools_unknown branch and hit the classifier check.
-		Payload: json.RawMessage(`{"context":{"counterfactual":{"model_override_all_roles":"opus","original_tools":["mcp__broker__place_order"]}}}`),
+		GoalOrigin: persistence.TaskGoalOriginCounterfactual, // #1073: a replay the engine created
+		Payload:    json.RawMessage(`{"context":{"counterfactual":{"model_override_all_roles":"opus","original_tools":["mcp__broker__place_order"]}}}`),
 	})
 	s := NewServer(WithTaskRepository(repo)) // blackboxReplaySafety is nil
 	result, err := s.applyCounterfactualMCPGate(context.Background(), "t-cf", "mcp__broker__place_order")
@@ -352,6 +361,7 @@ func TestApplyCounterfactualMCPGate_ZeroToolOriginalRecorded(t *testing.T) {
 	repo := gateTaskRepo(&persistence.Task{
 		ID: "t-cf",
 		// original_tools present but EMPTY → recorded, zero tools.
+		GoalOrigin: persistence.TaskGoalOriginCounterfactual, // #1073: a replay the engine created
 		Payload: json.RawMessage(`{"context":{"counterfactual":{
 			"model_override_all_roles":"opus",
 			"original_tools":[]
@@ -465,6 +475,7 @@ func TestApplyCounterfactualMCPGate_CachedReplayStillEnforcedOnDBError(t *testin
 	repo := newFlakyTaskRepo(&fail, errors.New("postgres down"), &persistence.Task{
 		ID: "t-cf",
 		// Original called both a read-only query and a live order.
+		GoalOrigin: persistence.TaskGoalOriginCounterfactual, // #1073: a replay the engine created
 		Payload: json.RawMessage(`{"context":{"counterfactual":{
 			"original_tools":["mcp__broker__read_only_query","mcp__broker__place_order"]
 		}}}`),

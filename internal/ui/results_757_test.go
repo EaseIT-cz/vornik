@@ -67,7 +67,9 @@ func TestResults_757_SentenceTableAndChartAgree(t *testing.T) {
 		days:      map[string][]persistence.DailySpend{"": {{Day: utcDay(2), CostUSD: 10.00}, {Day: utcDay(0), CostUSD: 7.40}}},
 	}
 	body := renderResults(t, resultsServer(usage, map[string]int64{"office": 92, "code": 31}), httptest.NewRequest(http.MethodGet, "/results", nil))
-	for _, want := range []string{"Last 14 days: 123 jobs done, $17.40 spent.", `class="c-chart"`, "office", "code", "No project", "$9.10", `href="/ui/spend"`} {
+	// Since #1089 proposal 5 the daily chart and cost per assistant are on
+	// Spend; Results keeps the sentence, linked to Spend, and the jobs table.
+	for _, want := range []string{"Last 14 days: 123 jobs done, $17.40 spent.", "office", "code", "No project", `href="/ui/spend?window=14d"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("results lacks %q", want)
 		}
@@ -76,12 +78,11 @@ func TestResults_757_SentenceTableAndChartAgree(t *testing.T) {
 		t.Error("a project with neither jobs nor cost should be left out")
 	}
 	if strings.Index(body, ">office<") > strings.Index(body, ">code<") {
-		t.Error("rows sort by cost, highest first")
+		t.Error("rows sort by jobs, most first")
 	}
-	// The chart's series total equals the sentence's cost ($17.40), which
-	// equals the table's cost column: 9.10 + 7.80 + 0.50.
-	if !strings.Contains(body, "Highest: $10.00 on") || !strings.Contains(body, "14-day total: $17.40.") {
-		t.Error("the chart should draw the daily series and print its total")
+	// The sentence's cost ($17.40) is the rows' sum: 9.10 + 7.80 + 0.50.
+	if strings.Contains(body, `class="c-chart"`) || strings.Contains(body, "$9.10") {
+		t.Error("Results still draws the daily chart or cost per assistant; they are on Spend")
 	}
 }
 
@@ -108,11 +109,11 @@ func TestResults_757_ScopedSessionSeesOnlyItsProjects(t *testing.T) {
 			t.Errorf("a scoped session sees %q", leak)
 		}
 	}
-	if !strings.Contains(body, "Last 14 days: 3 jobs done, $2.00 spent.") || !strings.Contains(body, "14-day total: $2.00.") {
-		t.Error("the scoped sentence, table and chart should total the session's projects")
+	if !strings.Contains(body, "Last 14 days: 3 jobs done, $2.00 spent.") {
+		t.Error("the scoped sentence and table should total the session's projects")
 	}
-	if strings.Join(usage.seriesUsed, ",") != "mine" {
-		t.Errorf("the scoped chart should query only the session's projects, queried %v", usage.seriesUsed)
+	if len(usage.seriesUsed) != 0 {
+		t.Errorf("Results no longer reads a daily series (#1089 proposal 5), read %v", usage.seriesUsed)
 	}
 }
 
@@ -125,24 +126,22 @@ func TestResults_757_AFailingQueryOmitsTheSentence(t *testing.T) {
 	if !strings.Contains(body, "Results could not be loaded right now.") || strings.Contains(body, ">office<") {
 		t.Error("the table whose query failed shows its empty state, not a partial table")
 	}
-	if !strings.Contains(body, `class="c-chart"`) {
-		t.Error("the chart's own query succeeded and still draws")
-	}
 }
 
 func TestResults_757_EachFailingQueryOmitsTheSentence(t *testing.T) {
 	spend := []persistence.ProjectSpend{{ProjectID: "office", CostUSD: 1}}
-	// The jobs query fails: no sentence, the table says so, the chart draws.
-	usage := &resultsUsage{fakeUsageRepo: &fakeUsageRepo{}, byProject: spend, days: map[string][]persistence.DailySpend{"": {{Day: utcDay(0), CostUSD: 1}}}}
+	// The jobs query fails: no sentence, the table says so.
+	usage := &resultsUsage{fakeUsageRepo: &fakeUsageRepo{}, byProject: spend}
 	body := renderResults(t, resultsServerErr(usage, nil, errors.New("db down")), httptest.NewRequest(http.MethodGet, "/results", nil))
-	if strings.Contains(body, "Last 14 days:") || !strings.Contains(body, "Results could not be loaded right now.") || !strings.Contains(body, `class="c-chart"`) {
-		t.Error("a failed jobs query: sentence omitted, table empty state, chart still drawn")
+	if strings.Contains(body, "Last 14 days:") || !strings.Contains(body, "Results could not be loaded right now.") {
+		t.Error("a failed jobs query: sentence omitted, table empty state")
 	}
-	// The daily query fails: no sentence, the chart says so, the table draws.
+	// No daily series is read any more (#1089 proposal 5), so a failing
+	// series store does not hide the sentence.
 	usage = &resultsUsage{fakeUsageRepo: &fakeUsageRepo{}, byProject: spend, seriesErr: errors.New("db down")}
 	body = renderResults(t, resultsServer(usage, map[string]int64{"office": 2}), httptest.NewRequest(http.MethodGet, "/results", nil))
-	if strings.Contains(body, "Last 14 days:") || !strings.Contains(body, "Spend could not be loaded right now.") || strings.Contains(body, `class="c-chart"`) || !strings.Contains(body, ">office<") {
-		t.Error("a failed daily query: sentence omitted, chart empty state, table still drawn")
+	if !strings.Contains(body, "Last 14 days:") || !strings.Contains(body, ">office<") {
+		t.Error("with the series store failing, the sentence and the table still draw")
 	}
 }
 

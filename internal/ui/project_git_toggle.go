@@ -62,5 +62,5 @@ func gitToggleRedirect(projectID string, enabled bool) string {
 	if enabled {
 		flag = "1"
 	}
-	return "/ui/projects/" + projectID + "?git_enabled=" + flag
+	return "/ui/projects/" + projectID + "/settings?git_enabled=" + flag // the git panel is on settings (#1089)
 }

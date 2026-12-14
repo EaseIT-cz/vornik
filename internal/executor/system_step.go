@@ -93,6 +93,9 @@ func systemStepFailure(stepCtx context.Context, err error, d time.Duration) (out
 	case ctxerr.Cancelled:
 		return string(stepoutcome.Cancelled), stepoutcome.ClassContextCancelled, fmt.Errorf("was cancelled: %w", err)
 	}
+	if errors.Is(err, errReplayRefused) {
+		return string(stepoutcome.GateFailed), ClassReplaySideEffectRefused, err
+	}
 	return string(stepoutcome.GateFailed), "handler_failed", err
 }
 

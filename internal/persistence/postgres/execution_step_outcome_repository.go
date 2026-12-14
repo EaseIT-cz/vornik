@@ -364,6 +364,9 @@ func (r *ExecutionStepOutcomeRepository) List(ctx context.Context, f persistence
 	if f.HasTestVerdict {
 		query += " AND test_verdict IS NOT NULL"
 	}
+	if f.ExcludeReplays { // GitHub #1077: a replay teaches nothing
+		query += " AND " + persistence.NotReplayTaskSQL("execution_step_outcomes.task_id")
+	}
 
 	// id is the secondary sort key so two rows recorded in the same
 	// Postgres microsecond come back in a deterministic order. Without

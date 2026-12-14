@@ -58,13 +58,18 @@ type BedrockProvider struct {
 	// staticModelList. nil disables live discovery entirely (the
 	// historical behaviour).
 	liveCatalog *bedrockLiveCatalog
+
+	// profiles resolves inference profiles for models Bedrock serves only
+	// through one (GitHub #1037); shared by WithModel clones.
+	profiles            *bedrockProfiles
+	allowGlobalProfiles bool
 }
 
 // bedrockLiveCatalog holds the cached output of ListFoundationModels
 // and the bedrock control-plane client used to refresh it. Methods
 // on *BedrockProvider lock catalogMu while reading/writing.
 type bedrockLiveCatalog struct {
-	client    *bedrock.Client
+	client    bedrockControlClient
 	ttl       time.Duration
 	mu        sync.Mutex
 	models    []ModelInfo
@@ -140,6 +145,13 @@ func WithBedrockLiveCatalog(ttl time.Duration) BedrockOption {
 	}
 }
 
+// WithBedrockGlobalInferenceProfiles allows a global inference profile when
+// no regional one holds a model. A global profile sends the prompt to any AWS
+// region, so it is off unless the operator opts in (GitHub #1037).
+func WithBedrockGlobalInferenceProfiles(allow bool) BedrockOption {
+	return func(p *BedrockProvider) { p.allowGlobalProfiles = allow }
+}
+
 // NewBedrockProvider builds a BedrockProvider for the given AWS
 // region + default model. Credentials are resolved at call time via
 // the SDK's default chain; the constructor itself doesn't fail if
@@ -170,9 +182,11 @@ func NewBedrockProvider(ctx context.Context, region, model string, opts ...Bedro
 	// plane client off the same aws.Config the runtime client uses,
 	// so credentials, region, and shared retry policy all stay in
 	// sync. Cheap (no network call here).
+	ctl := bedrock.NewFromConfig(cfg)
 	if p.liveCatalog != nil {
-		p.liveCatalog.client = bedrock.NewFromConfig(cfg)
+		p.liveCatalog.client = ctl
 	}
+	p.profiles = &bedrockProfiles{client: ctl, region: region, allowGlobal: p.allowGlobalProfiles, logger: p.logger, now: time.Now}
 	return p, nil
 }
 
@@ -221,7 +235,9 @@ func (p *BedrockProvider) WithModel(model string) Provider {
 		// Share the same liveCatalog pointer — the cache is per-
 		// provider, not per-clone, so a 24h cache populated by one
 		// caller is reused by every WithModel-derived sibling.
-		liveCatalog: p.liveCatalog,
+		liveCatalog:         p.liveCatalog,
+		profiles:            p.profiles,
+		allowGlobalProfiles: p.allowGlobalProfiles,
 	}
 	return clone
 }
@@ -294,6 +310,7 @@ func (p *BedrockProvider) fetchLiveCatalog(ctx context.Context) ([]ModelInfo, er
 		p.logger.Warn().Err(err).Str("region", p.region).Msg("bedrock: ListFoundationModels failed, falling back to static catalog")
 		return nil, err
 	}
+	var profiles map[string]string // read only if a summary needs it
 	models := make([]ModelInfo, 0, len(resp.ModelSummaries))
 	for _, s := range resp.ModelSummaries {
 		id := aws.ToString(s.ModelId)
@@ -304,6 +321,20 @@ func (p *BedrockProvider) fetchLiveCatalog(ctx context.Context) ([]ModelInfo, er
 		// surface — they aren't routable through Converse anyway.
 		if !supportsTextChat(s) {
 			continue
+		}
+		// List only what can be invoked (GitHub #1037): not legacy, and on
+		// demand or through a usable inference profile. This drops the
+		// context-window variant IDs and provisioned-only models.
+		if isLegacy(s) {
+			continue
+		}
+		if !supportsOnDemand(s) {
+			if profiles == nil && p.profiles != nil {
+				profiles = p.profiles.profileTable(callCtx)
+			}
+			if profiles[id] == "" {
+				continue
+			}
 		}
 		models = append(models, ModelInfo{
 			ID:       id,
@@ -319,6 +350,21 @@ func (p *BedrockProvider) fetchLiveCatalog(ctx context.Context) ([]ModelInfo, er
 	out := make([]ModelInfo, len(models))
 	copy(out, models)
 	return out, nil
+}
+
+// isLegacy reports a model Bedrock has marked LEGACY (GitHub #1037).
+func isLegacy(s bedrockctltypes.FoundationModelSummary) bool {
+	return s.ModelLifecycle != nil && s.ModelLifecycle.Status == bedrockctltypes.FoundationModelLifecycleStatusLegacy
+}
+
+// supportsOnDemand reports a model invocable by its base ID (GitHub #1037).
+func supportsOnDemand(s bedrockctltypes.FoundationModelSummary) bool {
+	for _, t := range s.InferenceTypesSupported {
+		if t == bedrockctltypes.InferenceTypeOnDemand {
+			return true
+		}
+	}
+	return false
 }
 
 // supportsTextChat returns true when the Bedrock model summary
@@ -394,7 +440,7 @@ func (p *BedrockProvider) CompleteWithToolsStream(ctx context.Context, messages 
 	}
 
 	input := &bedrockruntime.ConverseStreamInput{
-		ModelId:  aws.String(p.model),
+		ModelId:  aws.String(p.profiles.invocationID(p.model)),
 		Messages: bedrockMsgs,
 		System:   system,
 	}
@@ -665,6 +711,21 @@ func (p *BedrockProvider) complete(ctx context.Context, messages []Message, tool
 
 	start := time.Now()
 	out, err := p.converseWithReasoning(callCtx, input)
+	// A model Bedrock serves only through an inference profile: retry once
+	// with the regional profile, and remember the answer (GitHub #1037).
+	if isOnDemandRefusal(err) {
+		if id := p.profiles.retryTarget(callCtx, p.model); id != "" {
+			input.ModelId = aws.String(id)
+			out, err = p.converseWithReasoning(callCtx, input)
+			if err == nil {
+				p.profiles.remember(p.model, id)
+				p.logger.Info().Str("model", p.model).Str("inference_profile", id).
+					Msg("bedrock: model invoked through its inference profile")
+			} else {
+				p.profiles.remember(p.model, "")
+			}
+		}
+	}
 	dur := time.Since(start)
 	var usage *bedrocktypes.TokenUsage
 	if out != nil {
@@ -792,7 +853,7 @@ func (p *BedrockProvider) buildConverseInput(ctx context.Context, messages []Mes
 			return nil, err
 		}
 		input := &bedrockruntime.ConverseInput{
-			ModelId:  aws.String(p.model),
+			ModelId:  aws.String(p.profiles.invocationID(p.model)),
 			Messages: bedrockMsgs,
 			System:   system,
 			ToolConfig: &bedrocktypes.ToolConfiguration{
@@ -827,7 +888,7 @@ func (p *BedrockProvider) buildConverseInput(ctx context.Context, messages []Mes
 	}
 
 	input := &bedrockruntime.ConverseInput{
-		ModelId:  aws.String(p.model),
+		ModelId:  aws.String(p.profiles.invocationID(p.model)),
 		Messages: bedrockMsgs,
 		System:   system,
 	}

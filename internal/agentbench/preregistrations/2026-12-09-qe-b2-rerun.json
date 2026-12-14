@@ -1,0 +1,28 @@
+{
+  "arms": [
+    "2026.12-qwen4-35b-qe-A-baseline",
+    "2026.12-qwen4-35b-qe-B2-instincts-explore"
+  ],
+  "metric": "finish_rate",
+  "targetDelta": 0.143,
+  "sigmaD": 0.5409,
+  "sigmaN": 137,
+  "computedPairs": 136,
+  "alpha": 0.025,
+  "independentAxes": [
+    "learning",
+    "binary_sha256",
+    "config_sha256"
+  ],
+  "requiresScorer": "07e1bbab7dbe",
+  "learningGate": {
+    "arms": [
+      "2026.12-qwen4-35b-qe-B2-instincts-explore"
+    ],
+    "pilotRuns": 15,
+    "minActedShare": 0.286,
+    "assumedEffect": 0.5,
+    "pilotEvidence": "replay of the QEngine 2x2 journals, 2026-12-09 (#1062 D acceptance): arms B and D acted in 0 of 15 pilot runs"
+  },
+  "rationale": "APPROVED by the operator on 2026-12-09 (\"enable them in config and rerun arm b to validate if there is any change - we'll keep the baseline from the previous run\"; fresh warm-up chosen; the learning gate's values approved). PURPOSE: the QEngine 2x2 (2026-12-06-qe-learning-2x2.json) found no effect because the learning never acted (agent-quality benchmark design 12.51; GitHub #1062). #1062 then shipped B (a tool swap is contradicted by any step failure; retry-resolved lessons are never promoted; swap lessons must beat the base rate), A (retry exploration: an unproven lesson with fix text shown on half of the matching step retries, withheld on the other half), C (an opt-in chronic_failure healing trigger) and D (this learning gate). This run re-measures arm B with them and asks whether B's result now differs from the study's arm A. ARMS: 2026.12-qwen4-35b-qe-A-baseline is the study's arm A, its 274 measured runs reused as they are, never re-run (operator). 2026.12-qwen4-35b-qe-B2-instincts-explore is the new arm: instincts on, instinct.consumers.retry_exploration true, blackbox.chronic_failure.enabled true, the bench trigger and auto off (as in B: healing does not act, so the chronic trigger can only open triggers; it is enabled to observe whether it fires). Everything else as in the study: task set polyglot-go-python-v3 (40 warm-up tasks x3, 137 measured tasks x2), the same engine fingerprint, sampling proxy, agent image and policy string; a fresh bench database (the study's agentbench_qeb is kept, renamed agentbench_qeb_v1). CONFOUNDS, declared: (1) binary: the daemon is built at the #1062 batch-23 commit, 129 commits after the study's 07e1bbab7, so B2 differs from A in its binary as well as its learning; any difference is the sum of both. (2) config: the two new keys change config_sha256. (3) load: arm A ran with three other arms on the engine (about four sequences at once); B2 runs alone, so its requests decode faster and wall-clock limits bind less. independentAxes therefore names learning, binary_sha256 and config_sha256. ANALYSIS: bench agent compare refuses this pair, correctly, because the two journals declare different independent axes; the analysis is run by script over the 137 shared measured tasks, as the study's final analysis was. HYPOTHESES: H1 B2 minus A on finish rate; H2 B2 minus A on hidden-test pass rate; each at alpha 0.025, paired per task (the per-task mean of the 2 repeats), exact sign test on discordant tasks. H3 B2 minus A on tokens per run, guarded by H2, reported with its 95% interval. Sizing as in the study (sigma_d 0.5409, 136 pairs, target delta 0.143). LEARNING GATE (#1062 D): the pilot is the first 15 examined measured runs; learning must act in at least 0.286 of them (target delta 0.143 / an assumed effect of 0.5 per touched run, a lesson that halves a failure). Below it, the arm stops at a task boundary, and the stop is this pre-registration's outcome, not a deviation. compare's learning-claim refusal applies to the full run. NO INTERIM LOOKS: nothing compares B2 with A until B2's measured pass is complete or the gate stops it; progress (runs done, pace) and the pilot verdict are not comparisons and may be reported. Deviations go to the arm's hash-chained log at once."
+}

@@ -1,7 +1,7 @@
 ---
 sources:
     - path: internal/enterprise/blackbox/engine/detector.go
-      sha256: 51047036fea8634d9e13dd6ea9ffb777fdf133b2ad2ed398696ded493ad40cfc
+      sha256: a65792f13b84009129edc55b64cfeb13a868149eeefbbc7be3562fc4a237ab4e
     - path: internal/workflowhealing/promoter.go
       sha256: 25cf72653b1716aadac734df013ff504b4efb8c1ce3939de11c41f58201d49ce
 ---
@@ -50,6 +50,24 @@ trigger when a metric regresses past its threshold:
 |---------------|-----------|-------------------|
 | `failure_rate_spike` | the failure rate rises | +25% relative |
 | `cost_regression` | the average cost per run rises | +40% relative |
+| `chronic_failure` (opt-in) | the failure rate stays high | 30% of executions, absolute |
+
+Both default rules compare two windows, so a workflow that fails at a steady
+rate never fires them. `chronic_failure` covers that case and is off unless you
+turn it on:
+
+```yaml
+blackbox:
+  chronic_failure:
+    enabled: true
+    threshold: 0.30   # execution failure rate, over 7 days and over the last 24 hours
+    min_runs: 20      # executions needed in the 7 days
+```
+
+It counts executions, so a task retried three times counts three. It opens at
+most one trigger per workflow a week: dismiss it, and it stays quiet for 7 days.
+For this class an override's `--threshold-pct 40` means an absolute 40% failure
+rate, not a 40% rise.
 
 Each trigger keeps up to five **evidence executions**, failed runs first, then
 the most expensive. A repair has to prove itself against these runs. Only one

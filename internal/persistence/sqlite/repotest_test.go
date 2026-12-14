@@ -190,6 +190,7 @@ func TestAPIKeyAttributable_Contract(t *testing.T) {
 	db := newTestDB(t)
 	repotest.RunAPIKeyAttributableSuite(t, sqlite.NewAPIKeyRepository(db.DB))
 	repotest.RunAPIKeyDeleteRetiredSuite(t, sqlite.NewAPIKeyRepository(db.DB))
+	repotest.RunAPIKeyRepoScopeSuite(t, sqlite.NewAPIKeyRepository(db.DB))
 }
 
 func TestOperatorIdentityLinkRepository_Contract(t *testing.T) {
@@ -296,6 +297,17 @@ func TestInstinctLiftRepository_Contract(t *testing.T) {
 	db := newTestDB(t)
 	repotest.RunInstinctLiftSuite(t, sqlite.NewInstinctLiftRepository(db.DB), sqlite.NewInstinctRepository(db.DB),
 		sqlite.NewExecutionStepOutcomeRepository(db.DB), sqlite.NewTaskRepository(db.DB), sqlite.NewWorkflowProposalRepository(db.DB))
+}
+
+// TestReplayExclusion_Contract_1077 — a counterfactual replay teaches
+// nothing (GitHub #1077). Same suite that runs against Postgres.
+func TestReplayExclusion_Contract_1077(t *testing.T) {
+	db := newTestDB(t)
+	repotest.RunReplayExclusionSuite(t, repotest.ReplayExclusionRepos{
+		Tasks: sqlite.NewTaskRepository(db.DB), Outcomes: sqlite.NewExecutionStepOutcomeRepository(db.DB),
+		Retrieval: sqlite.NewMemoryRetrievalAuditRepository(db.DB), Instincts: sqlite.NewInstinctRepository(db.DB),
+		Lift: sqlite.NewInstinctLiftRepository(db.DB), Verdicts: sqlite.NewTaskJudgeVerdictRepository(db.DB),
+	})
 }
 
 // TestTradingOrderRepository_Contract — broker audit channel +

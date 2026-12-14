@@ -21,19 +21,28 @@
 #
 # It prints its denominator, so a pass that compared nothing cannot read clean.
 
-# bench_assert_config_matches_build CFGDIR TPLDIR SWARM TASKS [MODEL] — succeed
+# bench_assert_config_matches_build CFGDIR TPLDIR SWARM TASKS [MODEL [PROMOTED
+# [PINNED_SHA [FLOOR]]]] — succeed
 # only when CFGDIR/swarms/SWARM.md and CFGDIR/workflows/<w>.md, for each
 # workflow the task set TASKS names, match the same files under TPLDIR. With
 # MODEL (the arm's model), every role's model and modelFallback in the bench
 # swarm must be MODEL, so the two overrides are checked, not only exempted
 # (check 3b refuses only a cross-provider fallback). Messages go to stderr on
 # refusal and to stdout on success.
+#
+# With PINNED_SHA (a --compare-models arm, GitHub #1054), the swarm file must
+# hash to PINNED_SHA, the sha `vornikctl bench agent pin-swarm` printed. The
+# guard then also accepts exactly what that pin changes: each role's modelTier
+# removed (a pinned role that has one is refused), and maxTokens equal to
+# max(the template's value, FLOOR), FLOOR being --role-max-tokens (0 when
+# absent). Any other difference still refuses.
 bench_assert_config_matches_build() {
-    python3 - "$1" "$2" "$3" "$4" "${5:-}" "${6:-}" <<'PY'
+    python3 - "$1" "$2" "$3" "$4" "${5:-}" "${6:-}" "${7:-}" "${8:-}" <<'PY'
 import glob, hashlib, json, os, sys
 import yaml
 
-cfg, tpl, swarm, tasks, model, promoted_file = sys.argv[1:7]
+cfg, tpl, swarm, tasks, model, promoted_file, pinned_sha, floor = sys.argv[1:9]
+floor = int(floor or 0)
 
 # GitHub #890 (design §12.37, part 3): during a learning arm's measured pass,
 # a workflow the arm promoted is accepted at its latest promotion's SHA-256
@@ -63,6 +72,27 @@ def strip_overrides(doc):
         if isinstance(rt, dict):
             rt.pop("image", None)
     return doc
+
+def strip_pin(tpl_doc, cfg_doc):
+    """Remove what pin-swarm changes (#1054): modelTier, and a maxTokens that
+    equals max(template, floor). A cap with any other value stays, so the diff
+    names it."""
+    tpl_roles = {r.get("name"): r for r in (tpl_doc.get("roles") or []) if isinstance(r, dict)}
+    for role in cfg_doc.get("roles") or []:
+        if not isinstance(role, dict):
+            continue
+        t = tpl_roles.get(role.get("name"))
+        if t is None:
+            continue
+        # pin-swarm only removes modelTier, so a pinned role that carries one
+        # was edited by hand: leave it, and the diff names it (review 83d7 F1).
+        t.pop("modelTier", None)
+        want = t.get("maxTokens")
+        if isinstance(want, int) and floor > want:
+            want = floor
+        if role.get("maxTokens") == want:
+            t.pop("maxTokens", None)
+            role.pop("maxTokens", None)
 
 def diff(a, b, path=""):
     if isinstance(a, dict) and isinstance(b, dict):
@@ -118,6 +148,13 @@ for rel in files:
             for k in ("model", "modelFallback"):
                 if role.get(k) not in (None, model):
                     problems.append(f"{rel}: role {role.get('name')} {k} is {role.get(k)}, not the arm's model {model}")
+    if pinned_sha and rel.startswith("swarms/"):
+        have = hashlib.sha256(open(mine, "rb").read()).hexdigest()
+        if have != pinned_sha:
+            problems.append(f"{rel}: is not the pinned file (sha256 {have}, pinned {pinned_sha}): "
+                            "a hand edit after pin-swarm, or another arm's pin")
+            continue
+        strip_pin(a, b)
     d = diff(strip_overrides(a), strip_overrides(b))
     if d:
         more = f" and {len(d) - 10} more" if len(d) > 10 else ""
@@ -137,7 +174,9 @@ others = len([p for p in glob.glob(os.path.join(cfg, "workflows", "*.md"))
 models = f"every role on {model}" if model else "role models not checked (no arm model named)"
 print(f"{len(files)} file(s) compared with the build ({', '.join(files)}); "
       f"{others} workflow file(s) in the tree no task runs, not compared; "
-      f"ignored per role: model, modelFallback, runtime.image; {models}"
+      f"ignored per role: model, modelFallback, runtime.image"
+      + (f"; the swarm is the pin {pinned_sha[:12]} (modelTier removed, maxTokens at max(template, {floor}))" if pinned_sha else "")
+      + f"; {models}"
       + "".join(f"; {a}" for a in accepted))
 PY
 }

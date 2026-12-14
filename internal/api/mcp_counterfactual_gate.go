@@ -98,7 +98,13 @@ func (s *Server) applyCounterfactualMCPGate(ctx context.Context, taskID, toolNam
 	if task == nil {
 		return counterfactualGateResult{}, nil
 	}
-	overrides := counterfactual.ExtractPayload(task.Payload)
+	// #1073: a block the engine did not create keeps IsReplay (the deny-list
+	// engages) but no tool stub or provenance.
+	overrides := counterfactual.ForTask(task.Payload, task.GoalOrigin)
+	if overrides.Untrusted {
+		s.logger.Warn().Str("task_id", taskID).Str("goal_origin", task.GoalOrigin).
+			Msg("counterfactual: a task not created by the engine carries a counterfactual block; its overrides are ignored")
+	}
 	// Cache the immutable snapshot so future Get errors for this task
 	// can still be evaluated rather than blocking all dispatch.
 	s.storeCFGateEntry(taskID, cfGateEntry{overrides: overrides})

@@ -249,7 +249,7 @@ func TestConsoleCSP_ProjectPageDrawsItsGraph_416(t *testing.T) {
 	s, _ := swarmEditServer(t, writeSwarmFixture(t))
 	srv := probedConsole(t, s)
 	page := startCDP(t, chrome).newPage(t)
-	page.navigate(t, srv.URL+"/ui/projects/p1")
+	page.navigate(t, srv.URL+"/ui/projects/p1/settings") // the workflow graph is on settings (#1089)
 	var got struct {
 		Violations []string `json:"violations"`
 		Children   int      `json:"children"`

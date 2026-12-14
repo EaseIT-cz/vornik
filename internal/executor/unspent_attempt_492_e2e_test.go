@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -49,7 +50,10 @@ func TestHeldRetries492_RejectedAttemptsKeepTheirBudget(t *testing.T) {
 
 	rt := NewMockRuntime()
 	rt.outputJSON = `{"status":"COMPLETED","message":"done"}`
-	e := NewWithOptions(rt, execs, &stubArtifactRepo{}, tasks, nil, WithAgentHealth(reg))
+	// Warnings go to t.Log, so a failure names its path: the put-back
+	// warning, or its absence (GitHub #1055).
+	testLog := zerolog.New(zerolog.NewTestWriter(t)).Level(zerolog.WarnLevel)
+	e := NewWithOptions(rt, execs, &stubArtifactRepo{}, tasks, nil, WithAgentHealth(reg), WithLogger(testLog))
 	e.config.RetryDelay = 0
 	e.SetWorkflowResolver(&MockWorkflowResolver{
 		projects: map[string]*registry.Project{"p1": {ID: "p1", SwarmID: "s1", DefaultWorkflowID: "wf1"}},
@@ -74,7 +78,7 @@ func TestHeldRetries492_RejectedAttemptsKeepTheirBudget(t *testing.T) {
 
 	sched := scheduler.NewWithOptions(tasks, &scheduler.Config{
 		PollInterval: 5 * time.Millisecond, LeaseDurationSeconds: 60,
-	}, scheduler.WithExecutor(e), scheduler.WithExecutionRepository(execs), scheduler.WithClock(clock.Now))
+	}, scheduler.WithExecutor(e), scheduler.WithExecutionRepository(execs), scheduler.WithClock(clock.Now), scheduler.WithLogger(testLog))
 	require.NoError(t, sched.Start())
 	t.Cleanup(func() { _ = sched.Stop() })
 

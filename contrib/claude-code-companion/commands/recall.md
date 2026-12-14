@@ -6,9 +6,17 @@ argument-hint: <query>
 
 # Recall from vornik RAG memory
 
+Vornik's tools are named here by their bare name (`recall`, `delegate`,
+and so on). Call them on a Vornik server this session has, in this order:
+this plugin's (`mcp__plugin_vornik-companion_vornik__recall` and so on),
+then one you added directly, then a provider's connector, such as a
+claude.ai one, only when there is no direct one. A Vornik admin connection
+(one offering `describe_installation`) is only for setting Vornik up, never
+for memory or delegation.
+
 The user wants to know what vornik already knows about: **$ARGUMENTS**
 
-Call `mcp__plugin_vornik-companion_vornik__recall` with `query=$ARGUMENTS`. Optional args you
+Call `recall` with `query=$ARGUMENTS`. Optional args you
 can include when the user's intent is clear:
 
 - `limit` (default 10, max 50) — how many hits to consider.

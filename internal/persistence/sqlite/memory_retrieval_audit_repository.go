@@ -152,6 +152,9 @@ func (r *MemoryRetrievalAuditRepository) List(ctx context.Context, filter persis
 	if !filter.Since.IsZero() {
 		add("retrieved_at >= ?", sqliteTime(filter.Since))
 	}
+	if filter.ExcludeReplays { // GitHub #1077: a replay teaches nothing
+		where = append(where, persistence.NotReplayTaskSQL("memory_retrieval_audit.task_id"))
+	}
 	q := `
 		SELECT id, project_id, task_id, execution_id, step_id, role,
 		       query, chunk_ids, retrieved_at,

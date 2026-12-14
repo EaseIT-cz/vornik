@@ -14,7 +14,6 @@ import (
 	"sync"
 	"time"
 
-	"vornik.io/vornik/internal/counterfactual"
 	"vornik.io/vornik/internal/mediakind"
 	"vornik.io/vornik/internal/memoryscope"
 	"vornik.io/vornik/internal/persistence"
@@ -168,7 +167,7 @@ func (e *Executor) executeWorkflowAttempt(ctx context.Context, task *persistence
 	// budget. Override only LOWERS — a higher value than the
 	// workflow's own cap is ignored so the replay doesn't gain
 	// more headroom than the original had.
-	cfBudget := counterfactual.ExtractPayload(task.Payload).Budget
+	cfBudget := e.counterfactualFor(task).Budget
 	if cfBudget.MaxItersPerStep > 0 && cfBudget.MaxItersPerStep < maxVisits {
 		maxVisits = cfBudget.MaxItersPerStep
 	}
@@ -289,6 +288,18 @@ func (e *Executor) executeWorkflowAttempt(ctx context.Context, task *persistence
 			continue
 		}
 
+		// A decide step runs through the agent-step path (#606): with
+		// tests as a no-model decider container, without as the verifier.
+		var decideSpec map[string]any
+		isDecideStep := step.Type == "decide"
+		if isDecideStep {
+			converted, spec, decErr := e.decideAsAgentStep(ctx, task, currentStepID, step, &state)
+			if decErr != nil {
+				return "", nil, completedSteps, decErr
+			}
+			step, decideSpec = converted, spec
+		}
+
 		// Resolve per-step timeout from workflow YAML. Fall back to the
 		// execution-level timeout (from executor config) if not specified.
 		stepTimeout := timeout
@@ -345,6 +356,9 @@ func (e *Executor) executeWorkflowAttempt(ctx context.Context, task *persistence
 				ctx, task, execution, plan, currentStepID, step,
 				stepArtifacts, lastResultMessage, &state, &forkOverrideApplied,
 			)
+			if prepErr == nil && decideSpec != nil && opts != nil {
+				opts.Decide = decideSpec
+			}
 			if prepErr != nil {
 				// Today this is only an unresolved ${outputs.<step>.<field>}
 				// in the step prompt. Load-time validation already rejects a
@@ -445,6 +459,9 @@ func (e *Executor) executeWorkflowAttempt(ctx context.Context, task *persistence
 				ctx, task, execution, plan, currentStepID, step, stepTimeout,
 				opts, roleConfig, routeAlreadyHandled, resumeChildren,
 			)
+			if decideSpec != nil {
+				e.recordDecideOutcome(task, plan)
+			}
 			if err != nil {
 				// Terminal verifier failures short-circuit on_fail
 				// routing — see container.go's TerminalVerifierError
@@ -491,6 +508,25 @@ func (e *Executor) executeWorkflowAttempt(ctx context.Context, task *persistence
 				if step.OnFail != "" {
 					completedSteps = append(completedSteps, currentStepID)
 					state.LastResult = errorResultJSON(err)
+					// A decide step's failure record (decision.json and the
+					// losing candidates' patches) is a deliberate product:
+					// hand it on to the on_fail step, an escalation, as a
+					// successful step's outputs are (collaborative-steps
+					// design §2.5, #1070). Other failed steps' files may be
+					// half-written and stay behind.
+					if isDecideStep {
+						handoff := taggedOutputs(plan.stepOutputArtifacts)
+						carriedOutputs = mergeCarriedOutputs(carriedOutputs, handoff)
+						stepArtifacts = append(append([]map[string]string{}, taskInputArtifacts...), carriedOutputs...)
+						// Checkpointed as a successful step's handoff is, so a
+						// resume of the escalation restages it (#123).
+						if len(handoff) > 0 {
+							if state.StepHandoffs == nil {
+								state.StepHandoffs = map[string][]map[string]string{}
+							}
+							state.StepHandoffs[currentStepID] = cloneArtifactHandoffEntries(handoff)
+						}
+					}
 					// Capture structured failure signals so the recovery step
 					// can propose alternatives. nil in pedantic mode (recovery
 					// opted out) — leave any prior PendingRecovery untouched, so
@@ -540,16 +576,7 @@ func (e *Executor) executeWorkflowAttempt(ctx context.Context, task *persistence
 			// rejects. They merge into carriedOutputs, so every later step,
 			// not only the next, finds them (#918); task uploads stay
 			// untagged and go to artifacts/in/.
-			thisStepOutputs := make([]map[string]string, 0, len(plan.stepOutputArtifacts))
-			for _, out := range plan.stepOutputArtifacts {
-				// Copy the map and tag it; do not mutate plan's slice entries.
-				tagged := make(map[string]string, len(out)+1)
-				for k, v := range out {
-					tagged[k] = v
-				}
-				tagged["class"] = "output"
-				thisStepOutputs = append(thisStepOutputs, tagged)
-			}
+			thisStepOutputs := taggedOutputs(plan.stepOutputArtifacts)
 			carriedOutputs = mergeCarriedOutputs(carriedOutputs, thisStepOutputs)
 			stepArtifacts = append(append([]map[string]string{}, taskInputArtifacts...), carriedOutputs...)
 			lastResultMessage = ""
@@ -973,6 +1000,11 @@ func (e *Executor) executeWorkflowAttempt(ctx context.Context, task *persistence
 			// SystemHandlerRegistry. Errors take the OnFail branch
 			// when set; otherwise abort the execution.
 			handler, ok := e.systemHandlers.Get(step.Handler)
+			// #1076: a replay runs only replay-safe handlers; any other is
+			// refused through the handler error path (on_fail as usual).
+			if isReplayTask(task) && !replaySafeHandlers[step.Handler] {
+				handler, ok = refusingHandler{e: e, task: task, name: step.Handler}, true
+			}
 			if !ok {
 				err := fmt.Errorf("system step %s: no handler registered for %q (registered: %v)",
 					currentStepID, step.Handler, e.systemHandlers.Names())
@@ -1503,6 +1535,12 @@ func (e *Executor) handleParallelStep(
 		// re-attach), clear the descriptor, advance to the join step.
 		e.emitParallelJoinOutcome(ctx, task, execution, currentStepID, step)
 		state.ParallelJoin = nil
+		// A resume may run on a fresh execution whose state lacks the
+		// fan-out's record; rebuild it from this attempt's children, which
+		// carry the base commit (#606, design §2.2a).
+		if pb := state.ParallelBase; pb == nil || pb.StepID != currentStepID || pb.Attempt != attempt {
+			state.ParallelBase = parallelBaseFor(step, currentStepID, attempt, baseFromChildren(matching))
+		}
 		completedSteps = append(completedSteps, currentStepID)
 		if saveErr := e.saveCheckpoint(ctx, execution, step.Join, completedSteps, *state); saveErr != nil {
 			return completedSteps, "", false, saveErr
@@ -1520,7 +1558,8 @@ func (e *Executor) handleParallelStep(
 
 	// FIRST PASS (for this attempt): fan out one PARALLEL child per branch,
 	// each tagged with this parallel step id + parent attempt.
-	specs := buildParallelBranchSpecs(step, currentStepID, attempt)
+	baseHead := gitHEAD(ctx, e.projectDirFor(task, ""))
+	specs := buildParallelBranchSpecs(step, currentStepID, attempt, baseHead, extractPromptFromTask(task))
 	if createErr := e.createDelegatedTasks(ctx, task, specs, persistence.DelegationModeParallel); createErr != nil {
 		// N4 guard rejection (fan-out/depth/cycle) or a repo error — no
 		// partial children (createDelegatedTasks rolls back). Surface it;
@@ -1548,6 +1587,8 @@ func (e *Executor) handleParallelStep(
 		ChildTaskIDs: childIDs,
 		BranchIDs:    branchIDs,
 	}
+	// Every fan-out, retries included, records its own base (#606).
+	state.ParallelBase = parallelBaseFor(step, currentStepID, attempt, baseHead)
 	completedSteps = append(completedSteps, currentStepID)
 	if pauseErr := e.pauseAwaitingChildren(ctx, task, execution, step.Join, completedSteps, state); pauseErr != nil {
 		return completedSteps, "", false, pauseErr
@@ -1638,16 +1679,35 @@ func filterChildrenByIDs(children []*persistence.Task, ids []string) []*persiste
 // parallel step id + parent attempt for attempt-scoped resume detection
 // (parallel-fanout LLD v0.6 §4.3). Priority is left 0 so createDelegatedTasks
 // inherits the parent's priority (§4.2). Pure — no I/O — so it is unit-testable.
-func buildParallelBranchSpecs(step registry.WorkflowStep, stepID string, parentAttempt int) []delegatedTaskSpec {
+func buildParallelBranchSpecs(step registry.WorkflowStep, stepID string, parentAttempt int, baseCommit, taskPrompt string) []delegatedTaskSpec {
 	specs := make([]delegatedTaskSpec, 0, len(step.Branches))
+	attempts := step.Attempts != nil
 	for _, b := range step.Branches {
-		specs = append(specs, delegatedTaskSpec{
+		sp := delegatedTaskSpec{
 			Prompt:         b.Prompt,
 			Role:           b.Role,
 			Workflow:       b.Workflow,
 			parallelStepID: stepID,
 			parentAttempt:  parentAttempt,
-		})
+			model:          b.Model,
+		}
+		// An `attempts` child starts at the fan-out's base and never merges
+		// back; only the decide join's winner reaches the project (#606).
+		if attempts {
+			sp.noMergeBack, sp.baseCommit, sp.branchID = true, baseCommit, b.ID
+			// An attempt is the same work as its parent, so it gets the
+			// parent's task after its own prompt; a child otherwise sees only
+			// the attempts prompt (design §2.1b, 2026-12-12).
+			if tp := strings.TrimSpace(taskPrompt); tp != "" {
+				sp.Prompt = b.Prompt + "\n\n## The task\n\n" + tp
+			}
+		}
+		// A branch without a workflow runs its role, not the project default
+		// (#1067).
+		if strings.TrimSpace(b.Workflow) == "" {
+			sp.branchRole = b.Role
+		}
+		specs = append(specs, sp)
 	}
 	return specs
 }
@@ -2497,6 +2557,9 @@ func (e *Executor) runApprovalStep(
 	completedSteps []string,
 	state *executionState,
 ) (string, bool, error) {
+	if isReplayTask(task) { // #1076: no approval request reaches a human
+		return "", false, e.refuseInReplay(task, "approval", currentStepID)
+	}
 	if state.ApprovalGrantedStep == currentStepID {
 		nextStepID := step.OnSuccess
 		if nextStepID == "" {
@@ -2926,7 +2989,9 @@ func (e *Executor) handleSuccess(ctx context.Context, task *persistence.Task, ex
 	e.promoteBrokerActions(ctx, task)
 	// Credit a "worked" maturity signal to every knowledge skill
 	// injected into this task's executions (learning-loop §D.1).
-	e.creditSkillsWorked(ctx, task.ID)
+	if !isReplayTask(task) { // #1076: a replay credits no skill
+		e.creditSkillsWorked(ctx, task.ID)
+	}
 	e.settleBudgetReservation(ctx, task.ID)
 	e.cascadeOrphanExecutions(ctx, task.ID)
 	// Inter-project orchestration: if this task is a callee
@@ -3099,6 +3164,9 @@ func (e *Executor) requireProducerSuccess() bool {
 // ingests their content into project memory. Skips *-response.md files (execution
 // transcripts). Errors are logged but do not affect task completion.
 func (e *Executor) ingestOutputArtifacts(ctx context.Context, task *persistence.Task, execution *persistence.Execution) {
+	if isReplayTask(task) { // #1076: a replay writes nothing to memory
+		return
+	}
 	if e.memoryIndexer == nil {
 		return
 	}
@@ -3364,6 +3432,9 @@ func inputArtifactRefsFromPayload(payload []byte) []inputArtifactRef {
 // artifact by ID — same pipeline, same repo_scope stamping as
 // ingestOutputArtifacts — so file size and model quality are irrelevant.
 func (e *Executor) ingestInputArtifacts(ctx context.Context, task *persistence.Task, execution *persistence.Execution) {
+	if isReplayTask(task) { // #1076: a replay writes nothing to memory
+		return
+	}
 	if e.memoryIndexer == nil {
 		return
 	}
@@ -3626,6 +3697,9 @@ func stepIDToRole(stepID string) string {
 // workflows produce different result shapes and shouldn't
 // land here.
 func (e *Executor) ingestTradingActivity(ctx context.Context, task *persistence.Task, execution *persistence.Execution, result []byte) {
+	if isReplayTask(task) { // #1076: a replay writes nothing to memory
+		return
+	}
 	if e.memoryIndexer == nil || len(result) == 0 {
 		return
 	}
@@ -5068,4 +5142,19 @@ func (e *Executor) taskTerminalBeforeStep(ctx context.Context, task *persistence
 		return true, fmt.Errorf("task %s is %s before step %s: %w", task.ID, fresh.Status, stepID, errTaskTerminal)
 	}
 	return false, nil
+}
+
+// taggedOutputs copies a step's harvested outputs tagged class="output", the
+// form every later step receives (#918). plan's entries are not mutated.
+func taggedOutputs(outs []map[string]string) []map[string]string {
+	tagged := make([]map[string]string, 0, len(outs))
+	for _, out := range outs {
+		m := make(map[string]string, len(out)+1)
+		for k, v := range out {
+			m[k] = v
+		}
+		m["class"] = "output"
+		tagged = append(tagged, m)
+	}
+	return tagged
 }

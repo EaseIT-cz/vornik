@@ -446,6 +446,7 @@ var sqliteAdditiveColumns = []additiveColumn{
 	{"autonomy_evaluations", "proposed_prompt", `TEXT`},                     // Postgres migration 261 (#602)
 	{"task_llm_usage", "recipient", `TEXT NOT NULL DEFAULT ''`},             // Postgres migration 267 (#473)
 	{"chat_audit_log", "recipient", `TEXT NOT NULL DEFAULT ''`},             // Postgres migration 267 (#473)
+	{"companion_oauth_clients", "fetched_at", `TEXT`},                       // Postgres migration 273 (#1033, CIMD)
 }
 
 // applyAdditiveColumns adds any registered column missing from an existing

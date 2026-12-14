@@ -24,7 +24,7 @@ func applyCounterfactualPromptOverride(opts *agentInputOpts, task *persistence.T
 	if opts == nil || task == nil {
 		return
 	}
-	if v := counterfactual.ExtractPayload(task.Payload).ResolvePrompt(role); v != "" {
+	if v := counterfactual.ForTask(task.Payload, task.GoalOrigin).ResolvePrompt(role); v != "" {
 		opts.SystemPrompt = v
 	}
 }

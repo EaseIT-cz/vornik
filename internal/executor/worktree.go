@@ -544,6 +544,13 @@ func worktreeBranch(taskID string) string {
 // project's current HEAD. Returns the worktree directory path.
 // Caller must call mergeWorktree (success) or removeWorktree (failure/cancel).
 func createWorktree(ctx context.Context, projectDir, taskID string, logger zerolog.Logger) (string, error) {
+	return createWorktreeAt(ctx, projectDir, taskID, "", logger)
+}
+
+// createWorktreeAt creates the task's worktree at base, or at HEAD when base
+// is empty. An `attempts` child starts at the fan-out's base commit so every
+// attempt edits the same tree (collaborative-steps design §2.2a, #606).
+func createWorktreeAt(ctx context.Context, projectDir, taskID, base string, logger zerolog.Logger) (string, error) {
 	wtDir := worktreePath(projectDir, taskID)
 	branch := worktreeBranch(taskID)
 
@@ -552,7 +559,11 @@ func createWorktree(ctx context.Context, projectDir, taskID string, logger zerol
 		return "", fmt.Errorf("worktree parent dir: %w", err)
 	}
 
-	out, err := gitExec.combined(ctx, "-C", projectDir, "worktree", "add", wtDir, "-b", branch)
+	args := []string{"-C", projectDir, "worktree", "add", wtDir, "-b", branch}
+	if base != "" {
+		args = append(args, base)
+	}
+	out, err := gitExec.combined(ctx, args...)
 	if err != nil {
 		// `git worktree add` routinely leaves partial state on failure:
 		// the most common culprit is a post-checkout hook (git-lfs's
@@ -627,7 +638,12 @@ func mergeWorktree(ctx context.Context, projectDir, worktreeDir, taskID, backlog
 	// this step their work sits as an uncommitted modification that git
 	// merge silently ignores ("Already up to date") and then
 	// removeWorktree discards.
-	autoCommitLeftoverChanges(ctx, worktreeDir, taskID, logger)
+	// A worktree the auto-commit could not commit is refused, as a dirty main
+	// workspace is below: merging now would carry only the committed work and
+	// the cleanup would delete the rest (executor design §9.8, #1094).
+	if err := autoCommitLeftoverChanges(ctx, worktreeDir, taskID, logger); err != nil {
+		return fmt.Errorf("the leftover auto-commit of worktree branch %s failed; refusing to merge only the committed work: %w", branch, err)
+	}
 
 	// Auto-commit stale TRACKED-only changes in the WORKSPACE ROOT
 	// before the dirty-check below. Handles the recovery path from a
@@ -865,9 +881,9 @@ func isVornikInternalDirPath(path string) bool {
 // A fixed identity is used because the vornik daemon process runs outside
 // any human author context; the task ID in the commit message links the
 // auto-commit back to the execution that produced it.
-func autoCommitLeftoverChanges(ctx context.Context, worktreeDir, taskID string, logger zerolog.Logger) {
+func autoCommitLeftoverChanges(ctx context.Context, worktreeDir, taskID string, logger zerolog.Logger) error {
 	if worktreeDir == "" || !isGitRepo(worktreeDir) {
-		return
+		return nil
 	}
 
 	statusOut, err := gitExec.output(ctx, "-C", worktreeDir, "status", "--porcelain")
@@ -876,11 +892,11 @@ func autoCommitLeftoverChanges(ctx context.Context, worktreeDir, taskID string, 
 			Str("task_id", taskID).
 			Str("worktree_dir", worktreeDir).
 			Err(err).
-			Msg("auto-commit: git status failed — leftover changes may be lost")
-		return
+			Msg("auto-commit: git status failed — the merge is refused; the work is pinned if it can be")
+		return fmt.Errorf("git status: %w", err)
 	}
 	if len(bytes.TrimSpace(statusOut)) == 0 {
-		return
+		return nil
 	}
 
 	if out, err := gitExec.combined(ctx, "-C", worktreeDir, "add", "-A"); err != nil {
@@ -889,8 +905,8 @@ func autoCommitLeftoverChanges(ctx context.Context, worktreeDir, taskID string, 
 			Str("worktree_dir", worktreeDir).
 			Str("output", strings.TrimSpace(string(out))).
 			Err(err).
-			Msg("auto-commit: git add -A failed — leftover changes may be lost")
-		return
+			Msg("auto-commit: git add -A failed — the merge is refused; the work is pinned if it can be")
+		return fmt.Errorf("git add -A: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 
 	msg := "auto-commit: leftover work from " + taskID
@@ -903,14 +919,15 @@ func autoCommitLeftoverChanges(ctx context.Context, worktreeDir, taskID string, 
 			Str("worktree_dir", worktreeDir).
 			Str("output", strings.TrimSpace(string(out))).
 			Err(err).
-			Msg("auto-commit: git commit failed — leftover changes may be lost")
-		return
+			Msg("auto-commit: git commit failed — the merge is refused; the work is pinned if it can be")
+		return fmt.Errorf("git commit: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 
 	logger.Info().
 		Str("task_id", taskID).
 		Str("worktree_dir", worktreeDir).
 		Msg("auto-commit: committed leftover worktree changes before merge")
+	return nil
 }
 
 // autoCommitTrackedChangesOnly is autoCommitLeftoverChanges's tracked-

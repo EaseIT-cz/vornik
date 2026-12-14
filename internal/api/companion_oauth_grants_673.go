@@ -8,6 +8,7 @@ package api
 // from the client's side: this is the key side's, per client.
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/rs/zerolog/log"
 
 	"vornik.io/vornik/internal/persistence"
 )
@@ -24,13 +27,71 @@ const (
 	companionOAuthRevokePath = "/api/v1/companion/oauth/revoke"
 )
 
-type companionOAuthGrantRow struct {
+// CompanionOAuthGrantRow is one client holding a live token for one companion
+// key. It carries no token, hash or code.
+type CompanionOAuthGrantRow struct {
 	ClientID   string     `json:"client_id"`
 	ClientName string     `json:"client_name"`
 	KeyID      string     `json:"key_id"`
 	KeyPrefix  string     `json:"key_prefix"`
 	KeyLabel   string     `json:"key_label"`
 	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
+}
+
+// CompanionOAuthGrantRows lists the grants of keys: one row per client holding
+// a live token for a key, sorted by key prefix then client. Slice 4b1's API
+// and slice 4b2's console pages both list through it (LLD 25 slice 4b2).
+func CompanionOAuthGrantRows(ctx context.Context, store persistence.CompanionOAuthRepository, keys []*persistence.APIKey, now time.Time) ([]CompanionOAuthGrantRow, error) {
+	rows := []CompanionOAuthGrantRow{}
+	for _, k := range keys {
+		grants, err := store.OAuthGrantsForKey(ctx, k.ID, now)
+		if err != nil {
+			return nil, err
+		}
+		for _, g := range grants {
+			rows = append(rows, CompanionOAuthGrantRow{ClientID: g.ClientID, ClientName: g.ClientName, KeyID: k.ID,
+				KeyPrefix: k.KeyPrefix, KeyLabel: k.SessionLabel, LastUsedAt: g.LastUsedAt})
+		}
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].KeyPrefix != rows[j].KeyPrefix {
+			return rows[i].KeyPrefix < rows[j].KeyPrefix
+		}
+		return rows[i].ClientID < rows[j].ClientID
+	})
+	return rows, nil
+}
+
+// RevokeCompanionOAuthGrant revokes every token clientID holds for key, leaving
+// the key and its other clients alone, and reports whether anything was live.
+// A revoke that revoked something writes one companion.oauth.revoked row with
+// by as its principal, source as its surface ("api" or "ui") and the source
+// address read from r (F2.9); a no-op
+// writes none. The caller has already decided that it may act on key: the
+// API's project and own-key gate, the console's project or ownership check.
+func RevokeCompanionOAuthGrant(ctx context.Context, store persistence.CompanionOAuthRepository, audit persistence.AdminAuditRepository,
+	key *persistence.APIKey, clientID, by, source string, r *http.Request, now time.Time) (bool, error) {
+	revoked, err := store.RevokeOAuthClientForKey(ctx, key.ID, clientID, now)
+	if err != nil && !errors.Is(err, persistence.ErrNotFound) {
+		return false, err
+	}
+	if revoked && audit != nil {
+		actx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := audit.Insert(actx, &persistence.AdminAuditEntry{
+			Principal: by,
+			Source:    source,
+			Action:    "companion.oauth.revoked",
+			Target:    clientID,
+			After:     persistence.AuditDetail(fmt.Sprintf("key %s by %s", key.KeyPrefix, by)),
+			IP:        clientIPFromRequest(r),
+			UserAgent: r.UserAgent(),
+		}); err != nil {
+			// Logged, never the detail (GitHub #1029, LLD 25 F5.1; review de10 F2).
+			log.Warn().Err(err).Str("action", "companion.oauth.revoked").Msg("companion OAuth: audit row not written")
+		}
+	}
+	return revoked, nil
 }
 
 // grantsReady answers 404 while the OAuth surface is off and 503 without its
@@ -113,25 +174,11 @@ func (s *Server) CompanionOAuthGrants(w http.ResponseWriter, r *http.Request) {
 		respondError(w, status, http.StatusText(status), msg)
 		return
 	}
-	now := time.Now().UTC()
-	rows := []companionOAuthGrantRow{}
-	for _, k := range keys {
-		grants, err := s.companionOAuth.OAuthGrantsForKey(r.Context(), k.ID, now)
-		if err != nil {
-			respondError(w, http.StatusInternalServerError, "DB_ERROR", "failed to list grants")
-			return
-		}
-		for _, g := range grants {
-			rows = append(rows, companionOAuthGrantRow{ClientID: g.ClientID, ClientName: g.ClientName, KeyID: k.ID,
-				KeyPrefix: k.KeyPrefix, KeyLabel: k.SessionLabel, LastUsedAt: g.LastUsedAt})
-		}
+	rows, err := CompanionOAuthGrantRows(r.Context(), s.companionOAuth, keys, time.Now().UTC())
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "DB_ERROR", "failed to list grants")
+		return
 	}
-	sort.Slice(rows, func(i, j int) bool {
-		if rows[i].KeyPrefix != rows[j].KeyPrefix {
-			return rows[i].KeyPrefix < rows[j].KeyPrefix
-		}
-		return rows[i].ClientID < rows[j].ClientID
-	})
 	respondJSON(w, http.StatusOK, map[string]any{"grants": rows})
 }
 
@@ -170,13 +217,10 @@ func (s *Server) CompanionOAuthRevokeClient(w http.ResponseWriter, r *http.Reque
 		respondError(w, http.StatusNotFound, "NOT_FOUND", "no such companion key in this project")
 		return
 	}
-	revoked, err := s.companionOAuth.RevokeOAuthClientForKey(r.Context(), key.ID, req.ClientID, time.Now().UTC())
-	if err != nil && !errors.Is(err, persistence.ErrNotFound) {
+	revoked, err := RevokeCompanionOAuthGrant(r.Context(), s.companionOAuth, s.adminAuditRepo, key, req.ClientID, callerForAudit(r), "api", r, time.Now().UTC())
+	if err != nil {
 		respondError(w, http.StatusInternalServerError, "DB_ERROR", "failed to revoke")
 		return
-	}
-	if revoked {
-		s.oauthAudit(r, "companion.oauth.revoked", req.ClientID, fmt.Sprintf("key %s by %s", key.KeyPrefix, callerForAudit(r)))
 	}
 	respondJSON(w, http.StatusOK, map[string]any{"revoked": revoked})
 }

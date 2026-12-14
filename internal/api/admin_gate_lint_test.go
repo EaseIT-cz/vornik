@@ -1,7 +1,8 @@
 package api
 
 // Lint guard: every HTTP handler registered on an /api/v1/admin/ route MUST
-// enforce requireAdminGate somewhere in its call tree.
+// enforce requireAdminGate, or its both-editions twin requireAdminClass
+// (#1051), somewhere in its call tree.
 //
 // Admin authorization in this package is applied PER HANDLER (each admin
 // handler self-calls s.requireAdminGate), not by a route-group middleware
@@ -127,7 +128,9 @@ func buildCallGraph(files []*ast.File) (calls map[string]map[string]bool, gatesD
 				if callee == "" {
 					return true
 				}
-				if callee == "requireAdminGate" {
+				// requireAdminClass is the both-editions admin gate (#1051):
+				// it refuses a non-admin caller with 403, as requireAdminGate does.
+				if callee == "requireAdminGate" || callee == "requireAdminClass" {
 					gatesDirect[name] = true
 				}
 				calls[name][callee] = true
@@ -181,8 +184,8 @@ func TestAdminHandlersRequireAdminGate(t *testing.T) {
 		}
 	}
 	if len(ungated) > 0 {
-		t.Fatalf("admin route handler(s) never reach requireAdminGate: %v\n"+
-			"every /api/v1/admin/ handler must call s.requireAdminGate (directly or "+
+		t.Fatalf("admin route handler(s) never reach requireAdminGate or requireAdminClass: %v\n"+
+			"every /api/v1/admin/ handler must call s.requireAdminGate or s.requireAdminClass (directly or "+
 			"via the router/leaf it dispatches to)", ungated)
 	}
 }

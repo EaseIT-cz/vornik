@@ -221,6 +221,9 @@ var ProjectDataTables = []string{
 	"forge_pr_review_state",
 	"group_projects",
 	"instincts",
+	// GitHub #1062 B item 2: a project's tool-error steps for the base-rate
+	// gate; derived from the executions this wipe removes.
+	"instinct_tool_error_steps",
 	"project_first_seen",
 	"recovery_events",
 	"trading_fills_shadow",

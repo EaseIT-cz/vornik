@@ -540,6 +540,13 @@ func (c *Container) initScheduler() error {
 		// complexity tier to toolbudget.Resolve on the absent-verdict path.
 		// Double-gated — instinct.enabled AND consumers.tool_budget must both be
 		// on. An explicit planner verdict always wins; Resolve's caps still bind.
+		// Retry exploration (GitHub #1062 A, default off): an unproven lesson
+		// shown on half of the matching step retries, withheld on the other
+		// half. Double-gated: instinct.enabled AND
+		// consumers.retry_exploration.
+		executor.WithInstinctRetryExploration(
+			c.Config != nil && c.Config.Instinct.Enabled && c.Config.Instinct.Consumers.RetryExploration,
+		),
 		executor.WithInstinctToolBudget(
 			c.Config != nil && c.Config.Instinct.Enabled && c.Config.Instinct.Consumers.ToolBudget,
 		),

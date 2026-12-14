@@ -104,6 +104,9 @@ func (e *Executor) handleSpawnProjectStep(
 	step *registry.WorkflowStep,
 	stepResults map[string]json.RawMessage,
 ) (spawnProjectResult, error) {
+	if isReplayTask(task) { // #1076: no new project
+		return spawnProjectResult{}, e.refuseInReplay(task, "spawn_project", currentStepID)
+	}
 	if !interProjectEnabled() || e.spawnRepo == nil || e.templateCatalog == nil || strings.TrimSpace(e.configsDir) == "" {
 		return spawnProjectResult{}, errSpawnDisabled
 	}

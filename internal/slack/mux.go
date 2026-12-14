@@ -25,7 +25,10 @@ import (
 //     envelope since it has no team_id — the handshake's signature
 //     is verified against that channel's signing secret).
 //   - All other deliveries peek at payload.team_id and dispatch to
-//     the channel whose installations map includes that team_id.
+//     the channel whose installations map includes that team_id. When
+//     several channels share the team (two Slack apps in one workspace,
+//     GitHub #1084), the one whose signing secret verifies the request
+//     gets it; a forged team_id only chooses which channels are tried.
 //   - Unknown team_ids return HTTP 200 + audit log (Slack retries on
 //     non-200 — silent drop preserves the rest of the codebase's
 //     contract).
@@ -35,32 +38,24 @@ import (
 // we'd consume the body twice.
 type MuxHandler struct {
 	channels []*Channel
-	byTeam   map[string]*Channel
+	byTeam   map[string][]*Channel
 	logger   zerolog.Logger
 }
 
 // NewMuxHandler constructs a MuxHandler from the supplied channels.
 // Each channel's installationsByID is folded into the mux's per-team
-// lookup so HandleWebhook is O(1). Channels with overlapping team_ids
-// are a config error (buildSlackChannels enforces no duplicates) so
-// a later channel can't shadow an earlier one — but we defensively
-// keep the first one seen if the operator manually constructs a mux
-// with duplicates.
+// lookup. A team may hold several channels, one per Slack app (GitHub
+// #1084); the registry and buildSlackChannels decide when that is allowed
+// (disjoint channel allowlists, distinct signing secrets).
 func NewMuxHandler(channels []*Channel, logger zerolog.Logger) *MuxHandler {
 	m := &MuxHandler{
 		channels: channels,
-		byTeam:   make(map[string]*Channel),
+		byTeam:   make(map[string][]*Channel),
 		logger:   logger,
 	}
 	for _, ch := range channels {
 		for teamID := range ch.installationsByID {
-			if _, exists := m.byTeam[teamID]; exists {
-				logger.Warn().
-					Str("team_id", teamID).
-					Msg("slack mux: duplicate team_id across channels; keeping first")
-				continue
-			}
-			m.byTeam[teamID] = ch
+			m.byTeam[teamID] = append(m.byTeam[teamID], ch)
 		}
 	}
 	return m
@@ -72,7 +67,7 @@ func NewMuxHandler(channels []*Channel, logger zerolog.Logger) *MuxHandler {
 // generated" and "answer posted". Also the deterministic synchronisation point tests
 // use instead of sleeping.
 func (m *MuxHandler) waitInFlight() {
-	for _, ch := range m.byTeam {
+	for _, ch := range m.channels { // every channel, not one per team (#1084)
 		ch.waitInFlight()
 	}
 }
@@ -118,7 +113,7 @@ func (m *MuxHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	target := m.resolveTarget(peek.Type, peek.TeamID)
+	target := m.resolveTarget(r, body, peek.TeamID)
 	if target == nil {
 		// No channel can handle this delivery. Slack would retry on
 		// non-200; ack + audit-log to break the retry loop.
@@ -164,10 +159,26 @@ func (m *MuxHandler) handleURLVerification(w http.ResponseWriter, r *http.Reques
 
 // resolveTarget picks the channel to handle a delivery. Deliveries
 // route by team_id; unknown returns nil so ServeHTTP can audit-log
-// and 200 to avoid Slack retry storms.
-func (m *MuxHandler) resolveTarget(typ, teamID string) *Channel {
+// and 200 to avoid Slack retry storms. A team with one channel hands the
+// request to it, which verifies the signature itself, as before. A team
+// with several (GitHub #1084) hands it to the one whose signing secret
+// verifies it, and to none when no secret does.
+func (m *MuxHandler) resolveTarget(r *http.Request, body []byte, teamID string) *Channel {
 	if teamID == "" {
 		return nil
 	}
-	return m.byTeam[teamID]
+	candidates := m.byTeam[teamID]
+	if len(candidates) == 1 {
+		return candidates[0]
+	}
+	for _, ch := range candidates {
+		now := time.Now()
+		if ch.clock != nil {
+			now = ch.clock()
+		}
+		if ch.verifySignature(r, body, now) == nil {
+			return ch
+		}
+	}
+	return nil
 }

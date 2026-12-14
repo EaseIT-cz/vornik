@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"time"
 
 	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/secretstore"
 	"vornik.io/vornik/internal/storage"
+	"vornik.io/vornik/internal/version"
 )
 
 // Configuration placeholders resolve from the operator credential store
@@ -53,6 +55,11 @@ type bootCredentials struct {
 	found map[string]string
 	err   error    // the store could not be opened or read
 	names []string // the names it was asked for
+	// community: the build has no operator credential store (#971), so the
+	// store was not opened; empty lists the names the environment left
+	// empty, for the one boot line that says where to set them (#1036).
+	community bool
+	empty     []string
 }
 
 // storedCredentialsForBoot opens one database connection and the store with
@@ -61,9 +68,20 @@ type bootCredentials struct {
 // cannot be opened (no key, a wrong key, an unmigrated database) yields no
 // credentials and the reason; the full load then fails exactly as it did
 // before, if a required field is still empty.
-func storedCredentialsForBoot(ctx context.Context, boot *config.Config, configPath string, names []string) bootCredentials {
+func storedCredentialsForBoot(ctx context.Context, boot *config.Config, configPath, edition string, names []string) bootCredentials {
 	out := bootCredentials{names: names}
 	if len(names) == 0 || boot == nil {
+		return out
+	}
+	// Community Edition has no operator credential store (#971): it is never
+	// a source there, so it is not opened (design 16 §8, GitHub #1036).
+	if version.NormalizeEdition(edition) != version.EditionEnterprise {
+		out.community = true
+		for _, n := range names {
+			if os.Getenv(n) == "" {
+				out.empty = append(out.empty, n)
+			}
+		}
 		return out
 	}
 	key, err := secretstore.LoadKey(filepath.Join(onboardingSecretsDir(configPath), "store.key"))
@@ -95,10 +113,16 @@ func storedCredentialsForBoot(ctx context.Context, boot *config.Config, configPa
 // logBootCredentials reports the boot's store read and every shadowed
 // name, once, after the logger exists. Never a value.
 func (c *Container) logBootCredentials(b bootCredentials, cfg *config.Config) {
-	if b.err != nil {
+	switch {
+	case b.community:
+		if len(b.empty) > 0 {
+			c.Logger.Warn().Strs("names", b.empty).
+				Msg("config: placeholders empty in the environment; on Community Edition set them in <configDir>/vornik.env or <configDir>/secrets/*.env")
+		}
+	case b.err != nil:
 		c.Logger.Warn().Err(b.err).Strs("names", b.names).
 			Msg("config: the credential store could not be read; placeholders it would fill stay unresolved")
-	} else if len(b.found) > 0 {
+	case len(b.found) > 0:
 		c.Logger.Info().Int("count", len(b.found)).Msg("config: placeholders filled from the credential store")
 	}
 	c.logShadowedCredentials(cfg)

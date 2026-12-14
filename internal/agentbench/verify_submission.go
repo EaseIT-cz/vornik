@@ -3,6 +3,7 @@ package agentbench
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -137,6 +138,11 @@ func checkVersions(ctx context.Context, in VerifyInput, notVerified *bool) []str
 		if !HarnessBuildTrustworthy(j.Manifest.HarnessBuild) {
 			out = append(out, fmt.Sprintf("run %s was scored by build %q, which is not a commit", j.Manifest.RunID, j.Manifest.HarnessBuild))
 		}
+	}
+	if recorded := recordedModels(in.Journals); len(recorded) > 0 && !recorded[in.Meta.Model] {
+		// The model on the results row comes from submission.json; it must be
+		// one the run recorded (GitHub #1022).
+		out = append(out, fmt.Sprintf("submission.json names model %q, which no journal recorded", in.Meta.Model))
 	}
 	if !digestRef.MatchString(in.Meta.AgentImage) {
 		out = append(out, fmt.Sprintf("agent_image %q is not a reference by digest (…@sha256:<64 hex>)", in.Meta.AgentImage))
@@ -358,7 +364,13 @@ func regradeOne(ctx context.Context, in VerifyInput, spec TaskSpec, evidenceDir,
 	if len(spec.Targets) != 1 {
 		return "", fmt.Errorf("task has %d targets; re-grade needs one", len(spec.Targets))
 	}
-	target := filepath.Join(tree, filepath.Clean(spec.Targets[0]))
+	rel := filepath.Clean(spec.Targets[0])
+	if filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		// The target comes from the published task set, not the submission;
+		// the guard makes that trust explicit (GitHub #1022).
+		return "", fmt.Errorf("task target %q is outside the re-grade tree", spec.Targets[0])
+	}
+	target := filepath.Join(tree, rel)
 	seed, err := spec.SeedDir()
 	if err != nil {
 		return "", err
@@ -393,15 +405,30 @@ func copyRegularTree(src, dst string) error {
 		if !info.Mode().IsRegular() {
 			return nil
 		}
-		b, err := os.ReadFile(p)
-		if err != nil {
-			return err
-		}
 		if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
 			return err
 		}
-		return os.WriteFile(out, b, 0o644)
+		return copyFileStreamed(p, out)
 	})
+}
+
+// copyFileStreamed copies one regular file without holding it in memory, so a
+// large evidence file costs no more than a small one (GitHub #1022).
+func copyFileStreamed(src, dst string) error {
+	in, err := os.Open(src) //nolint:gosec // src is under the evidence or seed tree the caller walks
+	if err != nil {
+		return err
+	}
+	defer func() { _ = in.Close() }()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644) //nolint:gosec // dst is under the caller's temp tree
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		return err
+	}
+	return out.Close()
 }
 
 // diffHashes reports the first difference between journaled and found
@@ -449,4 +476,21 @@ func gitPath(hashes map[string]string) string {
 		}
 	}
 	return ""
+}
+
+// recordedModels are the models the journals recorded: each arm's per-role
+// models and its pinned model.
+func recordedModels(js []Journal) map[string]bool {
+	out := map[string]bool{}
+	for _, j := range js {
+		for _, m := range j.Manifest.Arm.Models {
+			if m != "" {
+				out[m] = true
+			}
+		}
+		if j.Manifest.PinnedModel != "" {
+			out[j.Manifest.PinnedModel] = true
+		}
+	}
+	return out
 }

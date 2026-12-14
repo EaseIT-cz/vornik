@@ -11,6 +11,14 @@ description: |
 
 # Reporting a Vornik problem
 
+Vornik's tools are named here by their bare name (`recall`, `delegate`,
+and so on). Call them on a Vornik server this session has, in this order:
+this plugin's (`mcp__plugin_vornik-companion_vornik__recall` and so on),
+then one you added directly, then a provider's connector, such as a
+claude.ai one, only when there is no direct one. A Vornik admin connection
+(one offering `describe_installation`) is only for setting Vornik up, never
+for memory or delegation.
+
 Vornik ships a first-class, zero-auth reporting path so a user can file a
 useful, **anonymized** bug report at any point in the product lifecycle —
 from a failed install to a runtime crash — without hand-assembling
@@ -68,7 +76,7 @@ no way to file a report through the companion at all.
 Use the MCP verb instead:
 
 ```
-mcp__plugin_vornik-companion_vornik__report_problem  { "symptom": "<the user's own words>" }
+report_problem  { "symptom": "<the user's own words>" }
 ```
 
 It returns `review_url` and the anonymized `body`. Two properties matter, and

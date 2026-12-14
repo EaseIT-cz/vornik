@@ -42,6 +42,10 @@ type ProjectForgeIssues struct {
 	// agents' duplicate-only close.
 	CloseBatchesEnabled     bool `yaml:"close_batches_enabled" since:"2026.12.1"`
 	MaxCloseProposalsPerRun int  `yaml:"max_close_proposals_per_run" since:"2026.12.1"`
+	// MaxReadsPerRun raises one task's forge read budget above the default
+	// 100 calls (GitHub #1050): a grooming run reads up to 10 listing pages
+	// and 8 issues a page. 0 keeps 100; the byte ceiling is unchanged.
+	MaxReadsPerRun int `yaml:"max_reads_per_run" since:"2026.12.3"`
 	// DryRun makes every write tool report what it would do and write
 	// nothing, and submits no close row.
 	DryRun bool `yaml:"dry_run" since:"2026.12.1"`
@@ -85,7 +89,7 @@ func (p ProjectForgeIssues) validateGrooming() error {
 	for _, c := range [...]struct {
 		key string
 		n   int
-	}{{"max_comments_per_run", p.MaxCommentsPerRun}, {"max_label_writes_per_run", p.MaxLabelWritesPerRun}, {"max_close_proposals_per_run", p.MaxCloseProposalsPerRun}} {
+	}{{"max_comments_per_run", p.MaxCommentsPerRun}, {"max_label_writes_per_run", p.MaxLabelWritesPerRun}, {"max_close_proposals_per_run", p.MaxCloseProposalsPerRun}, {"max_reads_per_run", p.MaxReadsPerRun}} {
 		if c.n < 0 || c.n > MaxGroomingCap {
 			return fmt.Errorf("forge.issues.%s: %d is outside 0..%d", c.key, c.n, MaxGroomingCap)
 		}

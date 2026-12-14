@@ -79,6 +79,8 @@ func settingsWithServers(n, tools int) ProjectConfigFormData {
 
 // closedDetailsBodies returns the HTML inside each closed <details>, outside
 // its <summary>: what a user does not see until they open it.
+var closedSummaryRE = regexp.MustCompile(`(?s)^\s*<summary\b.*?</summary>`)
+
 func closedDetailsBodies(html string) string {
 	var hidden strings.Builder
 	depth, start := 0, -1
@@ -97,7 +99,10 @@ func closedDetailsBodies(html string) string {
 		if depth > 0 {
 			depth--
 			if depth == 0 && start >= 0 {
-				hidden.WriteString(html[start:m[0]])
+				// A closed disclosure's own summary is visible; only what
+				// follows it is hidden (#1089 proposal 3 puts a list row's
+				// description in its summary).
+				hidden.WriteString(closedSummaryRE.ReplaceAllString(html[start:m[0]], ""))
 				start = -1
 			}
 		}

@@ -50,6 +50,7 @@ func (s *stubAutonomyEvalRepo) CountByOutcome(context.Context, string, time.Time
 func TestProjectDetail_HeroRendersDescription(t *testing.T) {
 	s := NewServer()
 	data := ProjectDetailData{
+		View:        projectViewSettings,
 		Title:       "Project: demo",
 		CurrentPage: "projects",
 		Project: &registry.Project{
@@ -124,6 +125,7 @@ func TestProjectDetail_HeroRendersFullAutonomySummary(t *testing.T) {
 	s := NewServer()
 	future := time.Now().UTC().Add(2 * time.Minute)
 	data := ProjectDetailData{
+		View:        projectViewSettings,
 		Title:       "Project: demo",
 		CurrentPage: "projects",
 		Project: &registry.Project{
@@ -242,6 +244,7 @@ func TestProjectDetail_HeroHidesAutonomyWhenDisabled(t *testing.T) {
 func TestProjectDetail_HeroRendersWhenAutonomyOnEvenWithoutDescription(t *testing.T) {
 	s := NewServer()
 	data := ProjectDetailData{
+		View:        projectViewSettings,
 		Title:       "Project: demo",
 		CurrentPage: "projects",
 		Project: &registry.Project{

@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"vornik.io/vornik/internal/testutil/repowalk"
 )
 
 // GitHub #362 (found by companion review task_20261013104015_f8d49f7b5b6ad4b7,
@@ -278,4 +280,104 @@ func anyPluginServer(pluginServers map[string]string) string {
 	}
 	sort.Strings(qs)
 	return strings.Join(qs, "|")
+}
+
+// companionNamingNote is the one note a Claude Code bundle file carries when
+// it names Vornik's tools by their bare name (LLD 21, "Tool names that work
+// however Vornik is connected", GitHub #1040).
+const companionNamingNote = "Vornik's tools are named here by their bare name (`recall`, `delegate`, and so on). Call them on a Vornik server this session has, in this order: this plugin's (`mcp__plugin_vornik-companion_vornik__recall` and so on), then one you added directly, then a provider's connector, such as a claude.ai one, only when there is no direct one. A Vornik admin connection (one offering `describe_installation`) is only for setting Vornik up, never for memory or delegation."
+
+// companionNamingNoteMD is the note as the Markdown files wrap it.
+const companionNamingNoteMD = "Vornik's tools are named here by their bare name (`recall`, `delegate`,\n" +
+	"and so on). Call them on a Vornik server this session has, in this order:\n" +
+	"this plugin's (`mcp__plugin_vornik-companion_vornik__recall` and so on),\n" +
+	"then one you added directly, then a provider's connector, such as a\n" +
+	"claude.ai one, only when there is no direct one. A Vornik admin connection\n" +
+	"(one offering `describe_installation`) is only for setting Vornik up, never\n" +
+	"for memory or delegation.\n"
+
+var (
+	wsRun          = regexp.MustCompile(`\s+`)
+	backtickedWord = regexp.MustCompile("`([a-z_]+)`")
+)
+
+// GitHub #1040 (found 2026-12-06 on the operator's laptop, Claude Code
+// 2.1.337, production level): with Vornik connected through a claude.ai
+// connector, the bundle named tools only by the plugin's full name, which that
+// session did not have, and the model had to guess. Text a model reads to
+// decide what to call names tools by their bare name and carries the naming
+// note; the full name stays only where a harness matches it exactly.
+func TestClaudeCodeBundle_ProseNamesToolsBare_1040(t *testing.T) {
+	root := "../../contrib/claude-code-companion"
+	const prefix = "mcp__plugin_vornik-companion_vornik__"
+	exempt := map[string]bool{
+		// The daemon's admin guidance, equal in all three bundles
+		// (internal/agentadmin/guidance_test.go); the session-start note covers it.
+		"skills/vornik-admin/SKILL.md": true,
+	}
+	palette := companionPaletteNames()
+	note := wsRun.ReplaceAllString(companionNamingNote, " ")
+	var bad []string
+	examined, noted := 0, 0
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if repowalk.SkipDir(root, path, d.Name()) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		rel, _ := filepath.Rel(root, path)
+		rel = filepath.ToSlash(rel)
+		isProse := strings.HasPrefix(rel, "skills/") || strings.HasPrefix(rel, "commands/") || rel == "hooks/session-start.sh"
+		isText := strings.HasSuffix(rel, ".md") || strings.HasSuffix(rel, ".sh")
+		if exempt[rel] || strings.Contains(rel, "_test.") || !isProse || !isText {
+			return nil
+		}
+		raw, rerr := os.ReadFile(path)
+		require.NoError(t, rerr)
+		examined++
+		var keep []string
+		for _, ln := range strings.Split(string(raw), "\n") {
+			if strings.HasPrefix(ln, "allowed-tools:") { // a permission grant: exact by necessity
+				continue
+			}
+			keep = append(keep, ln)
+		}
+		text := strings.Join(keep, "\n")
+		// The daemon's development guidance, verbatim in every bundle between
+		// its markers (TestCompanionDevGuidance_SkillsCarryItVerbatim).
+		if a, rest, ok := strings.Cut(text, companionDevGuidanceStart); ok {
+			if _, b, ok := strings.Cut(rest, companionDevGuidanceEnd); ok {
+				text = a + b
+			}
+		}
+		body := wsRun.ReplaceAllString(strings.ReplaceAll(text, "\\`", "`"), " ")
+		hasNote := strings.Contains(body, note)
+		if hasNote {
+			noted++
+		}
+		rest := strings.ReplaceAll(body, note, "")
+		if strings.Contains(rest, prefix) {
+			bad = append(bad, rel+": names a tool by the plugin's full name outside the naming note")
+		}
+		mentions := false
+		for _, m := range backtickedWord.FindAllStringSubmatch(rest, -1) {
+			if palette[m[1]] {
+				mentions = true
+				break
+			}
+		}
+		if mentions && !hasNote {
+			bad = append(bad, rel+": names a Vornik tool but carries no naming note")
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	t.Logf("examined %d prose files; %d carry the naming note", examined, noted)
+	require.GreaterOrEqual(t, examined, 27, "examined too few files: the walk looked at the wrong place")
+	require.GreaterOrEqual(t, noted, 20, "too few files carry the naming note")
+	require.Emptyf(t, bad, "%d finding(s):\n%s", len(bad), strings.Join(bad, "\n"))
 }

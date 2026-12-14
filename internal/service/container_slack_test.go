@@ -112,20 +112,23 @@ func TestBuildSlackChannels_MissingBotTokenEnv(t *testing.T) {
 	}
 }
 
-// TestBuildSlackChannels_DuplicateTeamID — two projects can't share
-// the same workspace; boot fails so operators don't discover the
-// conflict via duplicate-delivery races.
-func TestBuildSlackChannels_DuplicateTeamID(t *testing.T) {
+// GitHub #1084: two projects may share a workspace with one Slack app each
+// (distinct signing secrets); one app may not serve two projects, since the
+// mux routes a shared team's events by signature.
+func TestBuildSlackChannels1084_SharedTeamNeedsDistinctApps(t *testing.T) {
 	t.Setenv("SLACK_SIGN_DUP_A", "shhh-a")
 	t.Setenv("SLACK_SIGN_DUP_B", "shhh-b")
+	t.Setenv("SLACK_SIGN_DUP_A_AGAIN", "shhh-a")
 	p1 := projectWithSlack("proj-1", "T_DUP", "SLACK_SIGN_DUP_A", "")
 	p2 := projectWithSlack("proj-2", "T_DUP", "SLACK_SIGN_DUP_B", "")
-	_, _, err := buildSlackChannels([]*registry.Project{p1, p2}, slack.VoiceProviders{}, zerolog.Nop())
-	if err == nil {
-		t.Fatal("expected boot failure on duplicate team_id, got nil")
+	chs, picked, err := buildSlackChannels([]*registry.Project{p1, p2}, slack.VoiceProviders{}, zerolog.Nop())
+	if err != nil || len(chs) != 2 || len(picked) != 2 {
+		t.Fatalf("two apps on one team: %d channels, err %v; want 2 and nil", len(chs), err)
 	}
-	if !strings.Contains(err.Error(), "duplicate team_id") {
-		t.Errorf("err = %v, want one mentioning duplicate team_id", err)
+	p3 := projectWithSlack("proj-3", "T_DUP", "SLACK_SIGN_DUP_A_AGAIN", "")
+	_, _, err = buildSlackChannels([]*registry.Project{p1, p3}, slack.VoiceProviders{}, zerolog.Nop())
+	if err == nil || !strings.Contains(err.Error(), "same signing secret") || !strings.Contains(err.Error(), "proj-1") {
+		t.Fatalf("one app (same secret, another env name) on two projects: err %v; want a refusal naming both", err)
 	}
 }
 

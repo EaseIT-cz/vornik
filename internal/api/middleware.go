@@ -985,6 +985,14 @@ func isPublicEndpoint(path string) bool {
 	if isOAuthPublicPath(path) {
 		return true
 	}
+	// The OAuth and OpenID discovery addresses a spec client probes are
+	// public, served or not: an unserved one answers 404 from the
+	// /.well-known/ catch-all instead of a 401 that reads as "log in"
+	// (LLD 25 F5.6). Other /.well-known/ paths keep their own exact-shape
+	// rules in this function (the A2A card, the AI-mark keys).
+	if isOAuthDiscoveryProbe(path) {
+		return true
+	}
 	if path == provenanceVerify || path == aiMarkKeysPath ||
 		(strings.HasPrefix(path, provenancePrefix) && isSHA256Hex(strings.TrimPrefix(path, provenancePrefix))) {
 		return true

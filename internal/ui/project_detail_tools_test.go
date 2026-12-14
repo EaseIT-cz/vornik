@@ -16,6 +16,7 @@ import (
 func TestProjectDetail_ShowsPerRoleTools(t *testing.T) {
 	s := NewServer()
 	data := ProjectDetailData{
+		View:        projectViewSettings,
 		Title:       "Project: test",
 		CurrentPage: "projects",
 		Project: &registry.Project{

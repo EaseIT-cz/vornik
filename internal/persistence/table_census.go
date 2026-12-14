@@ -45,6 +45,8 @@ var TableCensus = map[string]TableCensusEntry{
 	"agent_workflow_approvals":         {OwnerData, ""},
 	"api_keys":                         {SecretMaterial, "API key hashes (credential verifiers)"},
 	"companion_oauth_clients":          {SecretMaterial, "OAuth clients registered for the companion connector (GitHub #673): a name and redirect URIs; with api_keys, outside the export"},
+	"companion_oauth_device_codes":     {SecretMaterial, "OAuth device authorization code hashes, one use, 10 minutes (GitHub #1024); outside the export"},
+	"companion_oauth_revoked_families": {OwnerData, ""},
 	"companion_oauth_codes":            {SecretMaterial, "OAuth authorization code hashes, one use, 60 s (GitHub #673); outside the export"},
 	"companion_oauth_tokens":           {SecretMaterial, "OAuth access and refresh token hashes standing for a companion key (GitHub #673); outside the export"},
 	"companion_key_oidc_trusts":        {SecretMaterial, "GitHub Actions trusts binding a CI identity to a companion key (GitHub #792); with api_keys, outside the export"},
@@ -112,6 +114,7 @@ var TableCensus = map[string]TableCensusEntry{
 	"instance_milestones":              {OwnerData, "the first recall hit's and first answer's times; no secret"},
 	"instinct_action_history":          {OwnerData, ""},
 	"instinct_applications":            {OwnerData, ""},
+	"instinct_tool_error_steps":        {OwnerData, ""}, // GitHub #1062 B item 2
 	"instinct_evidence":                {OwnerData, ""},
 	"instinct_lift":                    {OwnerData, ""},
 	"instincts":                        {OwnerData, ""},

@@ -450,7 +450,7 @@ func (s *agentAdminService) doInternal(ctx context.Context, ns, verb string, inp
 	if err != nil {
 		return AgentAdminResult{}, err
 	}
-	ch, err := s.renderer.Render(st, verb, input)
+	ch, err := s.rend().Render(st, verb, input)
 	if err != nil {
 		return AgentAdminResult{}, err
 	}

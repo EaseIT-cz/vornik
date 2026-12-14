@@ -277,6 +277,30 @@ vornikctl bench agent comparison-preregistration [flags]
 | `--target-delta` | `0.1` | the difference in pass rate worth detecting |
 | `--tasks` |  | the task set the arms run |
 
+## vornikctl bench agent decider-labels
+
+Grade every candidate of an attempts arm with its task's hidden suite (arm E labels)
+
+Benchmark design §12.54.2. For each task run in the journals, reads its
+decision rounds from the bench database (VORNIK_BENCH_DSN), rebuilds each
+round's base tree (from --workspace by commit, or, when the workspace's
+reset has replaced that history, by running the same reset on a scratch
+repository), applies each attempt's
+candidate patch and grades it with the task's hidden suite (--tasks,
+--acceptance-image), then writes one JSON line per candidate to --out.
+Labels: pass, fail, not_compiled, not_applied, harness_error.
+
+```
+vornikctl bench agent decider-labels <journal-or-dir>... [flags]
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--acceptance-image` |  | the grader image the measured runs used |
+| `--out` |  | the labels file to write (JSON lines) |
+| `--tasks` |  | the task set the arm ran (its hidden suites grade the candidates) |
+| `--workspace` |  | the bench workspace repository the arm ran in |
+
 ## vornikctl bench agent freeze
 
 Freeze learning before the measured pass and record the learned state
@@ -354,6 +378,27 @@ vornikctl bench agent gold-merge <batch.json>... [flags]
 |---|---|---|
 | `--out` | `gold.json` | where to write the merged manifest |
 
+## vornikctl bench agent learn
+
+Tick the bench daemon's instinct worker every N completed warm-up runs
+
+Counts the completed warm-up runs in --run-dir's journals and, when --every
+more have completed since the last tick, asks the bench daemon for one
+instinct tick (POST /api/v1/admin/bench/instinct-tick). --every must equal
+the daemon's bench.learning.instinct_every. Journals an intent before the
+call and the result after in <run-dir>/learn.json; an intent left without a
+result by a crash is ticked again at its run count. Stops at the freeze.
+Needs VORNIK_API_URL (the bench daemon) and VORNIK_API_KEY (its admin key).
+
+```
+vornikctl bench agent learn [flags]
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--every` | `0` | completed warm-up runs per tick; must equal bench.learning.instinct_every |
+| `--run-dir` |  | the arm's warm-up run directory (journals, learn.json) |
+
 ## vornikctl bench agent learned-state
 
 Record the learned state; with --verify, fail if it moved since the freeze
@@ -383,6 +428,31 @@ vornikctl bench agent noise-floor <same-config-journal-a> <same-config-journal-b
 | Flag | Default | Description |
 |---|---|---|
 | `--out` | `noise-floor.json` | where to write the immutable noise-floor artifact |
+
+## vornikctl bench agent pilot-check
+
+Judge a learning arm's pilot against the pre-registered learning floor
+
+Reads the arm's measured journals in name order (warm-up journals skipped)
+and judges the first learningGate.pilotRuns runs whose learning acts were
+examined. An unexamined run is skipped, never read as zero.
+
+Exit codes (a study driver branches on these, never on the text):
+  0  not yet: fewer examined runs than the pilot needs
+  1  usage error
+  2  journal read error
+  3  below the floor: stop the arm
+  4  not examined: more runs skipped than the pilot size; stop the arm
+  5  passed: stop running the check
+
+```
+vornikctl bench agent pilot-check <journal-or-dir>... [flags]
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--arm` |  | the learning arm to judge |
+| `--preregistration` |  | the study's pre-registration (with a learningGate) |
 
 ## vornikctl bench agent pin-swarm
 
@@ -585,6 +655,43 @@ vornikctl bench agent run [flags]
 | `--task-set-full` |  | the WHOLE task set this run is one batch of. The arm's task-derived axes describe this file rather than --tasks, so batches of one arm merge instead of being refused as disagreeing arms. Takes a FILE, never a digest: a hash typed by hand can be wrong in a way nothing detects, a file cannot |
 | `--tasks` |  | JSON task set to run |
 | `--workspace` |  | the benchmark project's git workspace; each task's declared targets are cleared from it before the task runs, so it starts from a pristine tree (benchmark LLD §12.23) |
+
+## vornikctl bench agent stamp-learning
+
+Write copies of journals with each run's learning acts read from VORNIK_BENCH_DSN
+
+Reads each journal, counts what learning did in each task run's executions
+from the bench database (VORNIK_BENCH_DSN), and writes the stamped copy to
+--out under the same file name. The originals are evidence and are never
+rewritten.
+
+```
+vornikctl bench agent stamp-learning <journal-or-dir>... [flags]
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--out` |  | directory for the stamped copies |
+
+## vornikctl bench agent stamp-models
+
+Fill a journal's observed models from the bench ledger; scores unchanged
+
+Fill a journal's observed models (manifest.arm.models) from the bench
+ledger named by VORNIK_BENCH_DSN, and recompute its arm key.
+
+For journals whose models the run could not stamp, which left the arm key
+PARTIAL. Records, verdicts, task scores and harnessBuild are not changed:
+the models are what the ledger recorded when the run happened. Writes the
+result to --out; the original stays as it is.
+
+```
+vornikctl bench agent stamp-models <journal> [flags]
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--out` |  | write the stamped journal here (required; must differ from the input) |
 
 ## vornikctl bench agent taskset-hash
 
@@ -926,6 +1033,32 @@ vornikctl companion keys [flags]
 | `--json` | `false` | Emit JSON instead of a table |
 | `-p`, `--project` |  | Project ID (required) |
 
+## vornikctl companion login
+
+Sign this machine in to Vornik through the browser (no key to copy)
+
+Sign this machine in to Vornik's companion endpoint with the OAuth device
+grant: vornikctl prints an address and a short code, you open the address in
+any browser, sign in and approve, and the tokens land in the key file the
+bridge reads (<config dir>/vornik/companion/<name>.key, mode 0600).
+
+The key file refreshes itself: the bridge and 'vornikctl companion token'
+take a lock on it, reuse the access token while it lasts, and refresh it
+otherwise. A file that holds a companion key is not replaced unless you pass
+--force, since automation may depend on it.
+
+Vornik must have companion.oauth enabled with a public_url.
+
+```
+vornikctl companion login [flags]
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--force` | `false` | Replace a companion key held in the key file |
+| `--name` | `default` | The key file's name (2 to 16 lowercase letters and digits) |
+| `--url` |  | Vornik's URL (default $VORNIK_URL, then $VORNIK_API_URL, then http://localhost:8080) |
+
 ## vornikctl companion mcp-bridge
 
 Relay MCP over stdio to Vornik with a companion key (run by the assistant, not by you)
@@ -987,6 +1120,24 @@ vornikctl companion oauth revoke [flags]
 | `--client` |  | The app's client id, as list shows it (required) |
 | `--key` |  | The companion key: its id, or a prefix that matches one key (required) |
 | `-p`, `--project` |  | Project ID (required) |
+
+## vornikctl companion token
+
+Print a current companion bearer token for scripts (refreshed when needed)
+
+Print what to present as the companion bearer: for a signed-in machine a
+current access token (refreshed under the key file's lock when a minute or
+less remains), for a key file the key itself. The token goes to stdout; treat
+it as a secret.
+
+```
+vornikctl companion token [flags]
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--header-json` | `false` | Print {"Authorization": "Bearer <token>"}, the form Claude Code's headersHelper reads |
+| `--name` | `default` | The key file's name (2 to 16 lowercase letters and digits) |
 
 ## vornikctl companion trust-github
 
@@ -1426,6 +1577,7 @@ Security:
   api_key_strength      Detect weak / placeholder API keys
   db_credential_strength Database password that is a known default, the test lane's pair, or the role/database name; states how many it examined
   db_listen_exposure    Postgres listening on a non-loopback address of this host (the firewall is not examined); states how many sockets it examined
+  db_pool_headroom      This daemon's PostgreSQL pool against the server's max_connections and the connections other clients hold (database.max_open_conns); SKIPPED when the role cannot see other roles' sessions
   credential_reuse      One secret serving two purposes (database, operator API, LLM provider, ...); states how many it examined, never prints a value
   secrets_permissions   Secrets files/dirs with world-readable permissions
   config_secret_hygiene Config.yaml plaintext secrets or loose permissions (recommends ${ENV_VAR})
@@ -1772,6 +1924,31 @@ list / show / retire operate against the running daemon's
 /api/v1/instincts surface. export / import are the cross-deployment
 sharing primitive — export pulls matching instincts into a portable
 frontmatter file; import parses + validates such a file.
+
+## vornikctl instinct demote
+
+Demote every active lesson of one shape to candidate
+
+Set every active or promoted instinct of one shape to candidate.
+
+The one shape is retry-resolved: "retrying the step resolved the <class>
+failure". Such a lesson's cases are exactly the retries of its class, so its
+success rate is the plain retry rate and it carries no lesson. New ones are
+never promoted; this command demotes the ones already active, which feed the
+failure playbooks, the architect's recovery priors and auto-apply. Each
+demotion writes an admin audit row. --dry-run lists without changing.
+Needs an admin key.
+
+```
+vornikctl instinct demote --shape retry-resolved [flags]
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--dry-run` | `false` | List what would be demoted; change nothing |
+| `--json` | `false` | Output JSON instead of a table |
+| `--project` |  | Only this project's instincts |
+| `--shape` |  | Lesson shape to demote (retry-resolved) |
 
 ## vornikctl instinct export
 

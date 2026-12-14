@@ -334,7 +334,7 @@ func TestAdminSkillReviewFailuresVisible(t *testing.T) {
 	for _, tc := range []struct {
 		fault skillViewFaultRepo
 		want  string
-	}{{skillViewFaultRepo{SkillRepository: repo, listErr: true}, "failed to load skills"}, {skillViewFaultRepo{SkillRepository: repo, historyErr: true}, "Revision history unavailable"}} {
+	}{{skillViewFaultRepo{SkillRepository: repo, listErr: true}, "Skills could not be loaded"}, {skillViewFaultRepo{SkillRepository: repo, historyErr: true}, "Revision history unavailable"}} {
 		srv := NewServer(WithSkillRepository(tc.fault))
 		rec := httptest.NewRecorder()
 		srv.AdminSkills(rec, httptest.NewRequest(http.MethodGet, "/ui/admin/skills", nil))
@@ -371,5 +371,25 @@ func TestAdminSkillReviewFailuresVisible(t *testing.T) {
 	}
 	if skillBodyPreview("long body", 4) != "long…" {
 		t.Fatal("body preview")
+	}
+}
+
+// A skills read that fails is logged and the page says what to do (seen on
+// production 2026-12-13: the read missed its 5 s budget under disk pressure,
+// the page said only "failed to load skills" and nothing was logged).
+// Found at: production. Regression test at: integration (the handler).
+// Lower because: disk pressure on production cannot run in CI; a failing
+// repository reproduces what the handler sees.
+func TestAdminSkillsListFailureLoggedAndExplained(t *testing.T) {
+	var logs bytes.Buffer
+	s := NewServer(WithSkillRepository(skillViewFaultRepo{SkillRepository: newSkillRepoUI(t), listErr: true}))
+	s.logger = zerolog.New(&logs)
+	rec := httptest.NewRecorder()
+	s.AdminSkills(rec, httptest.NewRequest(http.MethodGet, "/admin/skills", nil))
+	if !strings.Contains(rec.Body.String(), "Skills could not be loaded") || !strings.Contains(rec.Body.String(), "Reload") {
+		t.Errorf("the page does not say what happened and what to do: %q", rec.Body.String())
+	}
+	if !strings.Contains(logs.String(), "list failed") {
+		t.Errorf("the failed read is not logged: %q", logs.String())
 	}
 }

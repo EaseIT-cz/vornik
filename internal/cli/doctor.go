@@ -85,6 +85,7 @@ Security:
   api_key_strength      Detect weak / placeholder API keys
   db_credential_strength Database password that is a known default, the test lane's pair, or the role/database name; states how many it examined
   db_listen_exposure    Postgres listening on a non-loopback address of this host (the firewall is not examined); states how many sockets it examined
+  db_pool_headroom      This daemon's PostgreSQL pool against the server's max_connections and the connections other clients hold (database.max_open_conns); SKIPPED when the role cannot see other roles' sessions
   credential_reuse      One secret serving two purposes (database, operator API, LLM provider, ...); states how many it examined, never prints a value
   secrets_permissions   Secrets files/dirs with world-readable permissions
   config_secret_hygiene Config.yaml plaintext secrets or loose permissions (recommends ${ENV_VAR})

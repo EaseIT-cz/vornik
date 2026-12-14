@@ -712,6 +712,9 @@ type ScraperConfig struct {
 	// BlockNotify pushes a proactive Telegram alert when the scraper hits a
 	// solvable gate (captcha/login_wall/auth_required) on a curated portal.
 	BlockNotify BlockNotifyConfig `yaml:"block_notify"`
+	// Screenshot holds the operator ceilings for web_screenshot (GitHub
+	// #1059); see scraper_screenshot_1059.go.
+	Screenshot ScreenshotCeilingsConfig `yaml:"screenshot"`
 }
 
 // WebDaemonConfig gates supervised web write actions daemon-wide (LLD
@@ -1165,6 +1168,9 @@ type BlackboxConfig struct {
 	// EVERY tool. Names may be bare (broker_get_orders) or fully
 	// qualified (mcp__broker__get_orders) — both match.
 	ReplaySafeTools []string `yaml:"replay_safe_tools"`
+	// ChronicFailure is the opt-in chronic_failure detector class (GitHub
+	// #1062 C; blackbox_1062.go).
+	ChronicFailure ChronicFailureConfig `yaml:"chronic_failure" doc:"The opt-in chronic_failure trigger: fires on a lasting absolute execution failure rate, which the spike rule cannot see." since:"2026.12.3"`
 }
 
 // MCPConfig is the daemon-level MCP block. Mirrors the per-project
@@ -2008,6 +2014,32 @@ type DatabaseConfig struct {
 	Password string `yaml:"password" doc:"Password. Prefer the VORNIK_DATABASE_PASSWORD environment variable."` // PostgreSQL password
 	SSLMode  string `yaml:"sslmode" doc:"One of disable, require, verify-ca, verify-full."`                     // PostgreSQL SSL mode (disable, require, verify-ca, verify-full)
 	Path     string `yaml:"path"`                                                                               // SQLite database file path (driver="sqlite")
+
+	// MaxOpenConns and MaxIdleConns size the PostgreSQL pool (GitHub #1042).
+	// Zero means the built-in default (PoolLimits), not "unlimited".
+	MaxOpenConns int `yaml:"max_open_conns" doc:"Most PostgreSQL connections this daemon opens. 0 means the default, 25 (not unlimited). Several daemons on one server must fit together within its max_connections; vornikctl doctor (db_pool_headroom) checks it." since:"2026.12.3"`
+	MaxIdleConns int `yaml:"max_idle_conns" doc:"Idle PostgreSQL connections kept open. 0 means the default, 5 (or max_open_conns if smaller). Must not exceed max_open_conns. Both settings apply at the next start." since:"2026.12.3"`
+}
+
+// Default PostgreSQL pool limits, used when the settings are zero.
+const (
+	DefaultDBMaxOpenConns = 25
+	DefaultDBMaxIdleConns = 5
+)
+
+// PoolLimits returns the effective PostgreSQL pool limits: each setting, or
+// its default when zero. The idle default never exceeds the open limit, so a
+// small pool (max_open_conns 1 to 4) is valid without also setting
+// max_idle_conns (code review 52d8 F1). The one place the defaults apply (#1042).
+func (d DatabaseConfig) PoolLimits() (maxOpen, maxIdle int) {
+	maxOpen, maxIdle = d.MaxOpenConns, d.MaxIdleConns
+	if maxOpen == 0 {
+		maxOpen = DefaultDBMaxOpenConns
+	}
+	if maxIdle == 0 {
+		maxIdle = min(DefaultDBMaxIdleConns, maxOpen)
+	}
+	return maxOpen, maxIdle
 }
 
 // applyDefaults resolves an empty Driver to "postgres", the backend
@@ -2347,6 +2379,9 @@ type ModelLimitConfig struct {
 	// that refuses a level without its variable is learned from the refusal
 	// until restart (GitHub #1015).
 	ReasoningTemplateVariable string `yaml:"reasoning_template_variable" doc:"Chat-template variable that switches this model's reasoning on a llama.cpp-style server (e.g. enable_thinking); empty = reasoning_effort only, until a refusal names one (learned until restart)."`
+	// Sampling is sent on every OpenAI-compatible request to this model,
+	// field by field, unless the request sets the field (GitHub #1041).
+	Sampling SamplingConfig `yaml:"sampling" doc:"Sampling settings sent on every OpenAI-compatible request to this model unless the request sets the field: temperature, top_p, top_k, min_p, presence_penalty, frequency_penalty, repetition_penalty. Other providers ignore them." since:"2026.12.3"`
 }
 
 // WarmPoolConfig configures the warm container pool.
@@ -3118,6 +3153,11 @@ type ChatBedrockSubConfig struct {
 	// inference profiles. Empty allowed if every caller routes via
 	// per-request model selection.
 	Model string `yaml:"model" doc:"Bedrock default model."`
+	// AllowGlobalInferenceProfiles lets a model Bedrock serves only through
+	// an inference profile use a global one when no regional profile holds
+	// it (GitHub #1037). Off by default: a global profile sends the prompt
+	// to any AWS region.
+	AllowGlobalInferenceProfiles bool `yaml:"allow_global_inference_profiles" doc:"Use a global inference profile for a model no regional profile holds. A global profile sends prompts to any AWS region, outside this region's data residency. Default off." since:"2026.12.3"`
 	// MaxTokens caps inferenceConfig.maxTokens for every Converse
 	// call. 0 inherits chat.max_tokens; if both are unset Bedrock
 	// applies the model's hard max output (often 128k+, which
@@ -3793,6 +3833,13 @@ type InstinctConsumersConfig struct {
 	// (no queries, no snapshots, no proposals).
 	LiftEval bool `yaml:"lift_eval" doc:"Measure true instinct lift and propose retiring instincts that do not help (default off)."`
 
+	// RetryExploration shows an unproven recovery lesson with fix text on
+	// half of the matching step retries (shape retries and a task's re-run
+	// of a failed step) and withholds it on the other half, recording both,
+	// so the lesson earns evidence against its own holdout (GitHub #1062 A).
+	// Default false → no step retry reads or writes anything.
+	RetryExploration bool `yaml:"retry_exploration" doc:"Show unproven recovery lessons on half of the matching step retries, against a holdout (default off)."`
+
 	// AutoApply (v2) promotes high-confidence recovery instincts from an
 	// ADVISORY overlay to a prompt-level DIRECTIVE in the lead's recovery
 	// context, and records the application as "auto_applied" (vs "ignored")
@@ -4332,13 +4379,17 @@ func (r RuntimeConfig) ProjectWorkspaceDir() string {
 const (
 	HostingModeSelf    = "self"
 	HostingModeManaged = "managed"
+	// HostingModeMarketplace is the self-hosted AWS Marketplace image
+	// (GitHub #1099): self hosting plus a loopback-only operations listener
+	// for the instance's own managed-upgrade.
+	HostingModeMarketplace = "marketplace"
 )
 
 // HostingConfig is hosting.*: whether this daemon is a self-hosted install
 // or a managed (hosted) instance (GitHub #560).
 type HostingConfig struct {
-	Mode              string `yaml:"mode" json:"mode" doc:"self (default) or managed. Managed hosting adds an operations listener and refuses admin-class credentials on the public listener."`
-	OperationsAddress string `yaml:"operations_address" json:"operations_address" doc:"Managed hosting only: host:port of the operations listener, a loopback or private IP literal reachable by the control plane."`
+	Mode              string `yaml:"mode" json:"mode" doc:"self (default), managed or marketplace. Managed hosting adds an operations listener and refuses admin-class credentials on the public listener. Marketplace (the self-hosted Marketplace image) is self hosting plus an operations listener on a loopback address only."`
+	OperationsAddress string `yaml:"operations_address" json:"operations_address" doc:"Managed and marketplace hosting only: host:port of the operations listener. Managed: a loopback or private IP literal reachable by the control plane. Marketplace: a loopback IP literal."`
 	// ModelHosts are the model-endpoint host names the provisioner vouches
 	// for (the EaseIT model gateway): in managed hosting they may resolve to a
 	// private address; every other model endpoint must be public (M1c D4).
@@ -4367,3 +4418,13 @@ type HostingConfig struct {
 
 // Managed reports whether hosting.mode is managed.
 func (h HostingConfig) Managed() bool { return h.Mode == HostingModeManaged }
+
+// Marketplace reports whether hosting.mode is marketplace (GitHub #1099).
+// Every Managed() site keeps its managed-only meaning; marketplace differs
+// from self only by OperationsListener.
+func (h HostingConfig) Marketplace() bool { return h.Mode == HostingModeMarketplace }
+
+// OperationsListener reports whether the daemon serves the operations
+// listener: managed and marketplace hosting (GitHub #1099, design 18 M2).
+// Its one caller outside tests creates the listener.
+func (h HostingConfig) OperationsListener() bool { return h.Managed() || h.Marketplace() }

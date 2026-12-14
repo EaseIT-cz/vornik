@@ -50,12 +50,14 @@ func TestHome_20_TwoSpendSumsAndNoUsageRows(t *testing.T) {
 	srv := overviewServer(nil, WithLLMUsageRepository(usage))
 	body := renderOverview(t, srv)
 	if n := usage.sums.Load(); n != 2 {
-		t.Errorf("Home made %d SumCost calls; it shows two figures (24 h, 7 d) and the spike reads the same two", n)
+		t.Errorf("Home made %d SumCost calls; it shows the 24 h figure and the spike reads the 24 h and 7 d sums", n)
 	}
 	if n := usage.lists.Load(); n != 0 {
 		t.Errorf("Home listed usage rows %d time(s); it shows no sparkline", n)
 	}
-	for _, want := range []string{"$4.00", "$10.00 over 7 days", "Spend spike: the last 24 hours are 2.8×"} {
+	// Since #1089 proposal 5 Home shows one spend number linking to Spend;
+	// the 7-day sum still feeds the spike line.
+	for _, want := range []string{"$4.00", `href="/ui/spend?window=24h"`, "Spend spike: the last 24 hours are 2.8×"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("Home lacks %q", want)
 		}

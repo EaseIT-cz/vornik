@@ -219,6 +219,9 @@ type AdminControlPlaneData struct {
 	Page         int
 	PrevPageHref string
 	NextPageHref string
+	// Paginator drives the shared pagination partial ("Showing 1–50 of
+	// 290", GitHub #1089 proposal 3).
+	Paginator Paginator
 }
 
 // AdminCPDiagnoseResult backs the Diagnose tab after a run.
@@ -656,6 +659,16 @@ func cpPaginateProposals(data *AdminControlPlaneData, filter, sourceFilter strin
 	if end < total {
 		data.NextPageHref = hrefFor(page + 1)
 	}
+	q := url.Values{}
+	q.Set("section", cpSectionProposals)
+	if filter != "" {
+		q.Set("status", filter)
+	}
+	if sourceFilter != "" {
+		q.Set("source", sourceFilter)
+	}
+	data.Paginator = NewPaginator(total, page, cpProposalsPageSize, "/ui/admin/control-plane", q)
+	data.Paginator.Noun = "proposals"
 }
 
 // cpProposalTargets returns the rel target paths a ledger proposal writes.
@@ -823,6 +836,11 @@ func (s *Server) adminCPDecide(w http.ResponseWriter, r *http.Request) {
 	back := "/ui/admin/control-plane?section=" + cpSectionProposals
 	if f := normalizeCPFilter(r.FormValue("status")); f != "" {
 		back += "&status=" + url.QueryEscape(f)
+	}
+	// An action taken on the single-proposal view returns to it (GitHub
+	// #1089 proposal 3).
+	if id := strings.TrimSpace(r.FormValue("proposal")); id != "" {
+		back += "&proposal=" + url.QueryEscape(id)
 	}
 	redirect := func(done string) {
 		sep := "?"

@@ -288,6 +288,9 @@ func (c *Container) initRegistry() error {
 		c.applySlackHotConfig(reloader)
 		// GitHub #800: the registered App's channel and its bound routes.
 		c.applyGitHubHotConfig(reloader)
+		// GitHub #1060: the recipe catalogue, so an operator's connector.yaml
+		// reaches the phone's Connectors page without a restart.
+		c.reloadAgentTemplates(reloader.RecordReloadWarning)
 		// Rates last, beside the other hot-applied values: the swap is atomic
 		// and in-place, so every holder of the table pointer — executor cost
 		// recorder, judge runner, chat catalogs — bills the new rates from its

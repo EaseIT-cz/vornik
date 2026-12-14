@@ -12,6 +12,8 @@ package persistence
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"time"
 )
 
@@ -206,4 +208,127 @@ type InstinctScoreInput struct {
 	AppSucceeded int
 	AppFailed    int
 	AppIgnored   int
+
+	// RetryResolved marks a "retrying the step resolved ..." lesson
+	// (IsRetryResolvedAction). Its cases are exactly the retries of its
+	// {role, error_class}, so its success share is the plain retry rate:
+	// the scorer never promotes it, keeps an already-active one while its
+	// confidence holds, and never upgrades it to promoted (GitHub #1062 B).
+	RetryResolved bool
+
+	// BaseRate carries a swap lesson's base-rate counts (GitHub #1062 B
+	// item 2). Nil for any other lesson: the gate does not apply.
+	BaseRate *BaseRateCounts
+}
+
+// BaseRateCounts compares a swap lesson with the steps that hit a tool error
+// and did not swap: lesson cases in the last BaseRateWindow, base cases in
+// the window before it.
+type BaseRateCounts struct {
+	LessonOK, LessonN int
+	BaseOK, BaseN     int
+	// Demotes is set for a lesson explored on step retries (GitHub #1062 A):
+	// it reached active only through this gate, so below_margin returns it
+	// to candidate. A swap lesson keeps its status while confidence holds.
+	Demotes bool
+}
+
+// The base-rate gate (GitHub #1062 B item 2; instinct layer design,
+// amendment 2026-12-09): a swap lesson is newly promoted only when its
+// success share beats the base share by BaseRateMargin, with at least
+// BaseRateMinCases on each side. The margin is to be re-derived from
+// production base rates once they exist.
+const (
+	BaseRateMinCases = 40
+	BaseRateMargin   = 0.15
+)
+
+// Gate classifies the counts: passed, below_margin or insufficient_evidence.
+// One definition for the scorer and the instinct show output.
+func (br BaseRateCounts) Gate() string {
+	if br.LessonN < BaseRateMinCases || br.BaseN < BaseRateMinCases {
+		return "insufficient_evidence"
+	}
+	lesson := float64(br.LessonOK) / float64(br.LessonN)
+	base := float64(br.BaseOK) / float64(br.BaseN)
+	// Compared in whole permille so 0.65 - 0.50 is exactly the margin.
+	if int((lesson-base)*1000+0.5) < int(BaseRateMargin*1000) {
+		return "below_margin"
+	}
+	return "passed"
+}
+
+// swapActionPrefix and swapActionSuffix are the tool-swap lesson's wording
+// (GitHub #1062 B): one definition for the miner and the base-rate gate.
+const (
+	swapActionPrefix = "swapping off tool "
+	swapActionSuffix = " resolved the step"
+)
+
+// SwapAction is the action text of a tool-swap lesson.
+func SwapAction(tool string) string { return swapActionPrefix + tool + swapActionSuffix }
+
+// SwapTool returns the tool a swap lesson's action names.
+func SwapTool(action string) (string, bool) {
+	if !strings.HasPrefix(action, swapActionPrefix) || !strings.HasSuffix(action, swapActionSuffix) {
+		return "", false
+	}
+	tool := strings.TrimSuffix(strings.TrimPrefix(action, swapActionPrefix), swapActionSuffix)
+	return tool, tool != ""
+}
+
+// retryResolvedActionPrefix is the wording of a recovery lesson that says
+// only "retry" (GitHub #1062 B). RetryResolvedAction builds it and
+// IsRetryResolvedAction recognises it: one definition for the miner, the
+// repositories and the scorer.
+const retryResolvedActionPrefix = "retrying the step resolved the "
+
+// RetryResolvedAction is the action text of a retry-resolved lesson.
+func RetryResolvedAction(errorClass string) string {
+	return retryResolvedActionPrefix + errorClass + " failure"
+}
+
+// IsRetryResolvedAction reports a retry-resolved lesson's action text.
+func IsRetryResolvedAction(action string) bool {
+	return strings.HasPrefix(action, retryResolvedActionPrefix)
+}
+
+// ToolErrorStep is one step that hit a tool error, swapped or not, for the
+// base-rate gate (GitHub #1062 B item 2). SwappedTool is the tool swapped
+// off, empty when the agent did not swap; Succeeded is the step's ok
+// outcome. RecordedAt is the outcome's time.
+type ToolErrorStep struct {
+	ExecutionID string
+	StepID      string
+	ProjectID   string
+	Role        string
+	SwappedTool string
+	Succeeded   bool
+	RecordedAt  time.Time
+}
+
+// BaseRateWindow is the length of each side of the base-rate gate: lesson
+// cases in the last window, base cases in the window before it; rows older
+// than two windows are deleted (GitHub #1062 B item 2).
+const BaseRateWindow = 14 * 24 * time.Hour
+
+// SwapLessonKey returns a workflow-domain swap lesson's {role, step_id} (from
+// its trigger) and tool (from its action); ok is false for any other lesson
+// (GitHub #1062 B item 2).
+func SwapLessonKey(domain string, trigger []byte, action string) (role, stepID, tool string, ok bool) {
+	if domain != InstinctDomainWorkflow {
+		return "", "", "", false
+	}
+	tool, ok = SwapTool(action)
+	if !ok {
+		return "", "", "", false
+	}
+	var t struct {
+		Role   string `json:"role"`
+		StepID string `json:"step_id"`
+	}
+	if json.Unmarshal(trigger, &t) != nil || t.Role == "" || t.StepID == "" {
+		return "", "", "", false
+	}
+	return t.Role, t.StepID, tool, true
 }

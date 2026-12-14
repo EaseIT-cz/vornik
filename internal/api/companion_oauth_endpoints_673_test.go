@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -37,12 +38,13 @@ type oauthEnv673 struct {
 	repo *sqlite.CompanionOAuthRepository
 	keys *sqlite.APIKeyRepository
 	cfg  *config.Config
+	db   *sql.DB // the store, for tests that count rows (#1107)
 }
 
 func newOAuthEnv673(t *testing.T) *oauthEnv673 {
 	t.Helper()
 	db := sqlitetest.File(t, "oauth673.db")
-	e := &oauthEnv673{t: t, repo: sqlite.NewCompanionOAuthRepository(db.DB), keys: sqlite.NewAPIKeyRepository(db.DB)}
+	e := &oauthEnv673{t: t, repo: sqlite.NewCompanionOAuthRepository(db.DB), keys: sqlite.NewAPIKeyRepository(db.DB), db: db.DB}
 	e.cfg = &config.Config{}
 	e.cfg.Companion.OAuth = config.CompanionOAuthConfig{Enabled: true, PublicURL: base673}
 	e.s = NewServer(WithConfig(e.cfg), WithCompanionOAuth(e.repo), WithAPIKeyRepository(e.keys))
@@ -337,16 +339,20 @@ func TestCompanionOAuth673_PublicPathsSkipAuth(t *testing.T) {
 			t.Errorf("%s must be public (each handler applies its own limit)", p)
 		}
 	}
-	for _, p := range []string{oauthResourceMetadataPath + "/api/v1/other", "/oauth/", "/oauth/tokenx", "/oauth/consentx", "/oauth/authorize/x"} {
+	// Since LLD 25 F5.6 a path under either OAuth document is a discovery
+	// probe, public, and answers 404 when unserved
+	// (TestConnectorF5_UnservedWellKnownIs404); the /oauth/ siblings stay
+	// behind authentication.
+	for _, p := range []string{"/oauth/", "/oauth/tokenx", "/oauth/consentx", "/oauth/authorize/x"} {
 		if isPublicEndpoint(p) {
 			t.Errorf("%s must not be public", p)
 		}
 	}
 }
 
-// Review 3ff0 F1: two concurrent exchanges of one code, exactly one gets
+// Review 3ff0 F1: concurrent exchanges of one code, at most one gets
 // tokens, and the family ends revoked, the winner's tokens included (F2.6,
-// b1e1 F6).
+// b1e1 F6; GitHub #1026).
 func TestCompanionOAuth673_ConcurrentExchangeRevokesTheFamily(t *testing.T) {
 	e := newOAuthEnv673(t)
 	client := e.register()
@@ -367,10 +373,13 @@ func TestCompanionOAuth673_ConcurrentExchangeRevokesTheFamily(t *testing.T) {
 			access = decode673(t, rec)["access_token"].(string)
 		}
 	}
-	if ok != 1 {
-		t.Fatalf("%d exchanges succeeded, want exactly 1", ok)
+	// At most one exchange gets tokens. Since GitHub #1026 the winner may
+	// see a loser's revocation mark after storing its tokens and refuse too,
+	// so zero is a correct outcome; a returned token must be revoked.
+	if ok > 1 {
+		t.Fatalf("%d exchanges succeeded, want at most 1", ok)
 	}
-	if e.live(access) {
+	if ok == 1 && e.live(access) {
 		t.Fatal("the winner's token stayed live although the code was used concurrently")
 	}
 }

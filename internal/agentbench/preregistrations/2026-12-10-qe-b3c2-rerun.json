@@ -1,0 +1,30 @@
+{
+  "arms": [
+    "2026.12-qwen4-35b-qe-A-baseline",
+    "2026.12-qwen4-35b-qe-B3-instincts-tasklearn",
+    "2026.12-qwen4-35b-qe-C2-healing-t015"
+  ],
+  "metric": "finish_rate",
+  "targetDelta": 0.143,
+  "sigmaD": 0.5409,
+  "sigmaN": 137,
+  "computedPairs": 136,
+  "alpha": 0.025,
+  "independentAxes": [
+    "learning",
+    "binary_sha256",
+    "config_sha256"
+  ],
+  "requiresScorer": "07e1bbab7dbe",
+  "learningGate": {
+    "arms": [
+      "2026.12-qwen4-35b-qe-B3-instincts-tasklearn",
+      "2026.12-qwen4-35b-qe-C2-healing-t015"
+    ],
+    "pilotRuns": 15,
+    "minActedShare": 0.286,
+    "assumedEffect": 0.5,
+    "pilotEvidence": "B2 rerun 2026-12-10 (0 of 15 acted, wall-clock distillation) and the QEngine 2x2 replay (#1062 D, C2)"
+  },
+  "rationale": "APPROVED by the operator on 2026-12-10 (\"design task-based learning cadence first, then run B and C together\"). PURPOSE: the B2 rerun (2026-12-09-qe-b2-rerun.json) was stopped by its learning gate: learning acted in 0 of 15 measured runs, because the instinct worker distills on the clock (every 3 hours) and B2's warm-up, alone on the engine, took 7.4 hours: about 2 distillation passes and no distilled lesson. #1062 E now drives the worker every N warm-up runs (bench.learning.instinct_every), over every outcome, distilling every tick. In the QEngine 2x2, healing never acted because the bench trigger's 0.3 task threshold sat above the model's failure rate (about 1 task in 8); #1062 C2 measured 0.15 as the threshold that gives 3 to 4 chances to repair in a 120-run warm-up. This run measures both learning systems again, each on its own arm, against the study's arm A. ARMS: 2026.12-qwen4-35b-qe-A-baseline is the study's arm A, its 274 measured runs reused as they are (operator, 2026-12-09). 2026.12-qwen4-35b-qe-B3-instincts-tasklearn: instincts on, instinct.consumers.retry_exploration true, bench.learning.instinct_every 5 (the reproduce script's --learn-every 5), healing off. 2026.12-qwen4-35b-qe-C2-healing-t015: workflow healing alone, the bench trigger on with threshold 0.15 (every 5, min_samples 5), auto on, instincts off. Expected bench triggers in C2's warm-up: 3 to 4 (the 2x2's arm C journals replayed at 0.15: 4, after runs 15, 20, 30 and 70); a promoted repair is expected but not assured. Everything else as in the study: task set polyglot-go-python-v3 (40 warm-up tasks x3, 137 measured tasks x2), the engine fingerprint, the sampling proxy, the agent image and the policy string; fresh bench databases (B2's kept as agentbench_qeb_v2, the study's arm C as agentbench_qec_v1). CONFOUNDS, declared: (1) binary: the daemon is built at the #1062 E commit, many commits after the study's 07e1bbab7; (2) config: the new keys and C2's threshold change config_sha256; (3) load: arm A ran with three other arms on the engine, B3 and C2 run as two, so each decodes faster than A did; (4) B3's distillation calls and C2's judge and replay trials compete with the arms' tasks for the engine (the judge runs remotely, the replays locally). independentAxes names learning, binary_sha256 and config_sha256. ANALYSIS: bench agent compare refuses each pair (different declared axes); the analysis is a script over the 137 shared measured tasks, as the study's final analysis was. HYPOTHESES, each arm against A: H1 finish rate, H2 hidden-test pass rate, each at alpha 0.025 per arm (four tests; Bonferroni within each arm's pair), paired per task (the per-task mean of the 2 repeats), exact sign test on discordant tasks; H3 tokens per run, guarded by H2, with its 95% interval. Sizing as in the study (sigma_d 0.5409, 136 pairs, target delta 0.143). LEARNING GATE (#1062 D) on both arms: the first 15 examined measured runs; learning must act in at least 0.286 of them. Below it, that arm stops at a task boundary, a pre-registered outcome, and the other arm continues. NO INTERIM LOOKS: nothing compares an arm with A until its measured pass is complete or the gate stops it; progress and the pilot verdicts are reported. Deviations go to each arm's hash-chained log at once."
+}

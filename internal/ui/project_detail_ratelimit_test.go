@@ -78,6 +78,8 @@ func TestBuildRateLimitPanel_HappyPath(t *testing.T) {
 	assert.Equal(t, 0, rows[1].RateLimitBurst)
 }
 
+func (*stubAPIKeyRepo) UpdateDefaultRepoScope(context.Context, string, string) error { return nil }
+
 // TestBuildRateLimitPanel_HidesRevokedAndExpired — the panel is for
 // LIVE traffic shaping; revoked or expired keys would mislead the
 // operator into thinking the configured limit still applies.

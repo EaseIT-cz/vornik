@@ -18,12 +18,14 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
 
 	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/registry"
 	"vornik.io/vornik/internal/secrets"
 )
 
@@ -43,55 +45,192 @@ func redactYAMLFile(src, dst string) error {
 	if err != nil {
 		return err
 	}
+	out, err := redactYAMLBytes(raw)
+	if err != nil {
+		return fmt.Errorf("%s: %w", src, err)
+	}
+	return writeExportFile(dst, out)
+}
+
+// redactYAMLBytes redacts one YAML document: by key name (RedactConfig), then
+// by value (redactValues). A document it cannot read or walk is an error, so
+// it is never exported unredacted.
+func redactYAMLBytes(raw []byte) ([]byte, error) {
 	var doc any
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
-		return fmt.Errorf("%s: not YAML, so it cannot be redacted: %w", src, err)
+		return nil, fmt.Errorf("not YAML, so it cannot be redacted: %w", err)
 	}
 	// yaml.v3 decodes a mapping with any non-string key into map[any]any,
 	// which RedactConfig does not walk, so a secret below one would pass
 	// (commit security review of cef90952f). Keys are made strings first,
-	// and a value of a type the walk does not know refuses the file.
+	// and a value of a type the walk does not know refuses the document.
 	norm, err := stringKeyed(doc)
 	if err != nil {
-		return fmt.Errorf("%s: %w; not exported", src, err)
+		return nil, fmt.Errorf("%w; not exported", err)
 	}
 	redacted, err := redactValues(secrets.RedactConfig(norm))
 	if err != nil {
-		return err
+		return nil, err
 	}
-	out, err := yaml.Marshal(redacted)
-	if err != nil {
-		return err
-	}
+	return yaml.Marshal(redacted)
+}
+
+func writeExportFile(dst string, out []byte) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 		return err
 	}
 	return os.WriteFile(dst, out, 0o600)
 }
 
-// redactYAMLTree copies src's YAML files to dst redacted, and leaves every
-// other file out: a file the redaction cannot read is not exported.
-func redactYAMLTree(src, dst string) (int, error) {
-	n := 0
-	err := filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+// configTreeReport is what redactConfigTree kept and left out (GitHub
+// #1083): kept and skipped files by extension, and each refused file with
+// its reason.
+type configTreeReport struct {
+	Kept, Skipped int
+	kept, skipped map[string]int
+	refused       []string
+}
+
+func (r *configTreeReport) keep(ext string)  { r.Kept++; r.kept[ext]++ }
+func (r *configTreeReport) skip(kind string) { r.Skipped++; r.skipped[kind]++ }
+func (r *configTreeReport) refuse(rel string, err error) {
+	r.Skipped++
+	r.refused = append(r.refused, rel+": "+refusalReason(err))
+}
+
+// yamlErrLine finds the line number in a YAML or front matter error.
+var yamlErrLine = regexp.MustCompile(`line (\d+)`)
+
+// refusalReason says why a file was refused without quoting it: a yaml.v3
+// error can carry the offending value, and the report is printed (code
+// review 3067). Only the kind of failure and the line number are kept.
+func refusalReason(err error) string {
+	msg := err.Error()
+	kind := "cannot be redacted"
+	switch {
+	case strings.Contains(msg, "frontmatter marker"):
+		kind = "front matter does not split"
+	case strings.Contains(msg, "not YAML"):
+		kind = "not YAML"
+	}
+	if m := yamlErrLine.FindStringSubmatch(msg); m != nil {
+		return kind + " (line " + m[1] + ")"
+	}
+	return kind
+}
+
+// String says it in one line, for example
+// "configs/: 4 kept (1 .yaml, 3 .md), 3 skipped (1 .bak, 2 refused: a.md: ...; b.yaml: ...)".
+func (r *configTreeReport) String() string {
+	part := func(m map[string]int) []string {
+		keys := make([]string, 0, len(m))
+		for k := range m {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		out := make([]string, 0, len(keys))
+		for _, k := range keys {
+			out = append(out, fmt.Sprintf("%d %s", m[k], k))
+		}
+		return out
+	}
+	skipped := part(r.skipped)
+	if len(r.refused) > 0 {
+		skipped = append(skipped, fmt.Sprintf("%d refused: %s", len(r.refused), strings.Join(r.refused, "; ")))
+	}
+	return fmt.Sprintf("configs/: %d kept (%s), %d skipped (%s)", r.Kept, strings.Join(part(r.kept), ", "), r.Skipped, strings.Join(skipped, ", "))
+}
+
+// redactConfigTree copies src's config files to dst redacted (GitHub #581
+// D5, #1083): a YAML file through redactYAMLBytes; a Markdown file's front
+// matter the same way and its body through scrubText, like workspace text; a
+// Markdown file with no front matter through scrubText whole. A file it cannot
+// redact is refused: left out, named in the report, never written to dst, and
+// not fatal, so one malformed file does not block the owner's export. Every
+// other file, and every non-regular entry, is skipped and counted.
+func redactConfigTree(src, dst string) (*configTreeReport, error) {
+	det, err := exportDetector()
+	if err != nil {
+		return nil, err
+	}
+	rep := &configTreeReport{kept: map[string]int{}, skipped: map[string]int{}}
+	err = filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if !d.Type().IsRegular() {
-			return nil
-		}
-		ext := strings.ToLower(filepath.Ext(path))
-		if ext != ".yaml" && ext != ".yml" {
+		if d.IsDir() {
 			return nil
 		}
 		rel, err := filepath.Rel(src, path)
 		if err != nil {
 			return err
 		}
-		n++
-		return redactYAMLFile(path, filepath.Join(dst, rel))
+		if !d.Type().IsRegular() {
+			rep.skip("non-regular")
+			return nil
+		}
+		ext := strings.ToLower(filepath.Ext(path))
+		if ext != ".yaml" && ext != ".yml" && ext != ".md" {
+			rep.skip(ext)
+			return nil
+		}
+		raw, err := os.ReadFile(path) // #nosec G304 -- the deployment's own config
+		if err != nil {
+			return err
+		}
+		var out []byte
+		if ext == ".md" {
+			out, err = redactMarkdownConfig(det, raw, rel)
+		} else {
+			out, err = redactYAMLBytes(raw)
+		}
+		if err != nil {
+			rep.refuse(rel, err)
+			return nil
+		}
+		if err := writeExportFile(filepath.Join(dst, rel), out); err != nil {
+			return err
+		}
+		rep.keep(ext)
+		return nil
 	})
-	return n, err
+	return rep, err
+}
+
+// redactMarkdownConfig redacts a swarm, workflow or other Markdown config
+// file: front matter like a YAML file, body like workspace text. Front matter
+// that fails to split or redact is an error (the file is refused), never a
+// whole-file scrub, which would skip the redaction by key name.
+func redactMarkdownConfig(det secrets.Detector, raw []byte, rel string) ([]byte, error) {
+	trimmed := bytes.TrimLeft(bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF}), " \t\r\n")
+	if !bytes.HasPrefix(trimmed, []byte("---")) {
+		return scrubText(det, raw), nil
+	}
+	fm, body, err := registry.SplitFrontmatter(raw, "config", rel)
+	if err != nil {
+		return nil, err
+	}
+	red, err := redactYAMLBytes(fm)
+	if err != nil {
+		return nil, fmt.Errorf("front matter: %w", err)
+	}
+	var b bytes.Buffer
+	b.WriteString("---\n")
+	b.Write(red)
+	b.WriteString("---\n")
+	b.Write(scrubText(det, body))
+	return b.Bytes(), nil
+}
+
+// exportDetector is the one detector every export scrub uses (GitHub #1086):
+// the strong patterns, the default allowlist named, and no entropy heuristic,
+// which fires on ids and prose (the #581 amendment's rule).
+func exportDetector() (*secrets.MultiDetector, error) {
+	return secrets.NewMultiDetector(secrets.Config{
+		Patterns:        secrets.StrongPatterns(secrets.DefaultPatterns()),
+		Allowlist:       secrets.DefaultAllowlist(),
+		EntropyDisabled: true,
+	})
 }
 
 // stageExportConfig writes the export's redacted config.yaml and configs/
@@ -100,15 +239,14 @@ func stageExportConfig(configPath, staging string) error {
 	if err := redactYAMLFile(configPath, filepath.Join(staging, "config.yaml")); err != nil {
 		return fmt.Errorf("redact config: %w", err)
 	}
-	n := 0
 	if dir := resolveConfigsDir(configPath); dir != "" {
-		var err error
-		if n, err = redactYAMLTree(dir, filepath.Join(staging, "configs")); err != nil {
+		rep, err := redactConfigTree(dir, filepath.Join(staging, "configs"))
+		if err != nil {
 			return fmt.Errorf("redact configs dir: %w", err)
 		}
+		fmt.Printf("✔ config redacted: config.yaml, and %s\n", rep)
 	}
 	secret := len(persistence.SecretMaterialTables())
-	fmt.Printf("✔ config redacted (config.yaml and %d file(s) under configs/)\n", n)
 	fmt.Printf("✔ %d secret-material table(s) left out of the dump, %d exported\n", secret, len(persistence.TableCensus)-secret)
 	return nil
 }
@@ -169,7 +307,7 @@ const exportRedactionMark = "[REDACTED]"
 // and its query, and every match of the secrets detector's strong patterns
 // is redacted. The entropy heuristic is not used: it fires on prose.
 func redactValues(v any) (any, error) {
-	det, err := secrets.NewMultiDetector(secrets.Config{Patterns: secrets.StrongPatterns(secrets.DefaultPatterns())})
+	det, err := exportDetector()
 	if err != nil {
 		return nil, err
 	}
@@ -285,7 +423,7 @@ func isText(b []byte) bool {
 // Binary files (git objects among them: the owner's committed history) are
 // copied as they are. It returns how many files it removed and rewrote.
 func scrubWorkspaceCredentials(dir string) (removed, rewritten int, err error) {
-	det, err := secrets.NewMultiDetector(secrets.Config{Patterns: secrets.StrongPatterns(secrets.DefaultPatterns())})
+	det, err := exportDetector()
 	if err != nil {
 		return 0, 0, err
 	}
@@ -328,7 +466,7 @@ func scrubWorkspaceCredentials(dir string) (removed, rewritten int, err error) {
 // workflow definition) wherever it is. A replacement holds no tab or newline,
 // so the COPY format survives. It returns how many lines it changed.
 func scrubDumpFile(path string) (int, error) {
-	det, err := secrets.NewMultiDetector(secrets.Config{Patterns: secrets.StrongPatterns(secrets.DefaultPatterns())})
+	det, err := exportDetector()
 	if err != nil {
 		return 0, err
 	}

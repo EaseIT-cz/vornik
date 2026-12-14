@@ -340,6 +340,9 @@ func (s *Server) Spend(w http.ResponseWriter, r *http.Request) {
 	case "24h", "1d":
 		data.WindowDays = 1
 		data.WindowLabel = "24 hours"
+	case "14d": // Results & cost links here with its 14-day total (#1089 proposal 5)
+		data.WindowDays = 14
+		data.WindowLabel = "14 days"
 	case "30d":
 		data.WindowDays = 30
 		data.WindowLabel = "30 days"

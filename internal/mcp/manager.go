@@ -522,6 +522,7 @@ func (m *Manager) Execute(ctx context.Context, projectID, qualifiedName, argsJSO
 	if result.IsError {
 		return fmt.Sprintf("MCP error: %s", text), nil
 	}
+	CollectImages(ctx, result)
 	// Post-hook: a solvable scraper block on a curated portal fires an
 	// operator notification. Nil-safe, non-blocking, all work deferred to a
 	// background worker — this must never affect the result just returned.

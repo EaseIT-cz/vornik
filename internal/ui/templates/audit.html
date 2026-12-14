@@ -48,7 +48,7 @@
                         <span>·</span>
                         <span class="text-gray-400">{{.ProjectID}}</span>
                         <span>·</span>
-                        <span class="text-brand-400 font-mono">{{shortID .TaskID}}</span>
+                        <span class="text-brand-400 font-mono break-all">{{shortID .TaskID}}</span>
                     </div>
                 </a>
                 {{end}}
@@ -149,7 +149,7 @@
                         <div class="text-xs text-gray-400 font-mono truncate" title="{{.PayloadHash}}">{{.EventID}}</div>
                         <div class="flex items-center gap-2 mt-1 text-xs text-gray-500">
                             <span>{{.ProjectID}}</span>
-                            {{if .TaskID}}<span>·</span><a href="/ui/tasks/{{.TaskID}}" class="text-brand-400 font-mono">{{shortID .TaskID}}</a>{{end}}
+                            {{if .TaskID}}<span>·</span><a href="/ui/tasks/{{.TaskID}}" class="text-brand-400 font-mono break-all">{{shortID .TaskID}}</a>{{end}}
                         </div>
                         {{if .ErrorCode}}<div class="mt-1 text-xs text-rose-800 dark:text-rose-400 truncate" title="{{.ErrorMessage}}">{{.ErrorCode}}: {{.ErrorMessage}}</div>{{end}}
                     </div>

@@ -5,12 +5,20 @@ allowed-tools: mcp__plugin_vornik-companion_vornik__whoami
 
 # Which vornik RAG project/scope am I in?
 
+Vornik's tools are named here by their bare name (`recall`, `delegate`,
+and so on). Call them on a Vornik server this session has, in this order:
+this plugin's (`mcp__plugin_vornik-companion_vornik__recall` and so on),
+then one you added directly, then a provider's connector, such as a
+claude.ai one, only when there is no direct one. A Vornik admin connection
+(one offering `describe_installation`) is only for setting Vornik up, never
+for memory or delegation.
+
 The operator runs multiple Claude Code sessions a day against different
 projects and repo scopes. This command answers "what scope are MY calls
 using right now" without relying on the SessionStart digest, which only
 fires once and may have scrolled out of context.
 
-Call `mcp__plugin_vornik-companion_vornik__whoami` with no arguments. Report back plainly:
+Call `whoami` with no arguments. Report back plainly:
 
 **Formatting: plain terminal markdown, one fact per line.** No HTML entities —
 `&nbsp;` and friends are rendered LITERALLY in the terminal, so a line built to
@@ -34,5 +42,5 @@ list is correct here.
 
 If the user wants the full list of scopes that exist in this project
 (not just the one currently in use), that's a different tool —
-`mcp__plugin_vornik-companion_vornik__list_scopes` — which has no dedicated slash command yet.
+`list_scopes` — which has no dedicated slash command yet.
 Call it directly if asked.

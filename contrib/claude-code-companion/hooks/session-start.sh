@@ -46,6 +46,25 @@ fi
 VORNIK_URL="${VORNIK_URL:-http://localhost:8080}"
 TOKEN="${VORNIK_COMPANION_TOKEN:-}"
 
+# Sign-in method (LLD 25 F4.1 A, the plugin half; GitHub #1024): the option
+# companion_auth wins, then VORNIK_COMPANION_AUTH, then "key" (today's path,
+# unchanged). In "signin" mode the token comes from the machine's
+# `vornikctl companion login` through the one resolver; a key in the
+# environment or the options is not used, and none is exported.
+AUTH_MODE="${CLAUDE_PLUGIN_OPTION_COMPANION_AUTH:-${VORNIK_COMPANION_AUTH:-key}}"
+SIGNIN_REASON=""
+if [[ "$AUTH_MODE" == "signin" ]]; then
+  TOKEN_FROM_OPTION=0
+  if ! TOKEN=$(bash "$(dirname "${BASH_SOURCE[0]}")/../scripts/vornik-auth.sh" signin 2>/dev/null); then
+    TOKEN=""
+    if command -v vornikctl >/dev/null 2>&1; then
+      SIGNIN_REASON="vornikctl has no usable sign-in on this machine"
+    else
+      SIGNIN_REASON="vornikctl is not on the PATH of the processes Claude Code starts"
+    fi
+  fi
+fi
+
 # ----- Compaction awareness -------------------------------------------
 # WHY THIS EXISTS. hooks.json registered SessionStart with NO matcher and this
 # script was not source-aware, so the digest, the repo-scope directive and the
@@ -110,10 +129,23 @@ if [[ $VORNIK_HOOK_REFRESH -eq 0 && -n "${CLAUDE_ENV_FILE:-}" ]]; then
       ENV_FILE_NOTICE=1
     fi
   fi
+  # signin: a one-hour token exported once would be stale within the
+  # session, so the commands get the mode and resolve a fresh token.
+  if [[ "$AUTH_MODE" == "signin" ]]; then
+    printf "export VORNIK_COMPANION_AUTH='signin'\n" >> "$CLAUDE_ENV_FILE"
+  fi
 fi
 
-# Degrade gracefully when the plugin isn't fully configured.
+# Degrade gracefully when the plugin isn't fully configured. A sign-in that
+# cannot be used says why, once, in the session's context.
 if [[ -z "$TOKEN" ]]; then
+  if [[ -n "$SIGNIN_REASON" ]]; then
+    jq -n --arg ctx "## vornik-companion: Vornik sign-in not usable
+
+The plugin is set to sign in with vornikctl (companion_auth or VORNIK_COMPANION_AUTH is signin), but $SIGNIN_REASON. Vornik's tools will report that the server needs authentication. Run \`vornikctl companion login\` in a terminal, then start a new session." '{
+      hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: $ctx }
+    }'
+  fi
   exit 0
 fi
 
@@ -123,7 +155,8 @@ fi
 # nor writes into the JSON the client parses. Only under Claude Code's plugin
 # data directory, and only on a new session, not after a compaction.
 if [[ -n "${CLAUDE_PLUGIN_DATA:-}" && -n "$HOOK_SESSION" && $VORNIK_HOOK_REFRESH -eq 0 && -f "$(dirname "${BASH_SOURCE[0]}")/hints.sh" ]]; then
-  VORNIK_URL="$VORNIK_URL" VORNIK_COMPANION_TOKEN="$TOKEN" \
+  # The mode, not the token: hints.sh resolves its own (review c67b F7).
+  VORNIK_URL="$VORNIK_URL" VORNIK_COMPANION_AUTH="$AUTH_MODE" VORNIK_COMPANION_TOKEN="$([[ "$AUTH_MODE" == signin ]] || printf '%s' "$TOKEN")" \
     bash "$(dirname "${BASH_SOURCE[0]}")/hints.sh" session "$HOOK_SESSION" </dev/null >/dev/null 2>&1 &
 fi
 
@@ -200,7 +233,7 @@ MCP_URL="$VORNIK_URL/api/v1/mcp/companion"
 # client by its signature (error 1010), which blocked every /upload (GitHub
 # #628). Keep the version equal to plugin.json; scripts/user_agent_test.sh
 # checks it.
-VORNIK_UA="vornik-companion/0.50.14 (claude-code)"
+VORNIK_UA="vornik-companion/0.52.0 (claude-code)"
 
 # build_digest emits the digest's markdown to stdout. Wrapped in a
 # function so the caller can capture it once at the end and emit the
@@ -343,17 +376,22 @@ emit_repo_scope_directive() {
 ## vornik-companion: repo scope auto-detected
 
 You are in the **\`${REPO_SCOPE}\`** repo. The companion project's RAG
-serves multiple repos for this operator — when you call any of:
-  - \`mcp__plugin_vornik-companion_vornik__recall\`
-  - \`mcp__plugin_vornik-companion_vornik__remember\`
-  - \`mcp__plugin_vornik-companion_vornik__recent_memory\`
-  - \`mcp__plugin_vornik-companion_vornik__delegate\`
-…pass \`repo_scope: "${REPO_SCOPE}"\` so deposits land tagged and
+serves multiple repos for this operator — when you call any of
+\`recall\`, \`remember\`, \`recent_memory\` or \`delegate\`,
+pass \`repo_scope: "${REPO_SCOPE}"\` so deposits land tagged and
 recalls don't surface unrelated repos' chunks.
 
-These tools may arrive deferred (name only, no schema): load them with
-\`ToolSearch("select:mcp__plugin_vornik-companion_vornik__recall,mcp__plugin_vornik-companion_vornik__remember")\`
-(and any other you need) before the first call, or the call fails.
+Vornik's tools are named here by their bare name (\`recall\`, \`delegate\`,
+and so on). Call them on a Vornik server this session has, in this order:
+this plugin's (\`mcp__plugin_vornik-companion_vornik__recall\` and so on),
+then one you added directly, then a provider's connector, such as a
+claude.ai one, only when there is no direct one. A Vornik admin connection
+(one offering \`describe_installation\`) is only for setting Vornik up, never
+for memory or delegation.
+
+These tools may arrive deferred (name only, no schema). Load them with
+ToolSearch before the first call, or the call fails: \`select:\` plus each
+tool's full name as your tool list shows it, and any other you need.
 
 Pass \`repo_scope: "*"\` instead when a deposit / recall genuinely
 spans repos (e.g. an operator-wide note about their toolchain).
@@ -369,7 +407,7 @@ EOF
 ## vornik-companion: no repository scope
 
 This session is not inside a git repository, so no repo scope was
-detected. On \`mcp__plugin_vornik-companion_vornik__recall\`, \`remember\`,
+detected. On \`recall\`, \`remember\`,
 \`recent_memory\` and \`delegate\`, omit \`repo_scope\`: Vornik then uses
 this key's default scope, or project-wide memory. Never use a folder
 name as a scope. Pass \`repo_scope: "*"\` for a note that genuinely spans
@@ -377,9 +415,17 @@ repositories, and the repository's own scope (its normalised origin
 remote, for example \`github.com/acme/widgets\`) when the work is about a
 repository you know. To pin a scope here, set \`VORNIK_REPO_SCOPE\`.
 
-These tools may arrive deferred (name only, no schema): load them with
-\`ToolSearch("select:mcp__plugin_vornik-companion_vornik__recall,mcp__plugin_vornik-companion_vornik__remember")\`
-(and any other you need) before the first call, or the call fails.
+Vornik's tools are named here by their bare name (\`recall\`, \`delegate\`,
+and so on). Call them on a Vornik server this session has, in this order:
+this plugin's (\`mcp__plugin_vornik-companion_vornik__recall\` and so on),
+then one you added directly, then a provider's connector, such as a
+claude.ai one, only when there is no direct one. A Vornik admin connection
+(one offering \`describe_installation\`) is only for setting Vornik up, never
+for memory or delegation.
+
+These tools may arrive deferred (name only, no schema). Load them with
+ToolSearch before the first call, or the call fails: \`select:\` plus each
+tool's full name as your tool list shows it, and any other you need.
 EOF
   fi
 }
@@ -443,9 +489,9 @@ procedure** this session — a troubleshooting flow, a non-obvious fix, a
 deploy/verify sequence worth doing the same way next time — proactively
 capture it as a vornik knowledge skill:
 
-1. First \`mcp__plugin_vornik-companion_vornik__skill_search\`${search_scope} to
+1. First \`skill_search\`${search_scope} to
    avoid duplicating an existing skill.
-2. If it's genuinely new, call \`mcp__plugin_vornik-companion_vornik__skill_propose\` with a
+2. If it's genuinely new, call \`skill_propose\` with a
    kebab-case \`name\`, a one-line \`description\` (WHEN to apply it), a
    Markdown \`body\` (the actual steps/checks/anti-patterns)${propose_scope}.
 

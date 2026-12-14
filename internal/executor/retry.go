@@ -331,6 +331,21 @@ func (e *Executor) executeAgentStepWithFallback(
 	opts *agentInputOpts,
 	roleConfig *registry.SwarmRole,
 ) (string, []byte, error) {
+	// Retry exploration's rerun surface (GitHub #1062 A): on a task's later
+	// attempt, a step whose newest outcome in the previous execution failed
+	// gets the lesson for that failure. Recorded before the step runs.
+	if e.instinctRetryExploration && opts != nil {
+		if class, outcomeRole := e.rerunFailureClass(ctx, task, execution, stepID); class != "" {
+			if outcomeRole == "" {
+				outcomeRole = step.Role
+			}
+			if lesson := e.exploreLesson(ctx, task, execution, "rerun", stepID, class, outcomeRole); lesson != "" {
+				withLesson := *opts
+				withLesson.StepPrompt += lesson
+				opts = &withLesson
+			}
+		}
+	}
 	cid, result, err := e.executeAgentStepWithShapeRetry(ctx, task, execution, plan, stepID, step, timeout, opts, false)
 	if err == nil {
 		return cid, result, nil
@@ -673,6 +688,16 @@ func (e *Executor) executeAgentStepWithShapeRetry(
 	priorMsg := extractPriorMessage(result)
 
 	retryStepID := stepID + "_shape_retry"
+	// Retry exploration (GitHub #1062 A): past the loop-cap and pressure
+	// checks the retry will run, so its application row is written here,
+	// before the retry step starts; a suppressed retry writes none.
+	if e.instinctRetryExploration {
+		class, outcomeRole := e.failedStepErrorClass(ctx, execution.ID, stepID)
+		if outcomeRole == "" {
+			outcomeRole = step.Role
+		}
+		retryOpts.StepPrompt += e.exploreLesson(ctx, task, execution, "shape_retry", retryStepID, class, outcomeRole)
+	}
 	// Live-stream announce (see the infra-retry loop for rationale) —
 	// the shape retry's ladder starts at attempt 1, which the loop
 	// itself does not announce.

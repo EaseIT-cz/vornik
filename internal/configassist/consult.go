@@ -292,7 +292,7 @@ func RecordConsultToggle(ctx context.Context, audit ConsultAudit, enabled bool, 
 // secretTokenRe matches secret-shaped tokens in free text: known vendor
 // prefixes, and any long unbroken alphanumeric run (conservative — a
 // question rarely needs a 40-character token).
-var secretTokenRe = regexp.MustCompile(`(?i)(sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|[A-Za-z0-9_\-]{40,})`)
+var secretTokenRe = regexp.MustCompile(`(?i)(sk-[A-Za-z0-9_-]{16,}|ghs_[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|[A-Za-z0-9_\-]{40,})`)
 
 // questionCarriesSecret is the consult call's egress screen: the same
 // policy as the assistant and judge calls (design §7.3), applied to a

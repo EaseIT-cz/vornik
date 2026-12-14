@@ -389,8 +389,11 @@
         let reconnectDeadline = 0;
         let countdownTimer = null;
         let stoppedByServer = false;
-        const stepCards = {}; // step_id -> {<li>, toolCalls, fileEdits}
-        const toolRows = {};  // call_id -> <li>
+        // Prototype-less maps: ids arrive in the event stream, and a
+        // "__proto__" id must not reach Object.prototype (CodeQL
+        // js/remote-property-injection, 2026-12-06).
+        const stepCards = Object.create(null); // step_id -> {<li>, toolCalls, fileEdits}
+        const toolRows = Object.create(null);  // call_id -> <li>
         let totalTokensIn = 0;
         let totalTokensOut = 0;
         let totalCostUSD = 0;

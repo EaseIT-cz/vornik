@@ -356,7 +356,7 @@ func mergeDisclosureIntoHistory(history []chat.Message, ch *webchat.Channel, svc
 func (s *Server) chatPageData(r *http.Request, projectID string) ChatPageData {
 	data := ChatPageData{
 		Title:       "Chat: " + projectID,
-		CurrentPage: "chat", // marks the Ask door, not Manage → Assistants (#777)
+		CurrentPage: "chat", // marks the Ask door, not Manage → Projects (#777)
 		ProjectID:   projectID,
 		Prefill:     truncateRunes(r.URL.Query().Get("q"), askQuestionMaxRunes),
 	}

@@ -292,16 +292,22 @@ func chatCallTimeout(raw string, logger zerolog.Logger) (time.Duration, bool) {
 	return d, true
 }
 
+// chatEnvFilesHint is where an install keeps the chat settings: the
+// quickstart writes vornik.env, the setup flow writes secrets/chat.env.
+const chatEnvFilesHint = "<configDir>/vornik.env or <configDir>/secrets/chat.env"
+
 // initChatHTTP configures the default OpenAI-compatible HTTP client.
 func (c *Container) initChatHTTP(cfg config.ChatConfig) error {
+	// Each refusal names the setting and where it normally comes from, so a
+	// key lost from an env file is fixed from the log line (#1036). Never a value.
 	if cfg.Endpoint == "" {
-		return fmt.Errorf("chat endpoint not configured")
+		return fmt.Errorf("chat endpoint not configured: chat.endpoint is empty (normally ${CHAT_ENDPOINT} from %s); set it and restart", chatEnvFilesHint)
 	}
 	if cfg.APIKey == "" {
-		return fmt.Errorf("chat API key not configured")
+		return fmt.Errorf("chat API key not configured: chat.api_key is empty (normally ${VORNIK_CHAT_API_KEY} from %s); set it and restart", chatEnvFilesHint)
 	}
 	if cfg.Model == "" {
-		return fmt.Errorf("chat model not configured")
+		return fmt.Errorf("chat model not configured: chat.model is empty (normally ${CHAT_MODEL} from %s); set it and restart", chatEnvFilesHint)
 	}
 
 	opts := []chat.ClientOption{}
@@ -315,6 +321,7 @@ func (c *Container) initChatHTTP(cfg config.ChatConfig) error {
 		opts = append(opts, chat.WithMaxTokens(cfg.MaxTokens))
 	}
 
+	opts = append(opts, chat.WithSampling(modelSampling(c.Config)))
 	c.ChatClient = chat.NewClient(cfg.Endpoint, cfg.APIKey, cfg.Model,
 		append(opts, chat.WithLogger(c.Logger.With().Str("component", "chat").Logger()))...,
 	)
@@ -519,6 +526,8 @@ func (c *Container) initChatRouter(cfg config.ChatConfig) error {
 	// Per-model chat-template reasoning variables for the OpenAI-compatible
 	// clients (GitHub #869): from runtime.agent_llm.model_limits.
 	reasoningVars := chat.WithReasoningTemplateVariables(reasoningTemplateVariables(c.Config))
+	// Per-model sampling for the same clients (GitHub #1041).
+	samplingOpt := chat.WithSampling(modelSampling(c.Config))
 	timeout := time.Duration(0)
 	if cfg.Timeout != "" {
 		if t, err := time.ParseDuration(cfg.Timeout); err == nil {
@@ -655,7 +664,7 @@ func (c *Container) initChatRouter(cfg config.ChatConfig) error {
 		if httpMaxTokens > 0 {
 			opts = append(opts, chat.WithMaxTokens(httpMaxTokens))
 		}
-		opts = append(opts, reasoningVars)
+		opts = append(opts, reasoningVars, samplingOpt)
 		if err := subSet.Add("http", chat.NewClient(rcfg.HTTP.Endpoint, rcfg.HTTP.APIKey, rcfg.HTTP.Model, opts...), chat.KindRecipient("http", rcfg.HTTP.Endpoint, "")); err != nil {
 			return err
 		}
@@ -694,7 +703,7 @@ func (c *Container) initChatRouter(cfg config.ChatConfig) error {
 		if rcfg.Vertex.MaxTokens > 0 {
 			opts = append(opts, chat.WithMaxTokens(rcfg.Vertex.MaxTokens))
 		}
-		opts = append(opts, reasoningVars)
+		opts = append(opts, reasoningVars, samplingOpt)
 		if err := subSet.Add("vertex", chat.NewClient(endpoint, rcfg.Vertex.APIKey, rcfg.Vertex.Model, opts...), chat.KindRecipient("vertex", endpoint, "")); err != nil {
 			return err
 		}
@@ -733,7 +742,7 @@ func (c *Container) initChatRouter(cfg config.ChatConfig) error {
 		if orMaxTokens > 0 {
 			opts = append(opts, chat.WithMaxTokens(orMaxTokens))
 		}
-		opts = append(opts, reasoningVars)
+		opts = append(opts, reasoningVars, samplingOpt)
 		var orProvider chat.Provider = chat.NewClient(endpoint, rcfg.OpenRouter.APIKey, rcfg.OpenRouter.Model, opts...)
 		// free_only: hard-guard against accidental paid spend. Reject any
 		// non-":free" model before it hits the wire. Opt-in — default
@@ -766,7 +775,7 @@ func (c *Container) initChatRouter(cfg config.ChatConfig) error {
 		if maxTokens > 0 {
 			opts = append(opts, chat.WithMaxTokens(maxTokens))
 		}
-		opts = append(opts, reasoningVars)
+		opts = append(opts, reasoningVars, samplingOpt)
 		if err := subSet.Add("ollama_cloud", chat.NewClient(endpoint, rcfg.OllamaCloud.APIKey, rcfg.OllamaCloud.Model, opts...), chat.KindRecipient("ollama_cloud", endpoint, "")); err != nil {
 			return err
 		}
@@ -786,6 +795,9 @@ func (c *Container) initChatRouter(cfg config.ChatConfig) error {
 			// pricing-derived list if the call errors (missing IAM
 			// permission, transient outage).
 			chat.WithBedrockLiveCatalog(24 * time.Hour),
+			// A model served only through an inference profile uses the
+			// regional one; global only on opt-in (GitHub #1037).
+			chat.WithBedrockGlobalInferenceProfiles(rcfg.Bedrock.AllowGlobalInferenceProfiles),
 		}
 		if len(bedrockFallbackCatalog) > 0 {
 			bedrockOpts = append(bedrockOpts, chat.WithBedrockStaticModelList(bedrockFallbackCatalog))
@@ -1218,6 +1230,30 @@ func reasoningDefaults(cfg *config.Config) map[string]string {
 			out = map[string]string{}
 		}
 		out[model] = limit.Reasoning
+	}
+	return out
+}
+
+// modelSampling is runtime.agent_llm.model_limits' sampling blocks, per
+// model, for the OpenAI-compatible clients (GitHub #1041). Nil when none.
+func modelSampling(cfg *config.Config) map[string]chat.Sampling {
+	if cfg == nil {
+		return nil
+	}
+	var out map[string]chat.Sampling
+	for model, limit := range cfg.Runtime.AgentLLM.ModelLimits {
+		s := limit.Sampling
+		if s.IsZero() {
+			continue
+		}
+		if out == nil {
+			out = map[string]chat.Sampling{}
+		}
+		out[model] = chat.Sampling{
+			Temperature: s.Temperature, TopP: s.TopP, TopK: s.TopK, MinP: s.MinP,
+			PresencePenalty: s.PresencePenalty, FrequencyPenalty: s.FrequencyPenalty,
+			RepetitionPenalty: s.RepetitionPenalty,
+		}
 	}
 	return out
 }

@@ -50,7 +50,7 @@ func TestResponses964_TheRequestTranslatesToAChatRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if req.Model != "gpt-x" || req.MaxTokens != 500 || req.Temperature != 0.2 || !req.Stream || req.ReasoningEffort != "high" {
+	if req.Model != "gpt-x" || req.MaxTokens != 500 || req.Temperature == nil || *req.Temperature != 0.2 || !req.Stream || req.ReasoningEffort != "high" {
 		t.Errorf("fields %+v", req)
 	}
 	if len(req.Tools) != 1 || req.Tools[0].Function.Name != "shell" || string(req.Tools[0].Function.Parameters) != `{"type":"object"}` {

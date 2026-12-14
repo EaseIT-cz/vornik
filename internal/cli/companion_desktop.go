@@ -26,6 +26,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"vornik.io/vornik/internal/agentbridge"
+	"vornik.io/vornik/internal/companionauth"
 	"vornik.io/vornik/internal/harnessconfig"
 )
 
@@ -189,16 +190,29 @@ func runCompanionMCPBridge(ctx context.Context, in io.Reader, out, errw io.Write
 		// to run, so the key-file message would send them the wrong way.
 		return errors.New("no companion key: enter your Vornik companion key in Claude Desktop's extension settings")
 	}
+	cfg := agentbridge.Config{Endpoint: base + "/api/v1/mcp/companion", Key: key}
 	if key == "" {
 		path, err := companionKeyFile(companionDeskName)
 		if err != nil {
 			return err
 		}
-		if key, err = agentbridge.LoadKey(path); err != nil {
+		content, err := agentbridge.LoadKey(path)
+		if err != nil {
 			return err
 		}
+		if companionauth.IsOAuth(content) {
+			// A signed-in machine (vornikctl companion login): a current
+			// access token per request, refreshed under the file's lock
+			// (LLD 25 F4.1 A, GitHub #1024).
+			hc := &http.Client{Timeout: 30 * time.Second}
+			cfg.Token = func(ctx context.Context) (string, error) {
+				return companionauth.Token(ctx, path, agentbridge.LoadKey, hc, time.Now)
+			}
+		} else {
+			cfg.Key = content
+		}
 	}
-	return agentbridge.Run(ctx, in, out, errw, agentbridge.Config{Endpoint: base + "/api/v1/mcp/companion", Key: key})
+	return agentbridge.Run(ctx, in, out, errw, cfg)
 }
 
 // companionIdentity is what connect and doctor learn from the endpoint.

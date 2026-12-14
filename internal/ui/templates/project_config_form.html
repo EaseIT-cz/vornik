@@ -7,12 +7,12 @@
 
     <main id="main" tabindex="-1" class="flex-1 max-w-4xl mx-auto w-full py-6 px-4 sm:px-6 lg:px-8 shell-offset">
         <div class="space-y-6">
-            <div class="flex items-start justify-between gap-3">
-                <div>
+            <div class="flex items-start justify-between flex-wrap gap-3">
+                <div class="min-w-0">
                     <h1 class="text-xl font-semibold text-gray-100">Project Config</h1>
-                    <p class="text-xs text-gray-500 font-mono mt-1">{{.ProjectID}}{{if .ConfigPath}} · {{.ConfigPath}}{{end}}</p>
+                    <p class="text-xs text-gray-500 font-mono mt-1 break-all">{{.ProjectID}}{{if .ConfigPath}} · {{.ConfigPath}}{{end}}</p>
                 </div>
-                <div class="flex items-center gap-3 text-sm">
+                <div class="flex flex-wrap items-center gap-x-3 gap-y-2 text-sm">
                     <a href="/ui/projects/{{.ProjectID}}/config/schema" class="text-gray-400 hover:text-gray-200 underline-offset-2 hover:underline">
                         All parameters
                     </a>
@@ -52,7 +52,7 @@
                 <!-- Identity -->
                 <section id="identity" class="rounded-lg border border-dark-700 bg-dark-800/40 p-5 space-y-4">
                     <header class="flex items-center justify-between">
-                        <h2 class="text-sm font-semibold text-gray-200 uppercase tracking-wide">Identity</h2>
+                        <h2 class="text-sm font-semibold text-gray-200">Identity</h2>
                         {{if .HasBrief}}
                         <span class="text-xs uppercase tracking-wide px-1.5 py-0.5 rounded bg-brand-600/20 text-brand-300 border border-brand-500/30">Brief attached</span>
                         {{end}}
@@ -94,7 +94,7 @@
                 <!-- Routing -->
                 <section id="routing" class="rounded-lg border border-dark-700 bg-dark-800/40 p-5 space-y-4">
                     <header>
-                        <h2 class="text-sm font-semibold text-gray-200 uppercase tracking-wide">Routing</h2>
+                        <h2 class="text-sm font-semibold text-gray-200">Routing</h2>
                         <p class="text-xs text-gray-500 mt-1">Which swarm and workflow this project runs by default. Adaptive router picks from the candidate list when the default workflow is <code class="text-gray-400">adaptive</code>.</p>
                     </header>
 
@@ -155,7 +155,7 @@
                 <!-- Autonomy -->
                 <section id="autonomy" class="rounded-lg border border-dark-700 bg-dark-800/40 p-5 space-y-4">
                     <header>
-                        <h2 class="text-sm font-semibold text-gray-200 uppercase tracking-wide">Autonomy</h2>
+                        <h2 class="text-sm font-semibold text-gray-200">Autonomy</h2>
                         <p class="text-xs text-gray-500 mt-1">Controls the autonomous-loop scheduler. Disabled projects ignore every field below except as documentation.</p>
                     </header>
 
@@ -288,7 +288,7 @@
                 <!-- Budget -->
                 <section id="budget" class="rounded-lg border border-dark-700 bg-dark-800/40 p-5 space-y-4">
                     <header>
-                        <h2 class="text-sm font-semibold text-gray-200 uppercase tracking-wide">Budget</h2>
+                        <h2 class="text-sm font-semibold text-gray-200">Budget</h2>
                         <p class="text-xs text-gray-500 mt-1">USD caps on LLM spend. Soft logs a warning; hard blocks new work. 0 disables that cap.</p>
                     </header>
                     <div class="grid grid-cols-2 sm:grid-cols-4 gap-4">
@@ -386,7 +386,7 @@
                 <!-- Chat -->
                 <section id="chat" class="rounded-lg border border-dark-700 bg-dark-800/40 p-5 space-y-4">
                     <header>
-                        <h2 class="text-sm font-semibold text-gray-200 uppercase tracking-wide">Chat</h2>
+                        <h2 class="text-sm font-semibold text-gray-200">Chat</h2>
                         <p class="text-xs text-gray-500 mt-1">House-rule text prepended to every chat session in this project.</p>
                     </header>
                     <div>
@@ -535,7 +535,7 @@
                 <!-- MCP servers -->
                 <section id="mcp-servers" class="rounded-lg border border-dark-700 bg-dark-800/40 p-5 space-y-4" data-mcp-section>
                     <header>
-                        <h2 class="text-sm font-semibold text-gray-200 uppercase tracking-wide">MCP servers {{template "hintOpen" "What subscribing does"}}Subscribe this project to a daemon-registered server to let its agents call that server's tools. Without subscription, the project is invisible to this server. Open a server's "Connection and tools" to narrow its tools: "all" inherits the server's full catalogue; "selected only" exposes just the ticked ones.{{template "hintClose"}}</h2>
+                        <h2 class="text-sm font-semibold text-gray-200">MCP servers {{template "hintOpen" "What subscribing does"}}Subscribe this project to a daemon-registered server to let its agents call that server's tools. Without subscription, the project is invisible to this server. Open a server's "Connection and tools" to narrow its tools: "all" inherits the server's full catalogue; "selected only" exposes just the ticked ones.{{template "hintClose"}}</h2>
                     </header>
 
                     {{if .MCPRegistryUnavailable}}
@@ -659,7 +659,7 @@
 
                 <!-- Other sections (still YAML-only) -->
                 <section class="rounded-lg border border-dark-700/60 bg-dark-800/20 p-5 space-y-2">
-                    <h2 class="text-sm font-semibold text-gray-300 uppercase tracking-wide">Other settings</h2>
+                    <h2 class="text-sm font-semibold text-gray-300">Other settings</h2>
                     <p class="text-xs text-gray-500">Signed webhooks (sources array) and verifiers stay in <a href="/ui/projects/{{.ProjectID}}/config" class="text-brand-300 hover:text-brand-200 underline-offset-2 hover:underline">Advanced YAML</a> — array-of-objects shapes that aren't worth a dedicated form for v1.</p>
                 </section>
 

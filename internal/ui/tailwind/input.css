@@ -80,6 +80,28 @@
     .vk-disc-meta {
         @apply min-w-0 truncate text-xs text-ink-400;
     }
+    /* A list row's summary (GitHub #1089 proposal 3) wraps its pills and
+       description; the chevron stays at the top right instead of wrapping
+       onto a line of its own. */
+    .vk-row-sum {
+        position: relative;
+        flex-wrap: wrap;
+        padding-right: 2.75rem;
+    }
+    .vk-row-sum::after {
+        position: absolute;
+        top: 1rem;
+        right: 1.25rem;
+        margin-left: 0;
+    }
+    /* A list row's description in its summary (GitHub #1089 proposal 3):
+       two lines while the row is closed, all of it once open. */
+    .vk-disc:not([open]) > .vk-disc-sum > [data-sum-desc] {
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        overflow: hidden;
+    }
     /* The chevron, drawn by CSS so no summary (server-rendered or built by a
        script) carries an icon element: right when closed, down when open. A
        row puts it before its text. */
@@ -266,5 +288,175 @@ html {
 @media (max-width: 639px) {
     input, textarea, select {
         font-size: 16px !important;
+    }
+}
+
+/* Touch targets on a phone (GitHub #1089, slice 2; ui-phone-first-design.md,
+   "The change (2026-12-12, GitHub #1089, slice 2)"). Below md every control
+   is a 44 px target. A min-height beats any smaller height, so a control that
+   must stay small needs an exception here; TestConsoleTouchTargets_1089 reads
+   this list, so the stylesheet and the test cannot disagree. Utility class
+   names appear only as attribute selectors ([class~="flex"]): Tailwind
+   rewrites a raw utility class selector in this file into copies for every
+   component that @applies that utility, which turned the not-hidden guard
+   into a guard on .chat-composer-wrap > form > p and showed hidden links.
+   touch-exceptions:
+   - .chat-actions .v-btn          # web-chat-design.md §6: the reply's Copy button stays 32 px
+   - .vk-disc-row > .vk-disc-sum   # the compact tool and step rows on task detail
+   - .vk-hint-btn                  # the hint button sits inside labels and headings
+*/
+@media (max-width: 767px) {
+    .tap {
+        min-height: 44px;
+        min-width: 44px;
+    }
+    /* .tap centres its content in an inline flex box only when the element
+       has no display class of its own: on a card with "block", a nav button
+       with "flex" or a tab hidden with "hidden", inline-flex replaced that
+       class (the cards grew to their longest line; production, 2026-12-13). */
+    .tap:not([class~="block"]):not([class~="flex"]):not([class~="inline-flex"]):not([class~="inline-block"]):not([class~="grid"]):not([class~="hidden"]):not([class~="sr-only"]):not(:has(> div, > p)) {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+    }
+    /* An inline flex box drops the spaces between its text and child spans
+       ("Current77"), so give it a gap unless the element sets its own. */
+    .tap:not([class~="block"]):not([class~="flex"]):not([class~="inline-flex"]):not([class~="inline-block"]):not([class~="grid"]):not([class~="hidden"]):not([class~="sr-only"]):not(:has(> div, > p)):not([class*="gap-"]) {
+        column-gap: 0.375em;
+    }
+    /* A .tap link holding block content (a status tile: a number over its
+       label) stays a block, so its lines stack ("0Pending", 2026-12-13). */
+    .tap:not([class~="block"]):not([class~="flex"]):not([class~="inline-flex"]):not([class~="inline-block"]):not([class~="grid"]):not([class~="hidden"]):not([class~="sr-only"]):has(> div, > p) {
+        display: block;
+    }
+    /* A closed section's summary wraps its value instead of cutting it to
+       "8 ro…". */
+    .vk-disc-meta {
+        white-space: normal;
+        text-overflow: clip;
+    }
+    button, [role="button"], input[type="submit"], input[type="button"],
+    a[class~="inline-flex"], a[class~="flex"], a.tap, a[class~="py-0.5"], a[class~="py-1"], a[class~="py-1.5"], a[class~="py-2"], a[class~="py-3"], a[class~="py-4"] {
+        min-height: 44px;
+        min-width: 44px;
+    }
+    /* A padded link with no display class is inline, where min-height does
+       nothing: make it an inline flex box. */
+    a[class~="py-0.5"]:not([class~="block"]):not([class~="flex"]):not([class~="inline-flex"]):not([class~="inline-block"]):not([class~="grid"]):not([class~="hidden"]):not([class~="sr-only"]), a[class~="py-1"]:not([class~="block"]):not([class~="flex"]):not([class~="inline-flex"]):not([class~="inline-block"]):not([class~="grid"]):not([class~="hidden"]):not([class~="sr-only"]), a[class~="py-1.5"]:not([class~="block"]):not([class~="flex"]):not([class~="inline-flex"]):not([class~="inline-block"]):not([class~="grid"]):not([class~="hidden"]):not([class~="sr-only"]), a[class~="py-2"]:not([class~="block"]):not([class~="flex"]):not([class~="inline-flex"]):not([class~="inline-block"]):not([class~="grid"]):not([class~="hidden"]):not([class~="sr-only"]), a[class~="py-3"]:not([class~="block"]):not([class~="flex"]):not([class~="inline-flex"]):not([class~="inline-block"]):not([class~="grid"]):not([class~="hidden"]):not([class~="sr-only"]), a[class~="py-4"]:not([class~="block"]):not([class~="flex"]):not([class~="inline-flex"]):not([class~="inline-block"]):not([class~="grid"]):not([class~="hidden"]):not([class~="sr-only"]) {
+        display: inline-flex;
+        align-items: center;
+        column-gap: 0.375em; /* an inline flex box drops the space between text and a child span ("Current77") */
+    }
+    summary, select {
+        min-height: 44px;
+    }
+    /* The exceptions above. */
+    .chat-actions .v-btn { min-height: 32px; min-width: 0; }
+    .vk-disc-row > .vk-disc-sum { min-height: 0; }
+    .vk-hint-btn { min-height: 0; min-width: 0; }
+    /* Checkboxes and radios: the input itself is a 44 px surface (a 22 px
+       box plus 11 px of padding), drawn by the console because an input
+       renders no pseudo-element. One data URI per theme: a data URI cannot
+       read the theme's variables. box-sizing is content-box here, unlike
+       Tailwind's border-box everywhere else, so the 22 + 2 x 11 arithmetic
+       holds. An input styled away (sr-only, hidden, opacity-0, peer,
+       appearance-none: a custom control draws itself) is left alone. The
+       exceptions after the base rules win by specificity and order; keep
+       them last. */
+    input[type="checkbox"]:not([class~="sr-only"]):not([class~="hidden"]):not([class~="opacity-0"]):not([class~="peer"]):not([class~="appearance-none"]), input[type="radio"]:not([class~="sr-only"]):not([class~="hidden"]):not([class~="opacity-0"]):not([class~="peer"]):not([class~="appearance-none"]) {
+        -webkit-appearance: none;
+        appearance: none;
+        box-sizing: content-box;
+        flex: none;
+        width: 22px;
+        height: 22px;
+        padding: 11px;
+        margin: 0;
+        border: 0;
+        border-radius: 0;
+        background-color: transparent;
+        background-origin: content-box;
+        background-clip: content-box;
+        background-repeat: no-repeat;
+        background-position: center;
+        background-size: 22px 22px;
+        cursor: pointer;
+        vertical-align: middle;
+    }
+    input[type="checkbox"]:not([class~="sr-only"]):not([class~="hidden"]):not([class~="opacity-0"]):not([class~="peer"]):not([class~="appearance-none"]):focus-visible, input[type="radio"]:not([class~="sr-only"]):not([class~="hidden"]):not([class~="opacity-0"]):not([class~="peer"]):not([class~="appearance-none"]):focus-visible {
+        outline: 2px solid #6366f1;
+        outline-offset: -9px;
+    }
+    input[type="checkbox"]:not([class~="sr-only"]):not([class~="hidden"]):not([class~="opacity-0"]):not([class~="peer"]):not([class~="appearance-none"]) { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 22 22'%3E%3Crect x='1' y='1' width='20' height='20' rx='5' fill='%23ffffff' stroke='%2364748b' stroke-width='2'/%3E%3C/svg%3E"); }
+    input[type="checkbox"]:not([class~="sr-only"]):not([class~="hidden"]):not([class~="opacity-0"]):not([class~="peer"]):not([class~="appearance-none"]):checked { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 22 22'%3E%3Crect x='1' y='1' width='20' height='20' rx='5' fill='%234f46e5' stroke='%234f46e5' stroke-width='2'/%3E%3Cpath d='M6 11.5l3.2 3.2L16 8' fill='none' stroke='%23ffffff' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
+    input[type="checkbox"]:not([class~="sr-only"]):not([class~="hidden"]):not([class~="opacity-0"]):not([class~="peer"]):not([class~="appearance-none"]):indeterminate { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 22 22'%3E%3Crect x='1' y='1' width='20' height='20' rx='5' fill='%234f46e5' stroke='%234f46e5' stroke-width='2'/%3E%3Cpath d='M6.5 11h9' stroke='%23ffffff' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E"); }
+    input[type="radio"]:not([class~="sr-only"]):not([class~="hidden"]):not([class~="opacity-0"]):not([class~="peer"]):not([class~="appearance-none"]) { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 22 22'%3E%3Ccircle cx='11' cy='11' r='10' fill='%23ffffff' stroke='%2364748b' stroke-width='2'/%3E%3C/svg%3E"); }
+    input[type="radio"]:not([class~="sr-only"]):not([class~="hidden"]):not([class~="opacity-0"]):not([class~="peer"]):not([class~="appearance-none"]):checked { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 22 22'%3E%3Ccircle cx='11' cy='11' r='10' fill='%23ffffff' stroke='%234f46e5' stroke-width='2'/%3E%3Ccircle cx='11' cy='11' r='4.5' fill='%234f46e5'/%3E%3C/svg%3E"); }
+    [data-theme="dark"] input[type="checkbox"]:not([class~="sr-only"]):not([class~="hidden"]):not([class~="opacity-0"]):not([class~="peer"]):not([class~="appearance-none"]) { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 22 22'%3E%3Crect x='1' y='1' width='20' height='20' rx='5' fill='%230f172a' stroke='%2364748b' stroke-width='2'/%3E%3C/svg%3E"); }
+    [data-theme="dark"] input[type="checkbox"]:not([class~="sr-only"]):not([class~="hidden"]):not([class~="opacity-0"]):not([class~="peer"]):not([class~="appearance-none"]):checked { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 22 22'%3E%3Crect x='1' y='1' width='20' height='20' rx='5' fill='%23818cf8' stroke='%23818cf8' stroke-width='2'/%3E%3Cpath d='M6 11.5l3.2 3.2L16 8' fill='none' stroke='%230f172a' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); }
+    [data-theme="dark"] input[type="checkbox"]:not([class~="sr-only"]):not([class~="hidden"]):not([class~="opacity-0"]):not([class~="peer"]):not([class~="appearance-none"]):indeterminate { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 22 22'%3E%3Crect x='1' y='1' width='20' height='20' rx='5' fill='%23818cf8' stroke='%23818cf8' stroke-width='2'/%3E%3Cpath d='M6.5 11h9' stroke='%230f172a' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E"); }
+    [data-theme="dark"] input[type="radio"]:not([class~="sr-only"]):not([class~="hidden"]):not([class~="opacity-0"]):not([class~="peer"]):not([class~="appearance-none"]) { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 22 22'%3E%3Ccircle cx='11' cy='11' r='10' fill='%230f172a' stroke='%2364748b' stroke-width='2'/%3E%3C/svg%3E"); }
+    [data-theme="dark"] input[type="radio"]:not([class~="sr-only"]):not([class~="hidden"]):not([class~="opacity-0"]):not([class~="peer"]):not([class~="appearance-none"]):checked { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 22 22'%3E%3Ccircle cx='11' cy='11' r='10' fill='%230f172a' stroke='%23818cf8' stroke-width='2'/%3E%3Ccircle cx='11' cy='11' r='4.5' fill='%23818cf8'/%3E%3C/svg%3E"); }
+}
+
+/* Tables that do not fit a phone become cards (GitHub #1089, slice 3;
+   ui-phone-first-design.md, "The change (2026-12-12, GitHub #1089, slice 3)").
+   console.js adds vk-cards, the cell labels and the ARIA roles; this only
+   lays the marked table out. The header row is clipped, not display:none,
+   so its cells stay in the accessibility tree. */
+@media (max-width: 767px) {
+    table.vk-cards {
+        position: relative;
+        display: block;
+        width: 100%;
+        min-width: 0;
+    }
+    table.vk-cards > thead {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip: rect(0 0 0 0);
+        clip-path: inset(50%);
+        white-space: nowrap;
+    }
+    table.vk-cards > tbody {
+        display: flex;
+        flex-direction: column;
+        gap: 0.5rem;
+    }
+    table.vk-cards > tbody > tr {
+        display: block;
+        border: 1px solid rgb(148 163 184 / 0.35);
+        border-radius: 0.5rem;
+        padding: 0.5rem 0.75rem;
+    }
+    table.vk-cards > tbody > tr > td,
+    table.vk-cards > tbody > tr > th {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0 0.5rem;
+        align-items: baseline;
+        padding: 0.125rem 0;
+        border: 0;
+        text-align: left;
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+    table.vk-cards .vk-cell-label {
+        flex: 0 0 auto;
+        min-width: 7rem;
+        font-size: 0.75rem;
+        opacity: 0.7;
+    }
+    table.vk-cards .vk-card-title {
+        font-weight: 600;
+    }
+}
+/* A safety net for the moment between a resize past 768 px and console.js
+   unmarking the table: labels exist only on marked tables. */
+@media (min-width: 768px) {
+    table .vk-cell-label {
+        display: none;
     }
 }

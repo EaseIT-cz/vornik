@@ -6,6 +6,14 @@ argument-hint: <skill name + what it captures>
 
 # Propose a knowledge skill
 
+Vornik's tools are named here by their bare name (`recall`, `delegate`,
+and so on). Call them on a Vornik server this session has, in this order:
+this plugin's (`mcp__plugin_vornik-companion_vornik__recall` and so on),
+then one you added directly, then a provider's connector, such as a
+claude.ai one, only when there is no direct one. A Vornik admin connection
+(one offering `describe_installation`) is only for setting Vornik up, never
+for memory or delegation.
+
 The user wants to capture reusable know-how as a vornik **knowledge skill**:
 **$ARGUMENTS**
 
@@ -14,7 +22,7 @@ operator approves it, is served to vornik swarm roles and every companion
 client. It is NOT a `SWARM-SKILL.md` capability bundle (workflow + roles) and
 is unrelated to RAG memory — use `/remember` for facts, this for procedures.
 
-Call `mcp__plugin_vornik-companion_vornik__skill_propose` with:
+Call `skill_propose` with:
 
 - `name` — a kebab-case slug (e.g. `trace-bedrock-model-hang`). Unique within
   the repo scope.

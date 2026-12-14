@@ -108,7 +108,7 @@ func navModel() []navAreaDef {
 		{Key: "manage", Label: "Manage", Icon: "navIconManage", Href: "/ui/manage", Dests: []navDest{
 			// The overview of Manage (#759, design §17.2 M1).
 			{Key: "manage-overview", Label: "Overview", Href: "/ui/manage", Icon: "navIconManage"},
-			{Key: "projects", Label: "Assistants", Href: "/ui/projects", Icon: "navIconProjects"},
+			{Key: "projects", Label: "Projects", Href: "/ui/projects", Icon: "navIconProjects"},
 			{Key: "integrations", Label: "Integrations", Href: "/ui/integrations", Icon: "navIconIntegrations", AdminOnly: true},
 			{Key: "admin-keys", Label: "Keys & access", Href: "/ui/admin/keys", Icon: "navIconKey", AdminOnly: true, OwnerHref: "/ui/credentials"},
 			{Key: "admin-agents", Label: "Coding agents", Href: "/ui/admin/agents", Icon: "navIconRobot", AdminOnly: true, OwnerHref: "/ui/admin/agents"},

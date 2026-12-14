@@ -108,7 +108,7 @@ func TestAgentAdmin_UpdateProjectMetadataRefusesDrift(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ch, err := f.svc.renderer.Render(st, agentadmin.VerbUpdateProject, json.RawMessage(`{"project":"news","purpose":"Updated"}`))
+	ch, err := f.svc.rend().Render(st, agentadmin.VerbUpdateProject, json.RawMessage(`{"project":"news","purpose":"Updated"}`))
 	if err != nil || ch.Class != agentadmin.Inert {
 		t.Fatalf("render: %+v %v", ch, err)
 	}

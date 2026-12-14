@@ -31,6 +31,8 @@ func TestFeatureEditionMapping(t *testing.T) {
 		"identity":          version.EditionCommunity,
 		"config-assistant":  version.EditionCommunity,
 		"architect-consult": version.EditionCommunity,
+		// LLD 25 F10: the companion OAuth surface ships in Community.
+		"mcp-oauth": version.EditionCommunity,
 	}
 	got := map[string]string{}
 	for _, f := range Registry() {

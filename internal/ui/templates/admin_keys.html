@@ -113,6 +113,41 @@
             {{else}}
             <div class="glass rounded-xl border border-dark-700 p-10 text-center text-gray-500 text-sm">No API keys match the filter.</div>
             {{end}}
+            {{if .OAuthEnabled}}
+            <div class="glass rounded-xl border border-dark-700 mt-6">
+                <div class="px-4 py-3 border-b border-dark-700">
+                    <h2 class="text-sm font-semibold text-gray-200">Connected apps</h2>
+                    <p class="text-xs text-gray-500 mt-1">Every app connected by signing in (OAuth) through a live companion key: {{.OAuthKeysExamined}} companion keys examined{{if .OAuthCapped}}, stopped at {{.OAuthKeysExamined}} key{{if ne .OAuthKeysExamined 1}}s{{end}} (the list may not be complete){{end}}. To revoke an app, open its project's keys page. To turn the feature off for every app at once, set <code>companion.oauth.enabled: false</code>.</p>
+                    {{if .OAuthKeysFailed}}<p class="text-xs text-amber-700 dark:text-amber-300 mt-1">This list is incomplete: {{.OAuthKeysFailed}} key{{if eq .OAuthKeysFailed 1}} could{{else}}s could{{end}} not be read.</p>{{end}}
+                </div>
+                {{if .OAuthGrants}}
+                <div class="overflow-x-auto">
+                    <table class="min-w-full text-xs">
+                        <thead>
+                            <tr class="text-left text-gray-500 border-b border-dark-700">
+                                <th class="px-4 py-2 font-medium">Project</th>
+                                <th class="px-4 py-2 font-medium">App</th>
+                                <th class="px-4 py-2 font-medium">Through key</th>
+                                <th class="px-4 py-2 font-medium">Last used</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                        {{range .OAuthGrants}}
+                            <tr class="border-b border-dark-700/50 text-gray-200">
+                                <td class="px-4 py-2"><a href="/ui/projects/{{.ProjectID}}/keys" class="text-accent-300 hover:underline">{{.ProjectID}}</a></td>
+                                <td class="px-4 py-2">{{.ClientName}} <span class="font-mono text-gray-500">{{.ClientID}}</span></td>
+                                <td class="px-4 py-2 font-mono">{{.KeyPrefix}}</td>
+                                <td class="px-4 py-2 whitespace-nowrap">{{if .LastUsedAt}}{{.LastUsedAt.Format "2006-01-02 15:04"}}{{else}}—{{end}}</td>
+                            </tr>
+                        {{end}}
+                        </tbody>
+                    </table>
+                </div>
+                {{else}}
+                <div class="px-4 py-6 text-sm text-gray-500">No app is connected through the keys examined.</div>
+                {{end}}
+            </div>
+            {{end}}
             {{end}}
         </div>
     </main>

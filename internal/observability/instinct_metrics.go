@@ -56,6 +56,23 @@ type InstinctMetrics struct {
 	// sticking at their last value.
 	InstinctTotal *prometheus.GaugeVec
 
+	// BaseRateGateTotal counts base-rate gate evaluations of swap lessons by
+	// outcome: passed, below_margin, insufficient_evidence (GitHub #1062 B
+	// item 2), so "no lesson is good enough" and "never had evidence" read
+	// differently.
+	BaseRateGateTotal *prometheus.CounterVec
+
+	// RetryExplorationTotal counts retry exploration's decisions (GitHub
+	// #1062 A) by surface (shape_retry, rerun) and arm (shown, withheld,
+	// blocked).
+	RetryExplorationTotal *prometheus.CounterVec
+
+	// ToolErrorStepsPending is, per tick, the tool-error steps whose outcome
+	// was still pending, by swapped (true|false). A gauge, recounted every
+	// tick; a divergence between the series, or either staying above zero,
+	// says late outcomes are lost unevenly (GitHub #1062 B item 2).
+	ToolErrorStepsPending *prometheus.GaugeVec
+
 	// DistillationsTotal counts the advisory instincts produced by the
 	// cheap-model distillation pass. A plain counter — cache short-circuit
 	// and decline-to-generalise cases simply don't bump it, so this tracks
@@ -140,6 +157,24 @@ func NewInstinctMetrics(registerer prometheus.Registerer) *InstinctMetrics {
 			Name:      "total",
 			Help:      "Live instinct population by domain and status.",
 		}, []string{"domain", "status"}),
+		BaseRateGateTotal: pa.NewCounterVec(prometheus.CounterOpts{
+			Namespace: instNamespace,
+			Subsystem: instSubsystem,
+			Name:      "base_rate_gate_total",
+			Help:      "Base-rate gate evaluations of swap lessons by outcome (passed, below_margin, insufficient_evidence).",
+		}, []string{"outcome"}),
+		RetryExplorationTotal: pa.NewCounterVec(prometheus.CounterOpts{
+			Namespace: instNamespace,
+			Subsystem: instSubsystem,
+			Name:      "retry_exploration_total",
+			Help:      "Retry exploration decisions by surface (shape_retry, rerun) and arm (shown, withheld, blocked).",
+		}, []string{"surface", "arm"}),
+		ToolErrorStepsPending: pa.NewGaugeVec(prometheus.GaugeOpts{
+			Namespace: instNamespace,
+			Subsystem: instSubsystem,
+			Name:      "tool_error_steps_pending",
+			Help:      "Tool-error steps seen with a pending outcome on the last tick, by swapped (true|false).",
+		}, []string{"swapped"}),
 		DistillationsTotal: pa.NewCounter(prometheus.CounterOpts{
 			Namespace: instNamespace,
 			Subsystem: instSubsystem,

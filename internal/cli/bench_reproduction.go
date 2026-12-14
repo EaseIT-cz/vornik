@@ -164,7 +164,7 @@ func drawReproduction(subDir, resultsDir string, tasks []agentbench.TaskSpec, di
 		ids = append(ids, t.ID)
 	}
 	return writeJSONNew(filepath.Join(resultsDir, agentbench.ReproductionFile), agentbench.ReproductionDraw{
-		Seed: hex.EncodeToString(seed[:]), Sample: agentbench.DrawSample(ids, seed),
+		Seed: hex.EncodeToString(seed[:]), TaskIDs: ids, Sample: agentbench.DrawSample(ids, seed),
 		DrawnBy: by, DrawnOn: today(), TreeSHA256: v.TreeSHA256})
 }
 
@@ -179,6 +179,9 @@ func compareReproduction(subDir, resultsDir string, journalFiles []string, repro
 	var draw agentbench.ReproductionDraw
 	if err := readRegularJSON(filepath.Join(resultsDir, agentbench.ReproductionFile), &draw); err != nil {
 		return fmt.Errorf("no reproduction sample drawn: run reproduction draw first")
+	}
+	if err := agentbench.CheckDraw(draw); err != nil {
+		return fmt.Errorf("%s: %w", agentbench.ReproductionFile, err)
 	}
 	sub, err := loadSubmission(subDir)
 	if err != nil {

@@ -152,7 +152,16 @@ type Container struct {
 	// bench_809.go), opened once on first use.
 	benchGateOnce sync.Once
 	benchGate     *benchlearning.Gate
-	benchGateErr  error
+	// controlPlaneReloadTimeout bounds the apply engine's reloads; zero is
+	// controlplane.DefaultReloadTimeout. Only tests set it (#1063).
+	controlPlaneReloadTimeout time.Duration
+	// benchInstinctTicker is the EE instinct worker's driven tick, set by the
+	// instinct subsystem on a bench arm with instinct_every > 0 (#1062 E).
+	// Written once by Subsystem.Build, which runs before the HTTP server
+	// serves; read at request time through benchInstinctTick. That build
+	// order is why it needs no lock.
+	benchInstinctTicker benchlearning.Ticker
+	benchGateErr        error
 
 	Config *config.Config
 	// speedFactor* cache the declared inference-speed factor, shared by the
@@ -811,6 +820,9 @@ type Container struct {
 	// Run, threaded onto the Container so any subsystem can query it without
 	// reaching into the global scope.
 	edition string
+	// chatInitErr is why initChat failed at boot, for the chat_provider
+	// readiness check (design 16 §8, GitHub #1036). Nil when chat is up or off.
+	chatInitErr error
 
 	// buildDate holds the ldflag-stamped build timestamp passed to Run. A
 	// version alone does not identify a build (the same tag gets rebuilt), and
@@ -1237,7 +1249,10 @@ func NewContainer(cfg *config.Config, configPath string, opts ...ContainerOption
 	// Must precede initScheduler so the executor's judge runner
 	// gets a non-nil chat client.
 	if err := c.initChat(); err != nil {
-		c.Logger.Warn().Err(err).Msg("chat client initialization failed (continuing without chat)")
+		c.chatInitErr = err
+		// ERROR: initChat fails only when chat.enabled is true, and the
+		// chat_provider readiness check now fails too (design 16 §8, #1036).
+		c.Logger.Error().Err(err).Msg("chat client initialization failed (continuing without chat; /readyz reports not-ready)")
 	} else if c.ChatClient != nil {
 		c.Logger.Info().Msg("chat client initialized")
 	}
@@ -2856,7 +2871,7 @@ func Run(version, buildDate, edition string, providers ProviderSet) error {
 	// operations-API design §6.13 G2).
 	restartGen := restartgen.New(configPath)
 	restartGenLoaded, restartGenOK := restartGen.Read()
-	stored := storedCredentialsForBoot(ctx, boot, configPath, boot.CredentialCandidates())
+	stored := storedCredentialsForBoot(ctx, boot, configPath, edition, boot.CredentialCandidates())
 	cfg, configPath, bootProv, err := config.LoadWithProvenance(config.WithCredentials(stored.found))
 	if err != nil {
 		if stored.err != nil {
@@ -2944,4 +2959,22 @@ func (c *Container) logUndeclaredConfigKeys(cfg *config.Config) {
 		c.Logger.Warn().Str("key", key).
 			Msg("config key is not one this daemon reads; it has no effect (removed, misspelt, or for another version). Remove it, or check its spelling")
 	}
+}
+
+// SetBenchInstinctTicker registers the EE instinct worker's driven tick
+// (GitHub #1062 E), so the container never imports the worker type.
+func (c *Container) SetBenchInstinctTicker(t benchlearning.Ticker) {
+	if c == nil {
+		return
+	}
+	c.benchInstinctTicker = t
+}
+
+// benchInstinctTick calls the registered ticker at request time, so the
+// order in which the subsystem and the HTTP server are built does not matter.
+func (c *Container) benchInstinctTick(ctx context.Context) (benchlearning.TickReport, error) {
+	if c == nil || c.benchInstinctTicker == nil {
+		return benchlearning.TickReport{}, benchlearning.ErrWorkerNotRunning
+	}
+	return c.benchInstinctTicker(ctx)
 }

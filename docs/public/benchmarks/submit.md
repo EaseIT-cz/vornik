@@ -34,7 +34,7 @@ runs the checks and keeps the result files in Vornik's own repository, so
 nobody can add a result to a pull request; a file with a result's name in
 your directory is just a file. Each result records a hash of your
 directory, so a change after the check shows your row as unverified. The
-limit is 200 MB per submission.
+limit is 200 MB and 100,000 files per submission.
 
 Check it yourself before you open the pull request:
 

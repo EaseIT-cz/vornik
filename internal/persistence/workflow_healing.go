@@ -26,6 +26,11 @@ const (
 	// HealingTriggerCostRegression fires when the avg cost per
 	// run rises by 40%+ relative.
 	HealingTriggerCostRegression HealingTriggerClass = "cost_regression"
+	// HealingTriggerChronicFailure fires on a lasting absolute execution
+	// failure rate (GitHub #1062 C, opt-in): at or above the threshold over
+	// 7 days and over the last 24 hours. Its override threshold is an
+	// absolute rate, not a relative delta.
+	HealingTriggerChronicFailure HealingTriggerClass = "chronic_failure"
 )
 
 // HealingTriggerStatus is the operator-facing lifecycle column.
@@ -143,7 +148,8 @@ type HealingTriggerOverride struct {
 	TriggerClass HealingTriggerClass
 	// ThresholdOverride replaces the detector's default
 	// relative-delta threshold (0.25 for failure_rate, 0.40 for
-	// cost) when non-nil. Stored as a relative delta, NOT a
+	// cost) when non-nil; for chronic_failure it is an absolute
+	// failure rate (GitHub #1062 C). Stored as a relative delta, NOT a
 	// percentage — operators set "0.50" via the UI knowing it
 	// means "50% lift". Nil = use detector default.
 	ThresholdOverride *float64

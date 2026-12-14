@@ -23,27 +23,12 @@ func (c *Config) validateHosting() error {
 		if h.OperationsAddress != "" {
 			return errors.New("hosting.operations_address is set but hosting.mode is not managed: the operations listener exists only in managed hosting")
 		}
-		if len(h.ModelHosts) > 0 {
-			return errors.New("hosting.model_hosts is set but hosting.mode is not managed")
-		}
-		if len(h.ImageServers) > 0 || h.InstanceID != "" || h.OAuthRedirectURI != "" {
-			return errors.New("hosting.image_servers, hosting.instance_id and hosting.oauth_redirect_uri are set but hosting.mode is not managed")
-		}
-		if h.PreviousAdminAPIKey != "" {
-			return errors.New("hosting.previous_admin_api_key is set but hosting.mode is not managed: the rotation operation is managed hosting's")
-		}
-		if h.BackupBucket != "" || h.BackupRegion != "" {
-			return errors.New("hosting.backup_bucket and hosting.backup_region are set but hosting.mode is not managed: the owner export is managed hosting's")
-		}
-		for _, srv := range c.MCP.Servers {
-			if srv.Auth.RouterProvider != "" {
-				return fmt.Errorf("mcp.servers %q: auth.router_provider is set but hosting.mode is not managed: the EaseIT OAuth router is managed hosting's", srv.Name)
-			}
-		}
-		return nil
+		return c.refuseManagedOnlyKeys()
+	case HostingModeMarketplace:
+		return c.validateMarketplaceHosting()
 	case HostingModeManaged:
 	default:
-		return fmt.Errorf("hosting.mode %q is not one of self, managed", h.Mode)
+		return fmt.Errorf("hosting.mode %q is not one of self, managed, marketplace", h.Mode)
 	}
 	if !c.API.AuthEnabled {
 		return errors.New("hosting.mode managed requires api.auth_enabled: with auth off every request is admin-class")
@@ -81,6 +66,79 @@ func (c *Config) validateHosting() error {
 		return errors.New("hosting.mode managed requires metrics.require_admin: /metrics then takes metrics.scrape_token or the instance_admin key")
 	}
 	return c.validateManagedDefaults()
+}
+
+// refuseManagedOnlyKeys refuses the control-plane keys outside managed
+// hosting, with one message per key group. Self and marketplace share it
+// (GitHub #1099, design 18 M3: one implementation of the refusal).
+func (c *Config) refuseManagedOnlyKeys() error {
+	h := c.Hosting
+	if len(h.ModelHosts) > 0 {
+		return errors.New("hosting.model_hosts is set but hosting.mode is not managed")
+	}
+	if len(h.ImageServers) > 0 || h.InstanceID != "" || h.OAuthRedirectURI != "" {
+		return errors.New("hosting.image_servers, hosting.instance_id and hosting.oauth_redirect_uri are set but hosting.mode is not managed")
+	}
+	if h.PreviousAdminAPIKey != "" {
+		return errors.New("hosting.previous_admin_api_key is set but hosting.mode is not managed: the rotation operation is managed hosting's")
+	}
+	if h.BackupBucket != "" || h.BackupRegion != "" {
+		return errors.New("hosting.backup_bucket and hosting.backup_region are set but hosting.mode is not managed: the owner export is managed hosting's")
+	}
+	for _, srv := range c.MCP.Servers {
+		if srv.Auth.RouterProvider != "" {
+			return fmt.Errorf("mcp.servers %q: auth.router_provider is set but hosting.mode is not managed: the EaseIT OAuth router is managed hosting's", srv.Name)
+		}
+	}
+	return nil
+}
+
+// validateMarketplaceHosting is design 18's M3 table (GitHub #1099): auth on,
+// a loopback operations address that does not collide with server.address,
+// exactly the admin-key shape operations-credentials reads, and none of the
+// control-plane keys. Metrics, relay ingress, agent hardening and the managed
+// defaults keep self semantics.
+func (c *Config) validateMarketplaceHosting() error {
+	h := c.Hosting
+	if !c.API.AuthEnabled {
+		return errors.New("hosting.mode marketplace requires api.auth_enabled: with auth off every request is admin-class, on both listeners")
+	}
+	if h.OperationsAddress == "" {
+		return errors.New("hosting.mode marketplace requires hosting.operations_address (a loopback ip:port)")
+	}
+	if err := validateOperationsAddress(h.OperationsAddress, c.Server.Address); err != nil {
+		return err
+	}
+	if err := validateLoopbackOperationsAddress(h.OperationsAddress); err != nil {
+		return err
+	}
+	if !c.Admin.Enabled {
+		return errors.New("hosting.mode marketplace requires admin.enabled: managed-upgrade authenticates with an admin.allowed_keys key on the operations listener")
+	}
+	if len(c.Admin.AllowedKeys) == 0 {
+		return errors.New("hosting.mode marketplace requires at least one admin.allowed_keys entry")
+	}
+	for _, k := range c.Admin.AllowedKeys {
+		if !slices.Contains(c.API.APIKeys, k) {
+			return errors.New("hosting.mode marketplace requires every admin.allowed_keys entry in api.api_keys: otherwise the key cannot authenticate")
+		}
+	}
+	return c.refuseManagedOnlyKeys()
+}
+
+// validateLoopbackOperationsAddress narrows validateOperationsAddress (which
+// already required an IP literal, loopback or private) to loopback: only the
+// instance itself dials a marketplace operations listener (GitHub #1099).
+func validateLoopbackOperationsAddress(addr string) error {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("hosting.operations_address %q is not host:port: %w", addr, err)
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil || !ip.IsLoopback() {
+		return fmt.Errorf("hosting.operations_address %q: hosting.mode marketplace requires a loopback address (127.0.0.1:<port> or [::1]:<port>)", addr)
+	}
+	return nil
 }
 
 // ManagedAgentPidsLimit is the agent container PID limit in managed hosting:

@@ -246,9 +246,11 @@ func summariseLine(s string, maxLen int) string {
 // neutral gray.
 func statusPill(status string) template.HTML {
 	classes := statusPillClasses(status)
+	// The label is the status in plain words (GitHub #1089, proposal 4);
+	// the constant stays in the title for operators who know it.
 	return template.HTML(fmt.Sprintf(
-		`<span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium whitespace-nowrap %s">%s</span>`,
-		classes, html.EscapeString(status)))
+		`<span title="%s" class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium whitespace-nowrap %s">%s</span>`,
+		html.EscapeString(status), classes, html.EscapeString(taskStatusLabel(status))))
 }
 
 // statusPillClasses returns just the Tailwind class string. Useful

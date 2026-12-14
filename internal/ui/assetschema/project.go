@@ -195,6 +195,21 @@ func ProjectSchema() AssetSchema {
 					{Path: "canCallProjects", Label: "Can call projects", Kind: KindStringList, Help: "Project IDs this project may call out to."},
 				},
 			},
+			{
+				// The weekly grooming limits (GitHub #965, #1050). Only the
+				// per-run limits are here: they bound how much a run does
+				// inside writes the YAML already grants. The switches that
+				// grant a write stay YAML-only (ProjectDeferredPaths).
+				Title:    "Issue grooming limits",
+				Help:     "Per-run limits for the issue-grooming tools, 0 to 500. The switches that turn a grooming write on are set in the project file.",
+				Advanced: true,
+				Fields: []Field{
+					{Path: "forge.issues.max_reads_per_run", Label: "Issue reads per run", Kind: KindInt, Help: "Forge read calls one task may make, 0 to 500. Blank or 0 keeps the default of 100. The task's 8 MiB read-data limit still applies."},
+					{Path: "forge.issues.max_label_writes_per_run", Label: "Label writes per run", Kind: KindInt, Help: "Label adds and moves one run may make. Needs a limit above 0 once removable labels are set."},
+					{Path: "forge.issues.max_comments_per_run", Label: "Comments per run", Kind: KindInt, Help: "Status comments one run may post. Needs a limit above 0 while comments are enabled."},
+					{Path: "forge.issues.max_close_proposals_per_run", Label: "Close proposals per run", Kind: KindInt, Help: "Issues one run may propose to close; each closes only when approved. Needs a limit above 0 while close batches are enabled."},
+				},
+			},
 		},
 	}
 }
@@ -205,16 +220,15 @@ func ProjectSchema() AssetSchema {
 // editable via the raw-YAML editor. The drift-guard treats these as
 // consciously-deferred (not missing); shrink this set as forms are added.
 var ProjectDeferredPaths = []string{
-	// GitHub #965 (github-app-channel design, "Phase 2b"): the weekly grooming
-	// keys. Set by the housekeeping template; a form section for them is
-	// later work, so they are YAML-only for now, validated by the loader.
+	// GitHub #965 (github-app-channel design, "Phase 2b"): the grooming
+	// switches that grant a write stay YAML-only, like the issue grants
+	// below, so turning one on is a deliberate config edit. Their per-run
+	// limits are in the form ("Issue grooming limits"). dry_run is here
+	// because switching it off turns every grooming write on.
 	"forge.issues.removable_labels",
 	"forge.issues.evidence_labels",
 	"forge.issues.comments_enabled",
-	"forge.issues.max_comments_per_run",
-	"forge.issues.max_label_writes_per_run",
 	"forge.issues.close_batches_enabled",
-	"forge.issues.max_close_proposals_per_run",
 	"forge.issues.dry_run",
 	// Part 24 §24.6 (#920): rendered by the agent admin verbs on an agent
 	// project and approved on the phone; never set in the operator form.

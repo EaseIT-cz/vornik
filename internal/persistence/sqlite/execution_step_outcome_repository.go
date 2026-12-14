@@ -306,6 +306,9 @@ func (r *ExecutionStepOutcomeRepository) List(ctx context.Context, f persistence
 	if f.HasTestVerdict {
 		b.WriteString(" AND test_verdict IS NOT NULL")
 	}
+	if f.ExcludeReplays { // GitHub #1077: a replay teaches nothing
+		b.WriteString(" AND " + persistence.NotReplayTaskSQL("execution_step_outcomes.task_id"))
+	}
 	b.WriteString(" ORDER BY recorded_at DESC, id DESC")
 	if f.PageSize > 0 {
 		b.WriteString(" LIMIT ?")

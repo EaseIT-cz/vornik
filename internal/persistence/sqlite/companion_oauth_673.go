@@ -37,9 +37,9 @@ func (r *CompanionOAuthRepository) CreateOAuthClient(ctx context.Context, c pers
 func (r *CompanionOAuthRepository) GetOAuthClient(ctx context.Context, id string) (*persistence.OAuthClient, error) {
 	var c persistence.OAuthClient
 	var uris, created string
-	var used sql.NullString
-	err := r.db.QueryRowContext(ctx, `SELECT id, client_name, redirect_uris, created_at, last_used_at
-		FROM companion_oauth_clients WHERE id = ?`, id).Scan(&c.ID, &c.Name, &uris, &created, &used)
+	var used, fetched sql.NullString
+	err := r.db.QueryRowContext(ctx, `SELECT id, client_name, redirect_uris, created_at, last_used_at, fetched_at
+		FROM companion_oauth_clients WHERE id = ?`, id).Scan(&c.ID, &c.Name, &uris, &created, &used, &fetched)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, persistence.ErrNotFound
 	}
@@ -51,7 +51,25 @@ func (r *CompanionOAuthRepository) GetOAuthClient(ctx context.Context, id string
 	}
 	c.CreatedAt = oauthTime(created)
 	c.LastUsedAt = oauthNullTime(used)
+	c.FetchedAt = oauthNullTime(fetched)
 	return &c, nil
+}
+
+// UpsertOAuthDocumentClient implements the interface (CIMD, LLD 25 F6).
+func (r *CompanionOAuthRepository) UpsertOAuthDocumentClient(ctx context.Context, c persistence.OAuthClient) error {
+	uris, err := json.Marshal(c.RedirectURIs)
+	if err != nil {
+		return err
+	}
+	var fetched any
+	if c.FetchedAt != nil {
+		fetched = sqliteTime(*c.FetchedAt)
+	}
+	_, err = r.db.ExecContext(ctx, `INSERT INTO companion_oauth_clients (id, client_name, redirect_uris, created_at, fetched_at)
+		VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT (id) DO UPDATE SET client_name = excluded.client_name, redirect_uris = excluded.redirect_uris, fetched_at = excluded.fetched_at`,
+		c.ID, c.Name, string(uris), sqliteTime(c.CreatedAt), fetched)
+	return err
 }
 
 // TouchOAuthClient implements the interface.
@@ -181,9 +199,21 @@ func (r *CompanionOAuthRepository) OAuthTokenByHash(ctx context.Context, tokenHa
 
 // RevokeOAuthFamily implements the interface.
 func (r *CompanionOAuthRepository) RevokeOAuthFamily(ctx context.Context, familyID string, now time.Time) error {
+	// The mark first, then the UPDATE (GitHub #1026, LLD 25).
+	if _, err := r.db.ExecContext(ctx, `INSERT INTO companion_oauth_revoked_families (family_id, revoked_at)
+		VALUES (?, ?) ON CONFLICT (family_id) DO NOTHING`, familyID, sqliteTime(now)); err != nil {
+		return err
+	}
 	_, err := r.db.ExecContext(ctx, `UPDATE companion_oauth_tokens SET revoked_at = ?
 		WHERE family_id = ? AND revoked_at IS NULL`, sqliteTime(now), familyID)
 	return err
+}
+
+// OAuthFamilyRevoked implements the interface.
+func (r *CompanionOAuthRepository) OAuthFamilyRevoked(ctx context.Context, familyID string) (bool, error) {
+	var n int
+	err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM companion_oauth_revoked_families WHERE family_id = ?`, familyID).Scan(&n)
+	return n > 0, err
 }
 
 // RevokeOAuthForKey implements the interface.
@@ -196,6 +226,13 @@ func (r *CompanionOAuthRepository) RevokeOAuthForKey(ctx context.Context, keyID 
 // RevokeOAuthClientForKey implements the interface.
 func (r *CompanionOAuthRepository) RevokeOAuthClientForKey(ctx context.Context, keyID, clientID string, now time.Time) (bool, error) {
 	at := sqliteTime(now)
+	// Mark the families first, so a refresh in flight is not missed (GitHub #1026).
+	if _, err := r.db.ExecContext(ctx, `INSERT INTO companion_oauth_revoked_families (family_id, revoked_at)
+		SELECT DISTINCT family_id, ? FROM companion_oauth_tokens
+		WHERE key_id = ? AND client_id = ? AND revoked_at IS NULL AND expires_at > ?
+		ON CONFLICT (family_id) DO NOTHING`, at, keyID, clientID, at); err != nil {
+		return false, err
+	}
 	res, err := r.db.ExecContext(ctx, `UPDATE companion_oauth_tokens SET revoked_at = ?
 		WHERE key_id = ? AND client_id = ? AND revoked_at IS NULL AND expires_at > ?`, at, keyID, clientID, at)
 	if err != nil {

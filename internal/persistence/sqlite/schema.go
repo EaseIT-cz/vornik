@@ -35,6 +35,7 @@ const schemaSQL = `
 -- ============================================================
 ` + tasksTableSQL + `;
 CREATE INDEX IF NOT EXISTS idx_tasks_project    ON tasks(project_id);
+CREATE INDEX IF NOT EXISTS idx_tasks_project_status ON tasks(project_id, status);
 CREATE INDEX IF NOT EXISTS idx_tasks_status     ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_tasks_parent     ON tasks(parent_task_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_lease_exp  ON tasks(lease_expires_at);
@@ -728,7 +729,8 @@ CREATE TABLE IF NOT EXISTS companion_oauth_clients (
     client_name   TEXT NOT NULL,
     redirect_uris TEXT NOT NULL,
     created_at    TEXT NOT NULL,
-    last_used_at  TEXT
+    last_used_at  TEXT,
+    fetched_at    TEXT
 );
 CREATE TABLE IF NOT EXISTS companion_oauth_codes (
     id             TEXT PRIMARY KEY,
@@ -746,6 +748,31 @@ CREATE TABLE IF NOT EXISTS companion_oauth_codes (
 );
 CREATE INDEX IF NOT EXISTS idx_companion_oauth_codes_client ON companion_oauth_codes (client_id);
 CREATE INDEX IF NOT EXISTS idx_companion_oauth_codes_key ON companion_oauth_codes (key_id);
+-- GitHub #1026 (LLD 25): a family revocation's mark, written before the token UPDATE.
+CREATE TABLE IF NOT EXISTS companion_oauth_revoked_families (
+    family_id  TEXT PRIMARY KEY,
+    revoked_at TEXT NOT NULL
+);
+-- GitHub #1024 (LLD 25 F4.1 A): device authorizations; codes hashed.
+CREATE TABLE IF NOT EXISTS companion_oauth_device_codes (
+    id               TEXT PRIMARY KEY,
+    device_code_hash TEXT NOT NULL UNIQUE,
+    user_code_hash   TEXT NOT NULL UNIQUE,
+    client_id        TEXT NOT NULL,
+    resource         TEXT NOT NULL,
+    family_id        TEXT NOT NULL,
+    status           TEXT NOT NULL,
+    key_id           TEXT NOT NULL DEFAULT '',
+    user_id          TEXT NOT NULL DEFAULT '',
+    interval_seconds INTEGER NOT NULL,
+    last_polled_at   TEXT,
+    expires_at       TEXT NOT NULL,
+    created_at       TEXT NOT NULL,
+    decided_at       TEXT,
+    consumed_at      TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_companion_oauth_device_codes_client ON companion_oauth_device_codes (client_id);
+CREATE INDEX IF NOT EXISTS idx_companion_oauth_device_codes_key ON companion_oauth_device_codes (key_id);
 CREATE TABLE IF NOT EXISTS companion_oauth_tokens (
     id                TEXT PRIMARY KEY,
     token_hash        TEXT NOT NULL UNIQUE,
@@ -1988,8 +2015,24 @@ CREATE TABLE IF NOT EXISTS instinct_applications (
     execution_id TEXT NOT NULL DEFAULT '',
     step_id      TEXT NOT NULL DEFAULT ''
 );
+
+-- GitHub #1062 B item 2: tool-error steps for the base-rate gate (Postgres
+-- migration 274). recorded_at is stored as sqliteTime text like the other
+-- instinct tables.
+CREATE TABLE IF NOT EXISTS instinct_tool_error_steps (
+    execution_id TEXT NOT NULL,
+    step_id      TEXT NOT NULL,
+    project_id   TEXT NOT NULL,
+    role         TEXT NOT NULL,
+    swapped_tool TEXT NOT NULL DEFAULT '',
+    succeeded    INTEGER NOT NULL,
+    recorded_at  TEXT NOT NULL,
+    PRIMARY KEY (execution_id, step_id)
+);
+CREATE INDEX IF NOT EXISTS idx_instinct_tool_error_steps_window
+    ON instinct_tool_error_steps (project_id, role, step_id, recorded_at);
 CREATE INDEX IF NOT EXISTS idx_instinct_applications_instinct ON instinct_applications(instinct_id, applied_at DESC);
-CREATE INDEX IF NOT EXISTS idx_instinct_applications_pending ON instinct_applications(execution_id, step_id) WHERE surface = 'lead_recovery' AND result IN ('ignored', 'auto_applied');
+CREATE INDEX IF NOT EXISTS idx_instinct_applications_pending ON instinct_applications(execution_id, step_id) WHERE surface IN ('lead_recovery', 'step_retry') AND result IN ('ignored', 'auto_applied', 'withheld');
 
 -- ============================================================
 -- daemon_leader_locks — per-worker leader-election lease rows

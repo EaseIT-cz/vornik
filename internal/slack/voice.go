@@ -186,6 +186,10 @@ func (c *Channel) fetchSlackFileBytes(ctx context.Context, inst *installation, u
 	if strings.TrimSpace(inst.botToken) == "" {
 		return nil, fmt.Errorf("slack channel: cannot fetch file — installation %q has no bot token", inst.teamID)
 	}
+	// The request carries the bot token: pin the host (CE alert #115).
+	if err := c.checkSlackFileURL(url); err != nil {
+		return nil, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err

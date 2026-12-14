@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -46,9 +47,15 @@ const (
 	// approach this. Generous enough to carry a moderate-size diff in
 	// delegate() arguments without 413-ing common workflows.
 
-	companionMCPProtocolVersion = "2024-11-05"
-	companionMCPServerName      = "vornik-companion"
-	companionMCPServerVersion   = "0.1.0"
+	// companionMCPLatestProtocolVersion is the newest MCP revision the
+	// endpoint speaks; negotiateMCPProtocolVersion picks per client
+	// (LLD 25 F5.5).
+	companionMCPLatestProtocolVersion = "2025-11-25"
+	// companionMCPServerTitle is the display name a client shows
+	// (MCP 2025-06-18 serverInfo.title; LLD 25 F5.2, GitHub #1030).
+	companionMCPServerTitle   = "Vornik MCP"
+	companionMCPServerName    = "vornik-companion"
+	companionMCPServerVersion = "0.1.0"
 
 	// companionListMaxDays bounds the lookback window for list().
 	// Older delegations stay queryable by ID via status()/result() —
@@ -69,6 +76,9 @@ type jsonRPCRequest struct {
 type jsonRPCError struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
+	// Data is omitted when nil, so legacy answers are unchanged; the
+	// 2026-07-28 -32022 carries supported and requested (LLD 25 F9).
+	Data any `json:"data,omitempty"`
 }
 
 // jsonRPCResponse wraps either a result OR an error — never both.
@@ -143,6 +153,14 @@ func (s *Server) CompanionMCPHandler(w http.ResponseWriter, r *http.Request) {
 	if s.companionKeyRateLimited(w, r) {
 		return
 	}
+	// MCP 2025-06-18 clients send the agreed version on every request. Any
+	// well-formed value is tolerated (the endpoint behaves the same under
+	// each); a malformed one is refused, after the rate limit (LLD 25 F5.5,
+	// review de10 F4).
+	if v := r.Header.Get("MCP-Protocol-Version"); v != "" && !mcpVersionShape.MatchString(v) {
+		http.Error(w, "malformed MCP-Protocol-Version", http.StatusBadRequest)
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, companionMCPMaxBodyBytes)
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -160,6 +178,15 @@ func (s *Server) CompanionMCPHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// MCP 2026-07-28: a request carrying the protocol version in _meta is
+	// served statelessly; initialize always stays legacy (LLD 25 F9).
+	if req.Method != "initialize" {
+		if meta := mcpModernMeta(req.Params); meta != nil {
+			s.serveModernMCP(w, r, req, meta)
+			return
+		}
+	}
+
 	switch req.Method {
 	case "initialize":
 		// Initialize MUST work without a resolved companion key —
@@ -174,10 +201,11 @@ func (s *Server) CompanionMCPHandler(w http.ResponseWriter, r *http.Request) {
 		// session token is sufficient.
 		w.Header().Set("Mcp-Session-Id", "vornik-companion")
 		result := map[string]any{
-			"protocolVersion": companionMCPProtocolVersion,
+			"protocolVersion": negotiateMCPProtocolVersion(req.Params),
 			"capabilities":    map[string]any{"tools": map[string]any{}},
 			"serverInfo": map[string]any{
 				"name":    companionMCPServerName,
+				"title":   companionMCPServerTitle,
 				"version": companionMCPServerVersion,
 			},
 		}
@@ -2449,3 +2477,25 @@ func writeJSONRPCError(w http.ResponseWriter, id json.RawMessage, code int, msg 
 // execution could not be stopped. Fixed text: the runtime error (socket paths,
 // host detail) is logged, never returned (LLD 21 §A, GitHub #300).
 const companionTeardownFailedPhrase = "the execution could not be stopped; it may still be running"
+
+// mcpVersionShape is an MCP protocol revision: a date, YYYY-MM-DD.
+var mcpVersionShape = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
+
+// negotiateMCPProtocolVersion answers the version the client asked for in
+// initialize when the endpoint supports it, and otherwise its latest
+// (MCP lifecycle rule). 2025-03-26 is not claimed: that revision requires
+// accepting JSON-RPC batches, and the endpoint parses one request per body,
+// so its clients get 2025-06-18, the next revision (LLD 25 F5.5).
+func negotiateMCPProtocolVersion(params json.RawMessage) string {
+	var p struct {
+		ProtocolVersion string `json:"protocolVersion"`
+	}
+	_ = json.Unmarshal(params, &p) // absent or malformed params: the latest
+	switch p.ProtocolVersion {
+	case "2024-11-05", "2025-06-18", companionMCPLatestProtocolVersion:
+		return p.ProtocolVersion
+	case "2025-03-26":
+		return "2025-06-18"
+	}
+	return companionMCPLatestProtocolVersion
+}

@@ -51,6 +51,11 @@ func TestCallHealth1010_ExecuteCountsAWedgedServerAndClearsOnRecovery(t *testing
 		t.Fatalf("after three wedged calls: %+v", got)
 	}
 	answering.Store(true)
+	// The recovery call is about clearing the count, not timing: the 50 ms
+	// bound that makes the wedged calls time out is too tight for a real
+	// answer under CI load (CI run 48622434827, 2026-12-10: the recovered
+	// call itself hit the 50 ms deadline).
+	c.httpClient = &http.Client{Timeout: 10 * time.Second}
 	if _, err := m.Execute(context.Background(), "assistant", "mcp__scraper__web_fetch", `{"url":"https://example.com"}`); err != nil {
 		t.Fatalf("the recovered server failed: %v", err)
 	}

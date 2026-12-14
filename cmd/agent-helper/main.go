@@ -68,6 +68,16 @@ func main() {
 		// stdout, which is what the loop's contract hands the model; a
 		// non-zero exit would be a failure class the loop has no branch for.
 		fmt.Print(execTool(os.Args[2:], os.Getenv("WORKSPACE")))
+	case "decide":
+		// decide <spec.json>: the no-model decide step (#606).
+		if len(os.Args) != 3 {
+			fmt.Fprintln(os.Stderr, "decide requires the spec path")
+			os.Exit(2)
+		}
+		if err := runDecide(os.Args[2]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	default:
 		usage()
 		os.Exit(2)

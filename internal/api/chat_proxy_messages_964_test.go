@@ -104,8 +104,8 @@ func TestMessages964_TheRequestTranslatesToAChatRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if req.Model != "claude-x" || req.MaxTokens != 2048 || req.Temperature != 0.5 || !req.Stream || req.ReasoningEffort != "medium" {
-		t.Errorf("fields: model %q max %d temp %v stream %v effort %q", req.Model, req.MaxTokens, req.Temperature, req.Stream, req.ReasoningEffort)
+	if req.Model != "claude-x" || req.MaxTokens != 2048 || req.Temperature == nil || *req.Temperature != 0.5 || !req.Stream || req.ReasoningEffort != "medium" {
+		t.Errorf("fields: model %q max %d temp %v stream %v effort %q", req.Model, req.MaxTokens, tempOf(req.Temperature), req.Stream, req.ReasoningEffort)
 	}
 	if len(req.Tools) != 1 || req.Tools[0].Type != "function" || req.Tools[0].Function.Name != "Bash" ||
 		string(req.Tools[0].Function.Parameters) != `{"type":"object"}` {
@@ -540,4 +540,12 @@ func TestMessages964_AServerToolIsDroppedNotRefused(t *testing.T) {
 	if len(req.Tools) != 1 || req.Tools[0].Function.Name != "Bash" {
 		t.Errorf("tools %+v, want only Bash", req.Tools)
 	}
+}
+
+// tempOf prints a request's temperature, which is a pointer since #1041.
+func tempOf(p *float64) any {
+	if p == nil {
+		return nil
+	}
+	return *p
 }

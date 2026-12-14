@@ -251,11 +251,21 @@ func TestRetryFromStep_RetryAtEntrypointWipesAllOutcomes(t *testing.T) {
 
 	// Both outcome rows must be superseded — there were no survivors,
 	// so the cutoff is zero time and every recorded_at is "after" it.
+	// Only the two seeded rows are checked: RetryFromStep restarts the
+	// workflow in the background, and on a slow runner the re-run's own
+	// step records a fresh `ok` outcome before this list (CI run
+	// 48311385125, 2026-12-09: outcome "ok" on outc_20261209142634_...).
 	rows, _ := repo.List(context.Background(), persistence.ExecutionStepOutcomeFilter{})
+	seen := 0
 	for _, r := range rows {
+		if r.ID != "o1" && r.ID != "o2" {
+			continue
+		}
+		seen++
 		assert.Equal(t, "superseded", r.Outcome,
 			"retry from entrypoint must supersede all existing outcomes — outcome=%q on %s", r.Outcome, r.ID)
 	}
+	assert.Equal(t, 2, seen, "both seeded outcomes must still be listed")
 }
 
 // TestRetryFromStep_PreservesUpstreamOutcomes — the complement: when

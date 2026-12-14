@@ -179,17 +179,22 @@ func (s *SQLTraceStore) Terminal(ctx context.Context, executionID string) (Execu
 // reason: a titan-versus-cohere comparison once matched clean because the key
 // recorded what an operator declared rather than what ran.
 func (s *SQLTraceStore) ObservedModels(ctx context.Context, executionIDs []string) (map[string]string, error) {
+	return s.collectModels(ctx, executionIDs, "read models for %s", `
+			SELECT role, model FROM task_llm_usage
+			 WHERE execution_id = %s AND role <> '' AND model <> ''`)
+}
+
+// collectModels runs a (role, model) query once per id, the query's %s
+// being the id's placeholder, and merges the rows with AddObservedModel.
+func (s *SQLTraceStore) collectModels(ctx context.Context, ids []string, what, query string) (map[string]string, error) {
 	if s == nil || s.DB == nil {
 		return nil, fmt.Errorf("trace store has no database")
 	}
 	out := map[string]string{}
-	for _, execID := range executionIDs {
-		rows, err := s.DB.QueryContext(ctx, fmt.Sprintf(`
-			SELECT role, model FROM task_llm_usage
-			 WHERE execution_id = %s AND role <> '' AND model <> ''`,
-			s.Dialect.arg(1)), execID)
+	for _, id := range ids {
+		rows, err := s.DB.QueryContext(ctx, fmt.Sprintf(query, s.Dialect.arg(1)), id)
 		if err != nil {
-			return nil, fmt.Errorf("read models for %s: %w", execID, err)
+			return nil, fmt.Errorf(what+": %w", id, err)
 		}
 		for rows.Next() {
 			var role, model string
@@ -197,15 +202,7 @@ func (s *SQLTraceStore) ObservedModels(ctx context.Context, executionIDs []strin
 				_ = rows.Close()
 				return nil, fmt.Errorf("scan model: %w", err)
 			}
-			// A role that served two models in one run is itself a finding: the
-			// key records both, so such a run cannot silently match a clean one.
-			prev, seen := out[role]
-			switch {
-			case !seen:
-				out[role] = model
-			case prev != model && !strings.Contains(prev, model):
-				out[role] = prev + "+" + model
-			}
+			AddObservedModel(out, role, model)
 		}
 		if err := rows.Err(); err != nil {
 			_ = rows.Close()
@@ -214,6 +211,33 @@ func (s *SQLTraceStore) ObservedModels(ctx context.Context, executionIDs []strin
 		_ = rows.Close()
 	}
 	return out, nil
+}
+
+// AddObservedModel records one (role, model) row. A role that served two
+// models in one run is itself a finding: the key records both, so such a run
+// cannot silently match a clean one.
+func AddObservedModel(out map[string]string, role, model string) {
+	prev, seen := out[role]
+	switch {
+	case !seen:
+		out[role] = model
+	case prev != model && !strings.Contains(prev, model):
+		out[role] = prev + "+" + model
+	}
+}
+
+// ChildModelsOfExecutions reads the roles and models of the child tasks of
+// the tasks that ran the given executions. An attempts fan-out runs every
+// model call in the parent's child tasks (#606, design §12.53), so the
+// parent's own execution holds no model rows. The lookup goes through the
+// execution's task: a journal record's TaskID is the benchmark task's name,
+// not a daemon task id (arm D, 2026-12-13).
+func (s *SQLTraceStore) ChildModelsOfExecutions(ctx context.Context, executionIDs []string) (map[string]string, error) {
+	return s.collectModels(ctx, executionIDs, "read child models for %s", `
+			SELECT u.role, u.model FROM task_llm_usage u
+			  JOIN tasks t ON t.id = u.task_id
+			  JOIN executions e ON e.task_id = t.parent_task_id
+			 WHERE e.id = %s AND u.role <> '' AND u.model <> ''`)
 }
 
 // ObservedAgentImages reports role -> immutable image ID set from the ledger.

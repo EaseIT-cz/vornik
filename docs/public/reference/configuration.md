@@ -82,6 +82,8 @@ vornik reads its configuration from `config.yaml`. The keys below are the custom
 | `database.user` | string | Database user. | `VORNIK_DATABASE_USER` |
 | `database.password` | string | Password. Prefer the VORNIK_DATABASE_PASSWORD environment variable. | `VORNIK_DATABASE_PASSWORD` |
 | `database.sslmode` | string | One of disable, require, verify-ca, verify-full. | `VORNIK_DATABASE_SSLMODE` |
+| `database.max_open_conns` | int | Most PostgreSQL connections this daemon opens. 0 means the default, 25 (not unlimited). Several daemons on one server must fit together within its max_connections; vornikctl doctor (db_pool_headroom) checks it. | — |
+| `database.max_idle_conns` | int | Idle PostgreSQL connections kept open. 0 means the default, 5 (or max_open_conns if smaller). Must not exceed max_open_conns. Both settings apply at the next start. | — |
 
 ## storage
 
@@ -307,6 +309,7 @@ vornik reads its configuration from `config.yaml`. The keys below are the custom
 | `chat.router.bedrock.enabled` | bool | Enable AWS Bedrock (credentials via the AWS SDK chain). | — |
 | `chat.router.bedrock.region` | string | Bedrock region. | — |
 | `chat.router.bedrock.model` | string | Bedrock default model. | — |
+| `chat.router.bedrock.allow_global_inference_profiles` | bool | Use a global inference profile for a model no regional profile holds. A global profile sends prompts to any AWS region, outside this region's data residency. Default off. | — |
 | `chat.router.health.enabled` | bool | Activate the model-health circuit breaker (default on; false disables). | — |
 | `chat.router.health.window` | string | Rolling failure window, e.g. 60s (default 60s). | — |
 | `chat.router.health.min_samples` | int | Minimum in-window failures before the breaker can trip (default 5). | — |
@@ -423,6 +426,7 @@ vornik reads its configuration from `config.yaml`. The keys below are the custom
 | `instinct.consumers.memory_hygiene` | bool | Feed retrieval instincts to memory sweepers. | — |
 | `instinct.consumers.tool_budget` | bool | Let learned budget instincts fill an absent complexity tier (default off). | — |
 | `instinct.consumers.lift_eval` | bool | Measure true instinct lift and propose retiring instincts that do not help (default off). | — |
+| `instinct.consumers.retry_exploration` | bool | Show unproven recovery lessons on half of the matching step retries, against a holdout (default off). | — |
 | `instinct.consumers.auto_apply.enabled` | bool | Promote high-confidence recovery instincts to a prompt-level directive (default off). | — |
 | `instinct.consumers.auto_apply.min_confidence` | float | Confidence floor for auto-apply (default 0.85). | — |
 | `instinct.consumers.auto_apply.min_clean_support` | int | Min clean (zero-contradiction) supports for auto-apply; 0 = off. | — |
@@ -531,8 +535,8 @@ vornik reads its configuration from `config.yaml`. The keys below are the custom
 
 | Key | Type | Description | Environment override |
 |---|---|---|---|
-| `hosting.mode` | string | self (default) or managed. Managed hosting adds an operations listener and refuses admin-class credentials on the public listener. | — |
-| `hosting.operations_address` | string | Managed hosting only: host:port of the operations listener, a loopback or private IP literal reachable by the control plane. | — |
+| `hosting.mode` | string | self (default), managed or marketplace. Managed hosting adds an operations listener and refuses admin-class credentials on the public listener. Marketplace (the self-hosted Marketplace image) is self hosting plus an operations listener on a loopback address only. | — |
+| `hosting.operations_address` | string | Managed and marketplace hosting only: host:port of the operations listener. Managed: a loopback or private IP literal reachable by the control plane. Marketplace: a loopback IP literal. | — |
 | `hosting.model_hosts` | list | Managed hosting only: bare host names of vouched model endpoints (the model gateway) that may resolve to a private address. | — |
 | `hosting.image_servers` | list | Managed hosting only: the image's loopback MCP servers as exact 127.0.0.1:<port> or [::1]:<port> pairs; only daemon-level mcp.servers URLs may reach them. | — |
 | `hosting.instance_id` | string | Managed hosting only: the instance's id (lowercase letters, digits, inner hyphens), named in a routed OAuth state. | — |
@@ -540,6 +544,12 @@ vornik reads its configuration from `config.yaml`. The keys below are the custom
 | `hosting.oauth_redirect_uri` | string | Managed hosting only: the OAuth router's https redirect URI, under the parent domain of server.public_base_url; requires hosting.instance_id. | — |
 | `hosting.backup_bucket` | string | Managed hosting only: the backup bucket the owner export is read from, at instances/<hosting.instance_id>/exports/, with the instance's own role. Empty: exports are not configured. | — |
 | `hosting.backup_region` | string | Managed hosting only: the backup bucket's region; empty means storage.s3.region. | — |
+
+## blackbox
+
+| Key | Type | Description | Environment override |
+|---|---|---|---|
+| `blackbox.chronic_failure` | struct | The opt-in chronic_failure trigger: fires on a lasting absolute execution failure rate, which the spike rule cannot see. | — |
 
 ## bench
 
@@ -591,6 +601,15 @@ vornik reads its configuration from `config.yaml`. The keys below are the custom
 | Key | Type | Description | Environment override |
 |---|---|---|---|
 | `config_assistant` | struct | Configuration assistant: natural-language config edits filed as reviewable proposals. | — |
+
+## scraper
+
+| Key | Type | Description | Environment override |
+|---|---|---|---|
+| `scraper.screenshot.max_edge_px` | int | Ceiling on web_screenshot's longest image edge in pixels. 0 means 4096; at most 4096. | — |
+| `scraper.screenshot.max_bytes` | int | Ceiling on one web_screenshot image's encoded size in bytes. 0 means 5 MiB; at most 5 MiB. | — |
+| `scraper.screenshot.max_tiles` | int | Ceiling on web_screenshot full_page tiles per call. 0 means 8; at most 8. | — |
+| `scraper.screenshot.max_total_bytes` | int | Ceiling on all of one web_screenshot call's images together, in bytes. 0 means 16 MiB; at most 16 MiB (the agent bridge's read limit). | — |
 
 ## web
 

@@ -13,12 +13,18 @@
 #           release is still declared complete.
 #   (Gap 6, the EE mirror's sync PR, is retired with the mirror: EaseIT-cz
 #   migration design §6.)
+#   Gap 7 — from 2026.12.3 (GitHub #1099), the release carries the agent
+#           image's signed digests (vornik-agent-digests.txt and .asc), and the
+#           tag still names them: a CE re-run that pushed the tag again after
+#           signing is reported, naming the platform.
 #
 # It also checks the CE publish token's recorded expiry (migration plan T6.6).
 #
 # Usage: scripts/release-audit.sh [count]
 #        scripts/release-audit.sh --check-token   (the token expiry only)
 #        scripts/release-audit.sh --ce-prs        (community PRs waiting on us)
+#        scripts/release-audit.sh --agent-digests <tag> <file>
+#                                   (Gap 7's comparison alone, for its test)
 set -uo pipefail
 
 EE="${RELEASE_AUDIT_EE_REPO:-EaseIT-cz/vornik}"
@@ -101,6 +107,50 @@ check_ce_prs() {
 	note "- examined $examined open pull request(s): $waiting waiting on a maintainer over 7 days, $shipped shipped but open"
 }
 
+# Gap 7 (GitHub #1099): the first release that carries the signed agent
+# digests; older releases are not audited for them.
+AGENT_DIGESTS_SINCE=2026.12.3
+version_ge() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | sed -n 1p)" = "$2" ]; }
+
+# check_agent_digests <tag> <file>: the signed lines must equal what the
+# registry reports for the tag now (the shared read-back, never a local store).
+check_agent_digests() {
+	local tag="$1" file="$2" now
+	if ! now="$(bash "$(dirname "$0")/release-image-digests.sh" "$IMAGE:$tag" "$tag" vornik-agent 2>&1)"; then
+		bad "could not read \`$IMAGE:$tag\` back to compare with its signed digests: $now"
+		return 0
+	fi
+	if [ "$now" = "$(cat "$file")" ]; then
+		note "- signed agent digests for \`$tag\` match the registry"
+		return 0
+	fi
+	local moved
+	moved="$(diff <(printf '%s\n' "$now") "$file" | sed -n 's/^< [0-9a-f]*  //p' | tr '\n' ' ')"
+	bad "the agent image tag \`$IMAGE:$tag\` moved after its digests were signed (now differs for: $moved) — a CE re-run pushed it again; consumers pull the signed digests"
+}
+
+# agent_digests_job_running <tag>: the release workflow for the tag is still
+# queued or running (its agent-digests job waits up to 90 minutes for the CE
+# image, so a missing file then is expected, not a defect).
+agent_digests_job_running() {
+	gh run list -R "$EE" --workflow release.yaml -L 20 --json status,headBranch 2>/dev/null | \
+		python3 -c '
+import json, sys
+tag = sys.argv[1]
+try:
+    runs = json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+sys.exit(0 if any(r.get("headBranch") == tag and r.get("status") in ("queued", "in_progress", "waiting", "requested") for r in runs) else 1)' "$1"
+}
+
+if [ "${1:-}" = "--agent-digests" ]; then
+	[ "$#" -eq 3 ] || { echo "usage: release-audit.sh --agent-digests <tag> <file>" >&2; exit 2; }
+	check_agent_digests "$2" "$3"
+	[ "$problems" -eq 0 ] || exit 1
+	exit 0
+fi
+
 if [ "${1:-}" = "--ce-prs" ]; then
 	check_ce_prs
 	exit 0
@@ -181,6 +231,22 @@ except Exception: print('unknown')" "$tag" 2>/dev/null)
 			*)
 				bad "NO agent image \`$IMAGE:$tag\` — publish-agent-image for this tag is \`$build\`" ;;
 		esac
+	fi
+
+	# --- Gap 7: the signed agent digests (GitHub #1099) ------------------
+	if version_ge "${tag#v}" "$AGENT_DIGESTS_SINCE"; then
+		dl="$(mktemp -d)"
+		if gh release download "$tag" -R "$EE" -p vornik-agent-digests.txt -p vornik-agent-digests.txt.asc -D "$dl" >/dev/null 2>&1 \
+			&& [ -s "$dl/vornik-agent-digests.txt" ] && [ -s "$dl/vornik-agent-digests.txt.asc" ]; then
+			check_agent_digests "${tag#v}" "$dl/vornik-agent-digests.txt"
+		elif [ "$found" -eq 0 ]; then
+			note "- signed agent digests for \`$tag\` PENDING — the agent image is not in the registry yet"
+		elif agent_digests_job_running "$tag"; then
+			note "- signed agent digests for \`$tag\` PENDING — the release's agent-digests job is still running"
+		else
+			bad "NO signed agent digests on \`$tag\` although the agent image exists — sign them: gh workflow run release.yaml --ref $tag -f agent_digests=true"
+		fi
+		rm -rf "$dl"
 	fi
 
 	# --- the CE release object -------------------------------------------

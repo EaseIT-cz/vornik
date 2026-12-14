@@ -120,6 +120,7 @@ SECRET_PATTERNS = [
     (r'AIza[0-9A-Za-z_\-]{35}',                 "Google API key"),
     (r'sk-[A-Za-z0-9]{20,}',                    "OpenAI-style secret key"),
     (r'ghp_[A-Za-z0-9]{36}',                    "GitHub personal access token"),
+    (r'ghs_[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}', "GitHub App installation token (stateless)"),
     (r'gh[pousr]_[A-Za-z0-9]{36,}',             "GitHub token"),
     (r'xox[baprs]-[A-Za-z0-9-]{10,}',           "Slack token"),
     (r'-----BEGIN [A-Z ]*PRIVATE KEY-----',     "private key block"),

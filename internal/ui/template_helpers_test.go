@@ -140,9 +140,11 @@ func TestShortID_TooShort(t *testing.T) {
 // label text is the full status string (no abbreviation, no
 // colour-only). That's a Phase 41 a11y guarantee.
 func TestStatusPill_LabelIsFullStatus(t *testing.T) {
+	// Since #1089 proposal 4 the full status is in plain words, and the
+	// constant is in the title.
 	html := string(statusPill("AWAITING_INPUT"))
-	if !strings.Contains(html, "AWAITING_INPUT") {
-		t.Errorf("pill must contain the full status text, got %q", html)
+	if !strings.Contains(html, ">Waiting for your answer<") || !strings.Contains(html, `title="AWAITING_INPUT"`) {
+		t.Errorf("pill must contain the full status in words and the constant in its title, got %q", html)
 	}
 	// classes for AWAITING_INPUT are amber-tinted.
 	if !strings.Contains(html, "amber") {
@@ -152,7 +154,7 @@ func TestStatusPill_LabelIsFullStatus(t *testing.T) {
 
 func TestStatusPill_UnknownStatusFallsBackToNeutral(t *testing.T) {
 	html := string(statusPill("WEIRD_NEW_STATE"))
-	if !strings.Contains(html, "WEIRD_NEW_STATE") {
+	if !strings.Contains(html, ">Weird new state<") {
 		t.Errorf("unknown status must still render its label")
 	}
 	// Falls back to gray (no amber/brand/etc.).
@@ -300,12 +302,15 @@ func TestTaskStatusBadgeTemplate_AllConversationalStatusesCovered(t *testing.T) 
 		"FAILED":               "Failed",
 		"CANCELLED":            "Cancelled",
 	}
-	for status, wantLabel := range statuses {
+	for status := range statuses {
 		var buf bytes.Buffer
 		if err := srv.templates.ExecuteTemplate(&buf, "taskStatusBadge", status); err != nil {
 			t.Fatalf("execute taskStatusBadge for %q: %v", status, err)
 		}
 		got := buf.String()
+		// Since #1089 proposal 4 the label is taskStatusLabel's plain word;
+		// the map keeps the coverage list, the words come from one place.
+		wantLabel := taskStatusLabel(status)
 		if !strings.Contains(got, wantLabel) {
 			t.Errorf("status %q: rendered badge missing label %q; got: %s", status, wantLabel, got)
 		}

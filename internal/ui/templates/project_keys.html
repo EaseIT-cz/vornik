@@ -87,6 +87,7 @@
                                 <th scope="col" class="px-4 py-2 font-medium" title="Configured per-API-key throttle from the api_keys row. Buckets are leaky tokens at the configured RPS rate, capped at the burst.">Limit</th>
                                 <th scope="col" class="px-4 py-2 font-medium" title="Live bucket level from the in-process APIKeyLimiter. Counts down as the key issues requests; refills at the configured RPS.">Headroom</th>
                                 <th scope="col" class="px-4 py-2 font-medium" title="Whether this key may push to the git-over-HTTPS workspace endpoint.">Git push</th>
+                                <th scope="col" class="px-4 py-2 font-medium" title="The repository a companion key's memory uses when a call names none. A call can always name another.">Repo scope</th>
                                 <th scope="col" class="px-4 py-2 font-medium">Status</th>
                                 <th scope="col" class="px-4 py-2 font-medium text-right">Actions</th>
                             </tr>
@@ -121,6 +122,18 @@
                                         {{else}}
                                             <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs bg-gray-800 text-gray-400" title="This key is read-only: clone/fetch allowed, push refused.">push disabled</span>
                                         {{end}}
+                                    {{else}}
+                                        <span class="text-gray-700">—</span>
+                                    {{end}}
+                                </td>
+                                <td class="px-4 py-2 whitespace-nowrap">
+                                    {{if and .Companion (eq .Status "active")}}
+                                    <form method="POST" action="/ui/projects/{{$.ProjectID}}/keys" class="flex items-center gap-1">
+                                        <input type="hidden" name="action" value="repo-scope"/>
+                                        <input type="hidden" name="key_id" value="{{.ID}}"/>
+                                        <input type="text" name="repo_scope" value="{{.RepoScope}}" maxlength="512" placeholder="none" aria-label="Repo scope for {{.Name}}" class="w-full max-w-md bg-dark-900 border border-control rounded-md px-3 py-1.5 font-mono text-sm">
+                                        <button type="submit" class="v-btn v-btn--quiet">Save</button>
+                                    </form>
                                     {{else}}
                                         <span class="text-gray-700">—</span>
                                     {{end}}
@@ -198,6 +211,50 @@
                 <div class="px-4 py-6 text-sm text-gray-500">{{if eq .Status "active"}}No active keys. Mint one above, or view <a href="/ui/projects/{{.ProjectID}}/keys?status=all" class="text-accent-300 hover:underline">all keys</a>.{{else}}No keys yet. Mint one above.{{end}}</div>
                 {{end}}
             </section>
+            {{if .OAuthEnabled}}
+            <section class="rounded-lg border border-dark-700 bg-dark-800/40">
+                <div class="px-4 py-3 border-b border-dark-700">
+                    <h2 class="text-sm font-semibold text-gray-200">Connected apps</h2>
+                    <p class="text-xs text-gray-500 mt-1">Apps a person connected through this project's companion keys by signing in (OAuth). Revoking an app stops its access through that key; the key and its other apps keep working.</p>
+                </div>
+                {{if .OAuthGrants}}
+                <div class="overflow-x-auto">
+                    <table class="min-w-full text-xs">
+                        <thead>
+                            <tr class="text-left text-gray-500 border-b border-dark-700">
+                                <th class="px-4 py-2 font-medium">App</th>
+                                <th class="px-4 py-2 font-medium">Through key</th>
+                                <th class="px-4 py-2 font-medium">Last used</th>
+                                <th class="px-4 py-2 font-medium"></th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                        {{range .OAuthGrants}}
+                            <tr class="border-b border-dark-700/50 text-gray-200">
+                                <td class="px-4 py-2">{{.ClientName}} <span class="font-mono text-gray-500">{{.ClientID}}</span></td>
+                                <td class="px-4 py-2 font-mono">{{.KeyPrefix}}{{if .KeyLabel}} <span class="text-gray-500">{{.KeyLabel}}</span>{{end}}</td>
+                                <td class="px-4 py-2 whitespace-nowrap">{{if .LastUsedAt}}{{.LastUsedAt.Format "2006-01-02 15:04"}}{{else}}—{{end}}</td>
+                                <td class="px-4 py-2 text-right">
+                                    <form method="POST" action="/ui/projects/{{$.ProjectID}}/keys" class="inline">
+                                        <input type="hidden" name="action" value="oauth-revoke"/>
+                                        <input type="hidden" name="key_id" value="{{.KeyID}}"/>
+                                        <input type="hidden" name="client_id" value="{{.ClientID}}"/>
+                                        <button type="submit" class="v-btn v-btn--danger"
+                                                data-confirm="Revoke {{.ClientName}}'s access through {{.KeyPrefix}}?">
+                                            revoke
+                                        </button>
+                                    </form>
+                                </td>
+                            </tr>
+                        {{end}}
+                        </tbody>
+                    </table>
+                </div>
+                {{else}}
+                <div class="px-4 py-6 text-sm text-gray-500">No app is connected through this project's keys.</div>
+                {{end}}
+            </section>
+            {{end}}
         </div>
     </main>
 

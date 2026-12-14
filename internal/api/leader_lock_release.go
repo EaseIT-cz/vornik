@@ -116,7 +116,11 @@ func (s *Server) LeaderLockRelease(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "POST only")
 		return
 	}
-	if !s.requireAdminGate(w, r) {
+	// An admin-class caller in both editions (GitHub #1051), as for POST
+	// /api/v1/doctor: the control is DeleteExpired's expiry predicate, and
+	// the doctor recommends this release on Community, where the Enterprise
+	// admin suite gate (requireAdminGate) answered 501. Auth off passes.
+	if !s.requireAdminClass(w, r, "leader-lock release") {
 		return
 	}
 	if s.leaderLockRepo == nil {

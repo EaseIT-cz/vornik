@@ -5,7 +5,8 @@
       "url": "${VORNIK_URL:-${user_config.vornik_url}}/api/v1/mcp/companion",
       "headers": {
         "Authorization": "Bearer ${VORNIK_COMPANION_TOKEN:-${user_config.companion_token}}"
-      }
+      },
+      "headersHelper": "${CLAUDE_PLUGIN_ROOT}/scripts/vornik-auth.sh ${user_config.companion_auth} --header-json"
     }
   }
 }

@@ -102,7 +102,8 @@ func (r *TaskJudgeVerdictRepository) ListRecentSince(ctx context.Context, projec
 		SELECT id, project_id, task_id, role, model, verdict,
 		       confidence, signals, summary, cost_usd, recorded_at, failure_class
 		FROM task_judge_verdicts
-		WHERE recorded_at >= $1`
+		WHERE recorded_at >= $1
+		  AND ` + persistence.NotReplayTaskSQL("task_judge_verdicts.task_id")
 	args := []any{since}
 	pos := 2
 	if projectID != "" {
@@ -145,10 +146,11 @@ func (r *TaskJudgeVerdictRepository) ListRecent(ctx context.Context, projectID s
 	query := `
 		SELECT id, project_id, task_id, role, model, verdict,
 		       confidence, signals, summary, cost_usd, recorded_at, failure_class
-		FROM task_judge_verdicts`
+		FROM task_judge_verdicts
+		WHERE ` + persistence.NotReplayTaskSQL("task_judge_verdicts.task_id") // GitHub #1077
 	args := make([]any, 0, 2)
 	if projectID != "" {
-		query += " WHERE project_id = $1"
+		query += " AND project_id = $1"
 		args = append(args, projectID)
 	}
 	query += " ORDER BY recorded_at DESC"

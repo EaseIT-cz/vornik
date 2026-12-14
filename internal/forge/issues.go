@@ -46,6 +46,12 @@ type IssueFilter struct {
 	// past an agent's context cap. 0 keeps the body clipped at
 	// MaxIssueTextBytes, as before.
 	BodyChars int `json:"body_chars,omitempty"`
+	// Sort and Direction order the listing (GitHub #1046): sort created,
+	// updated or comments; direction asc or desc. Empty keeps the forge's
+	// default (GitHub: newest created first). Grooming lists updated asc, so
+	// the issues untouched longest come first.
+	Sort      string `json:"sort,omitempty"`
+	Direction string `json:"direction,omitempty"`
 }
 
 // Issue contains third-party issue data; consumers must mark it untrusted.
@@ -158,6 +164,16 @@ func (f IssueFilter) Resolve() (IssueFilter, error) {
 	}
 	if f.State != "open" && f.State != "closed" && f.State != "all" {
 		return f, fmt.Errorf("forge: invalid issue state")
+	}
+	switch f.Sort {
+	case "", "created", "updated", "comments":
+	default:
+		return f, fmt.Errorf("forge: sort must be created, updated or comments")
+	}
+	switch f.Direction {
+	case "", "asc", "desc":
+	default:
+		return f, fmt.Errorf("forge: direction must be asc or desc")
 	}
 	if f.Since != "" {
 		if _, err := time.Parse(time.RFC3339, f.Since); err != nil {

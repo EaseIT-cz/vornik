@@ -6,6 +6,14 @@ argument-hint: "[--scope <token>] [--tag <label>] [--max-file-bytes <n>] <path1>
 
 # Bulk-ingest local files into vornik RAG memory
 
+Vornik's tools are named here by their bare name (`recall`, `delegate`,
+and so on). Call them on a Vornik server this session has, in this order:
+this plugin's (`mcp__plugin_vornik-companion_vornik__recall` and so on),
+then one you added directly, then a provider's connector, such as a
+claude.ai one, only when there is no direct one. A Vornik admin connection
+(one offering `describe_installation`) is only for setting Vornik up, never
+for memory or delegation.
+
 The user wants to deposit local file content into the project's RAG
 memory at scale — the synchronous `remember()` MCP tool caps at 64 KiB
 per call and burns CLIENT tokens, so this slash command stages each
@@ -306,8 +314,20 @@ if total_bytes > SOFT_LIMIT_BYTES:
 
 url_base = os.environ.get("VORNIK_URL", "").rstrip("/")
 token = os.environ.get("VORNIK_COMPANION_TOKEN", "")
+if not token:
+    # Sign-in method (LLD 25 F4.1 A): with VORNIK_COMPANION_AUTH=signin the
+    # plugin's one resolver returns the vornikctl sign-in's current token.
+    import subprocess
+    _root = "${CLAUDE_PLUGIN_ROOT}"
+    if _root.startswith("$"):
+        _root = os.environ.get("CLAUDE_PLUGIN_ROOT", "")
+    if _root:
+        try:
+            token = subprocess.run(["bash", _root + "/scripts/vornik-auth.sh", ""], capture_output=True, text=True, timeout=30).stdout.strip()
+        except Exception:
+            token = ""
 if not url_base or not token:
-    print("error: VORNIK_URL and VORNIK_COMPANION_TOKEN must be set in this shell")
+    print("error: VORNIK_URL must be set, and either VORNIK_COMPANION_TOKEN (a companion key) or a `vornikctl companion login` sign-in with the plugin option companion_auth or VORNIK_COMPANION_AUTH set to signin")
     print("(the same env the .mcp.json plugin config uses — see contrib/claude-code-companion/README.md)")
     sys.exit(1)
 
@@ -355,7 +375,7 @@ body = {
 # The plugin names itself: Cloudflare (error 1010) refuses Python's default
 # "Python-urllib" signature, which blocked every call behind it (GitHub #628).
 # Keep the version equal to plugin.json; scripts/user_agent_test.sh checks it.
-VORNIK_UA = "vornik-companion/0.50.14 (claude-code)"
+VORNIK_UA = "vornik-companion/0.52.0 (claude-code)"
 req = urllib.request.Request(
     url,
     data=json.dumps(body).encode("utf-8"),
@@ -422,6 +442,6 @@ output and report back to the user with:
   otherwise the SessionStart hook will surface the ingest digest next
   time).
 
-Do NOT call `mcp__plugin_vornik-companion_vornik__delegate` again. The bash already did it; a
+Do NOT call the `delegate` tool again. The bash already did it; a
 second call would duplicate the task. If the bash output starts with
 `error:`, surface the error verbatim and stop.

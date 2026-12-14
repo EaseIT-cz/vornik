@@ -106,6 +106,13 @@ type MyAccountData struct {
 	// number that drifts from the one the service enforces, and the drift
 	// shows as a page promising ten minutes for a code expired in five.
 	LinkCodeTTLMinutes int
+	// OAuthEnabled shows the Connected apps panel; ConnectedApps are the
+	// OAuth grants of the user's live connector keys (GitHub #673 slice 4b2).
+	OAuthEnabled  bool
+	ConnectedApps []api.CompanionOAuthGrantRow
+	// ConnectorKeys are the member's connector keys with the repo scope
+	// each falls back to; the member may change it (GitHub #1032).
+	ConnectorKeys []connectorKeyRow
 }
 
 // myIdentityRow is one binding, rendered with the vocabulary a person
@@ -152,7 +159,13 @@ func (s *Server) MyAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	userID := s.sessionUser(r)
 	if userID == "" {
-		http.Error(w, "sign in to see your account", http.StatusUnauthorized)
+		msg := "sign in to see your account"
+		if requestCarriesAPIKey(r) {
+			// GitHub #1089 proposal 6: the person is authenticated, with a
+			// key; say why this page still refuses them.
+			msg = "This request used an API key. Your account page needs a browser session: sign in with your browser."
+		}
+		http.Error(w, msg, http.StatusUnauthorized)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
@@ -266,6 +279,20 @@ func (s *Server) MyAccountAction(w http.ResponseWriter, r *http.Request) {
 		default:
 			notice = "could not claim the key: " + err.Error()
 		}
+	case strings.HasSuffix(r.URL.Path, "/oauth-revoke"):
+		if !s.companionOAuthEnabled() {
+			http.NotFound(w, r) // as the API answers while companion.oauth is off
+			return
+		}
+		s.revokeMyConnectedApp(ctx, w, r, userID)
+		return
+	case strings.HasSuffix(r.URL.Path, "/connector-repo-scope"):
+		if !s.companionOAuthEnabled() {
+			http.NotFound(w, r)
+			return
+		}
+		s.setMyConnectorRepoScope(ctx, w, r, userID)
+		return
 	case strings.HasSuffix(r.URL.Path, "/unlink"):
 		if err := s.accounts.Unlink(ctx, userID, r.FormValue("channel"), r.FormValue("externalId"), actor); err != nil {
 			notice = "could not unlink: " + err.Error()
@@ -325,5 +352,112 @@ func (s *Server) myAccountData(ctx context.Context, r *http.Request, userID stri
 	}
 	data.Display, data.Role, data.Projects = v.DisplayName, v.Role, v.Projects
 	data.Identities = s.buildMyIdentityRows(ctx, v.Identities)
+	if s.companionOAuthEnabled() {
+		data.OAuthEnabled = true
+		apps, err := api.CompanionOAuthGrantRows(ctx, s.companionOAuth, s.myConnectorKeys(ctx, userID, v.Identities), time.Now().UTC())
+		if err != nil {
+			data.Notice = "could not load your connected apps: " + err.Error()
+		}
+		data.ConnectedApps = apps
+		for _, k := range s.myConnectorKeys(ctx, userID, v.Identities) {
+			data.ConnectorKeys = append(data.ConnectorKeys, connectorKeyRow{KeyID: k.ID, Project: k.ProjectID, RepoScope: k.DefaultRepoScope})
+		}
+	}
 	return data
+}
+
+// connectorClientKind marks a member's connector key, the key slice 3b's
+// approval mints and binds to the member (api's connectorClientKind).
+const connectorClientKind = "claude-connector"
+
+// myConnectorKey loads keyID when it is a live connector key that userID
+// alone holds; nil otherwise, for every reason alike.
+func (s *Server) myConnectorKey(ctx context.Context, userID, keyID string) *persistence.APIKey {
+	if s.apiKeyRepo == nil || s.accounts == nil || keyID == "" {
+		return nil
+	}
+	k, err := s.apiKeyRepo.GetByID(ctx, keyID)
+	now := time.Now().UTC()
+	if err != nil || k == nil || k.ClientKind != connectorClientKind || k.RevokedAt != nil || (k.ExpiresAt != nil && !now.Before(*k.ExpiresAt)) {
+		return nil
+	}
+	if held, err := s.accounts.KeyHeldOnlyBy(ctx, keyID, userID); err != nil || !held {
+		return nil
+	}
+	return k
+}
+
+// myConnectorKeys are the user's live connector keys, from the api_key
+// bindings the page already loaded.
+func (s *Server) myConnectorKeys(ctx context.Context, userID string, refs []persistence.UserIdentityRef) []*persistence.APIKey {
+	var out []*persistence.APIKey
+	for _, ref := range refs {
+		if ref.Channel != "api_key" {
+			continue
+		}
+		if k := s.myConnectorKey(ctx, userID, ref.ExternalID); k != nil {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// connectorKeyRow is one of the member's connector keys on the account page.
+type connectorKeyRow struct {
+	KeyID, Project, RepoScope string
+}
+
+// setMyConnectorRepoScope changes the default repo scope of one of the
+// member's own connector keys (GitHub #1032, LLD 25 F5.4). Any other key
+// gets the same 404, so the endpoint does not say which ids are connector
+// keys.
+func (s *Server) setMyConnectorRepoScope(ctx context.Context, w http.ResponseWriter, r *http.Request, userID string) {
+	key := s.myConnectorKey(ctx, userID, r.FormValue("key_id"))
+	if key == nil {
+		http.NotFound(w, r)
+		return
+	}
+	notice := "Saved the repo scope."
+	if _, err := api.SetCompanionKeyRepoScope(ctx, s.apiKeyRepo, s.adminAuditRepo, key, r.FormValue("repo_scope"), "session:"+userID, "ui", r); err != nil {
+		notice = "Could not save the repo scope: " + err.Error()
+	}
+	http.Redirect(w, r, "/ui/account?notice="+url.QueryEscape(notice), http.StatusSeeOther)
+}
+
+// revokeMyConnectedApp revokes one app's access through one of the user's
+// connector keys. Every refusal is the same 404, so the endpoint does not
+// say which ids are connector keys, and is audited (LLD 25 slice 4b2).
+func (s *Server) revokeMyConnectedApp(ctx context.Context, w http.ResponseWriter, r *http.Request, userID string) {
+	keyID, clientID := r.FormValue("key_id"), r.FormValue("client_id")
+	key := s.myConnectorKey(ctx, userID, keyID)
+	if key == nil {
+		if s.adminAuditRepo != nil {
+			if err := s.adminAuditRepo.Insert(ctx, &persistence.AdminAuditEntry{ID: persistence.GenerateID("admaud"), Principal: "session:" + userID,
+				Source: "ui", Action: "companion.oauth.revoke_refused", Target: clientID, After: persistence.AuditDetail("key " + keyID), IP: clientIP(r), UserAgent: r.UserAgent()}); err != nil {
+				s.logger.Warn().Err(err).Str("user", userID).Msg("account: a refused Connected apps revoke could not be audited")
+			}
+		}
+		http.NotFound(w, r)
+		return
+	}
+	notice := "Nothing to revoke: that app held no live access."
+	revoked, err := api.RevokeCompanionOAuthGrant(ctx, s.companionOAuth, s.adminAuditRepo, key, clientID, "session:"+userID, "ui", r, time.Now().UTC())
+	switch {
+	case err != nil:
+		s.logger.Warn().Err(err).Str("user", userID).Msg("account: Connected apps revoke failed")
+		notice = "Could not revoke the app; try again, or ask your operator."
+	case revoked:
+		notice = "Revoked the app's access."
+	}
+	http.Redirect(w, r, "/ui/account?notice="+url.QueryEscape(notice), http.StatusSeeOther)
+}
+
+// requestCarriesAPIKey reports whether the auth middleware authenticated
+// this request with an API key. It reads the principal the middleware
+// recorded (api.RequestPrincipal: "api_key_id:…" or "api_key_sha256:…",
+// never the secret), so the console reads no credential header itself
+// (the credential-reader census, 18-security-and-tenancy.md M1b B5). It
+// only chooses a message: the page refuses the request either way.
+func requestCarriesAPIKey(r *http.Request) bool {
+	return strings.HasPrefix(api.RequestPrincipal(r.Context()), "api_key")
 }

@@ -40,13 +40,7 @@ func (s *Server) loadHome(ctx context.Context, r *http.Request, data *DashboardD
 			data.ActiveTaskCount = int(n)
 		}
 	}
-	for _, eta := range s.loadAutonomyETAs(ctx) {
-		if api.RequestAllowsProject(r, eta.ProjectID) {
-			e := eta
-			data.NextScheduled = &e
-			break
-		}
-	}
+	data.NextScheduled = s.nextScheduledFor(ctx, r)
 	if s.execRepo == nil {
 		return
 	}
@@ -120,4 +114,16 @@ func greetingFor(t time.Time) string {
 	default:
 		return "Good evening"
 	}
+}
+
+// nextScheduledFor returns the first autonomy run the request may see, or
+// nil. Home and Live share it (GitHub #1089 proposal 6).
+func (s *Server) nextScheduledFor(ctx context.Context, r *http.Request) *AutonomyProjectETA {
+	for _, eta := range s.loadAutonomyETAs(ctx) {
+		if api.RequestAllowsProject(r, eta.ProjectID) {
+			e := eta
+			return &e
+		}
+	}
+	return nil
 }

@@ -34,6 +34,9 @@ type LiveNowData struct {
 	// RefreshSeconds drives the slow re-seed backstop (F2 layers the live
 	// SSE feed on top; until then this poll keeps the grid fresh).
 	RefreshSeconds int
+	// NextScheduled is the next autonomy run the viewer may see, shown when
+	// nothing is running (GitHub #1089 proposal 6).
+	NextScheduled *AutonomyProjectETA
 }
 
 // liveNowStaleAfter — an execution whose updated_at is older than this is
@@ -105,6 +108,11 @@ func (s *Server) LiveNow(w http.ResponseWriter, r *http.Request) {
 	})
 	data.Count = len(data.Cards)
 
+	if len(data.Cards) == 0 {
+		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+		data.NextScheduled = s.nextScheduledFor(ctx, r)
+		cancel()
+	}
 	s.render(w, "live_now.html", data)
 }
 

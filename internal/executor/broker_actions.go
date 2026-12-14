@@ -52,6 +52,9 @@ func (e *brokerActionStoreError) FailureClass() string { return "broker_action_s
 // when a row could not be written or a persisted proposal could not be read;
 // a missing or invalid proposal is an outcome, stored as a terminal row.
 func (e *Executor) stageBrokerActions(ctx context.Context, task *persistence.Task, execution *persistence.Execution) error {
+	if isReplayTask(task) { // #1076: a replay stages no broker action
+		return nil
+	}
 	if e.brokerActions == nil || e.workflows == nil || execution == nil {
 		return nil
 	}
@@ -99,6 +102,9 @@ func (e *Executor) stageBrokerActions(ctx context.Context, task *persistence.Tas
 // is logged, not fatal: the startup sweep promotes staged rows of COMPLETED
 // tasks.
 func (e *Executor) promoteBrokerActions(ctx context.Context, task *persistence.Task) {
+	if isReplayTask(task) { // #1076: a replay promotes no broker action
+		return
+	}
 	if e.brokerActions == nil {
 		return
 	}

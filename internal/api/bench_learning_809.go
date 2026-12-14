@@ -16,6 +16,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -38,15 +39,62 @@ func WithBenchLearning(cfg config.BenchConfig, gate *benchlearning.Gate) ServerO
 	return func(s *Server) { s.benchConfig, s.benchGate = cfg, gate }
 }
 
+// WithBenchInstinctTicker wires the driven instinct tick (GitHub #1062 E).
+func WithBenchInstinctTicker(t benchlearning.Ticker) ServerOption {
+	return func(s *Server) { s.benchInstinctTicker = t }
+}
+
+// AdminBenchInstinctTick runs one instinct tick on a bench arm whose worker
+// is driven every N tasks (GitHub #1062 E; agent-quality benchmark design,
+// amendment 2026-12-10 #1062 E). A freeze answers 409 LEARNING_FROZEN,
+// whether it is seen before the call or lands during it.
+func (s *Server) AdminBenchInstinctTick(w http.ResponseWriter, r *http.Request) {
+	if !s.benchRoute(w, r, http.MethodPost) {
+		return
+	}
+	if s.benchConfig.Learning.InstinctEvery <= 0 {
+		respondError(w, http.StatusConflict, "INSTINCT_TICK_OFF", "bench.learning.instinct_every is 0: the instinct worker ticks on the clock on this arm")
+		return
+	}
+	if _, frozen := s.benchGate.FrozenAt(); frozen {
+		respondError(w, http.StatusConflict, "LEARNING_FROZEN", "learning is frozen for the measured pass")
+		return
+	}
+	if s.benchInstinctTicker == nil {
+		respondError(w, http.StatusServiceUnavailable, "WORKER_NOT_RUNNING", "no instinct worker is wired on this daemon")
+		return
+	}
+	rep, err := s.benchInstinctTicker(r.Context())
+	switch {
+	case errors.Is(err, benchlearning.ErrNotLeader):
+		respondError(w, http.StatusServiceUnavailable, "NOT_LEADER", err.Error())
+		return
+	case errors.Is(err, benchlearning.ErrWorkerNotRunning):
+		respondError(w, http.StatusServiceUnavailable, "WORKER_NOT_RUNNING", err.Error())
+		return
+	case err != nil:
+		respondError(w, http.StatusInternalServerError, "INSTINCT_TICK_FAILED", err.Error())
+		return
+	}
+	if !rep.Ran {
+		respondError(w, http.StatusConflict, "LEARNING_FROZEN", "learning was frozen before the tick ran")
+		return
+	}
+	respondJSON(w, http.StatusOK, rep)
+}
+
 // benchLearnedState is the learned-state route's answer.
 type benchLearnedState struct {
-	TriggerEnabled bool                `json:"trigger_enabled"`
-	Auto           bool                `json:"auto"`
-	Frozen         bool                `json:"frozen"`
-	FrozenAt       *time.Time          `json:"frozen_at,omitempty"`
-	Instincts      []benchInstinct     `json:"instincts"`
-	Promoted       []benchPromotedCand `json:"promoted"`
-	SHA256         string              `json:"sha256"`
+	TriggerEnabled bool `json:"trigger_enabled"`
+	Auto           bool `json:"auto"`
+	// InstinctEvery is bench.learning.instinct_every (GitHub #1062 E),
+	// outside the hash like the two switches above.
+	InstinctEvery int                 `json:"instinct_every"`
+	Frozen        bool                `json:"frozen"`
+	FrozenAt      *time.Time          `json:"frozen_at,omitempty"`
+	Instincts     []benchInstinct     `json:"instincts"`
+	Promoted      []benchPromotedCand `json:"promoted"`
+	SHA256        string              `json:"sha256"`
 	// Candidates is every healing candidate with its trigger and status, for
 	// the autopilot to follow its own trigger; it is not in the hash.
 	Candidates []benchCandidate `json:"candidates"`
@@ -121,7 +169,8 @@ func (s *Server) AdminBenchLearnedState(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	st := benchLearnedState{TriggerEnabled: s.benchConfig.Learning.Trigger.Enabled, Auto: s.benchConfig.Learning.Auto,
-		Instincts: []benchInstinct{}, Promoted: []benchPromotedCand{}, Candidates: []benchCandidate{}, Triggers: []benchTrigger{}}
+		InstinctEvery: s.benchConfig.Learning.InstinctEvery,
+		Instincts:     []benchInstinct{}, Promoted: []benchPromotedCand{}, Candidates: []benchCandidate{}, Triggers: []benchTrigger{}}
 	if at, frozen := s.benchGate.FrozenAt(); frozen {
 		st.Frozen, st.FrozenAt = true, &at
 	}

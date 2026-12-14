@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -48,8 +49,10 @@ const (
 )
 
 type agentAdminService struct {
-	c         *Container
-	renderer  *agentadmin.Renderer
+	c *Container
+	// renderer holds the templates and recipe catalogue; a config reload
+	// swaps it (design §19.14.12, GitHub #1060). Read it through rend().
+	renderer  atomic.Pointer[agentadmin.Renderer]
 	devices   *approverdevice.Service
 	grants    persistence.AgentGrantRepository
 	requests  persistence.ApproverDeviceRepository
@@ -141,9 +144,7 @@ func (c *Container) agentAdmin() *agentAdminService {
 	}
 	// A connector the device will not offer says why, once per build
 	// (design §19.14.8 item 4).
-	for name, why := range r.Catalogue().Demoted() {
-		c.Logger.Warn().Str("recipe", name).Str("reason", why).Msg("agent admin: a connector is not offered on the device")
-	}
+	c.logDemotedConnectors(r)
 	devices := c.approverDeviceService()
 	engine := c.newProposalApplier()
 	if devices == nil || engine == nil {
@@ -156,9 +157,10 @@ func (c *Container) agentAdmin() *agentAdminService {
 		}
 		return nil
 	}
-	s := &agentAdminService{c: c, renderer: r, devices: devices, grants: c.repos.AgentGrants,
+	s := &agentAdminService{c: c, devices: devices, grants: c.repos.AgentGrants,
 		requests: c.repos.ApproverDevices, proposals: c.repos.Proposals, engine: engine,
 		configDir: filepath.Dir(c.ConfigPath), configsDir: configsDir, now: time.Now}
+	s.setRenderer(r)
 	devices.RegisterEffect(persistence.ApprovalKindWideningChange, s.applyApproved)
 	devices.RegisterOnReject(persistence.ApprovalKindWideningChange, s.rejectApproved)
 	devices.RegisterTerminalObserver(persistence.ApprovalKindWideningChange, s.recordApprovalNotification)
@@ -398,7 +400,7 @@ func (s *agentAdminService) doVerb(ctx context.Context, key *persistence.APIKey,
 	if err != nil {
 		return AgentAdminResult{}, err
 	}
-	ch, err := s.renderer.Render(st, verb, input)
+	ch, err := s.rend().Render(st, verb, input)
 	if err != nil {
 		return AgentAdminResult{}, err
 	}
@@ -1189,7 +1191,7 @@ func (s *agentAdminService) reRender(ctx context.Context, r persistence.AgentApp
 	if err != nil {
 		return "", err
 	}
-	ch, err := s.renderer.Render(st, doc.Verb, doc.Input)
+	ch, err := s.rend().Render(st, doc.Verb, doc.Input)
 	if err != nil || ch.Class != agentadmin.Widening || ch.Slot != nil {
 		// Refused (the agent reads why on its next call), or inert, which
 		// the refusal makes impossible: the sum exceeded the ceiling in

@@ -70,7 +70,11 @@
                 {{if .Triggers}}
                 <form method="post" action="/ui/admin/blackbox/triggers/bulk-dismiss"
                       data-confirm="Dismiss the selected triggers? The detector will re-open new rows if the regressions persist.">
-                <div class="overflow-x-auto">
+                {{/* relative: the box is the containing block of the
+                     table's absolutely positioned sr-only labels, so it
+                     clips them (GitHub #1089: one widened a phone page to
+                     926 px). */}}
+                <div class="relative overflow-x-auto">
                     <table class="min-w-full">
                         <thead><tr class="border-b border-dark-700/60">
                             <th scope="col" class="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase tracking-wider"><input type="checkbox" data-on-click="check-all" data-name="ids" aria-label="Select all"></th>

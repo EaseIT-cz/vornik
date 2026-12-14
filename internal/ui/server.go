@@ -224,6 +224,10 @@ type ArchiveLifecycleSnapshot struct {
 
 // Server handles HTTP requests for the web UI.
 type Server struct {
+	// panelTimeout bounds each deferred project-page panel's loader in its
+	// fragment endpoint (GitHub #1088); zero means the panel's own default.
+	// A test seam: production leaves it zero.
+	panelTimeout time.Duration
 	// consoleApplyTimeout bounds a console approve-and-apply request: the
 	// control-plane hub's action handler and the MCP tools page's apply paths
 	// (GitHub #1018). Zero means the 30 s default.
@@ -256,6 +260,13 @@ type Server struct {
 	// apiKeyRepo backs /ui/projects/{id}/keys. Nil disables the
 	// page (renders 503).
 	apiKeyRepo persistence.APIKeyRepository
+
+	// companionOAuth and companionOAuthOn back the Connected apps sections
+	// (GitHub #673 slice 4b2, LLD 25). companionOAuthOn is called on every
+	// request and reads the live companion.oauth block, so turning the
+	// feature off hides every section and refuses every revoke at once.
+	companionOAuth   persistence.CompanionOAuthRepository
+	companionOAuthOn func() bool
 	// sessionUser answers "who is signed in", for the self-service
 	// /ui/account page. Nil means nobody ever is.
 	sessionUser SessionUserResolver
@@ -1103,6 +1114,20 @@ func WithWebhookEventRepository(repo persistence.WebhookEventRepository) ServerO
 // WithAPIKeyRepository wires the DB-backed API-key surface so the
 // /ui/projects/{id}/keys page can render and mutate rows. Nil leaves
 // the page rendering 503.
+// WithCompanionOAuth wires the companion OAuth store and the live switch that
+// gate the console's Connected apps sections (GitHub #673 slice 4b2).
+func WithCompanionOAuth(store persistence.CompanionOAuthRepository, enabled func() bool) ServerOption {
+	return func(s *Server) {
+		s.companionOAuth = store
+		s.companionOAuthOn = enabled
+	}
+}
+
+// companionOAuthEnabled reports whether the Connected apps sections show.
+func (s *Server) companionOAuthEnabled() bool {
+	return s.companionOAuth != nil && s.companionOAuthOn != nil && s.companionOAuthOn()
+}
+
 func WithAPIKeyRepository(repo persistence.APIKeyRepository) ServerOption {
 	return func(s *Server) {
 		s.apiKeyRepo = repo
@@ -2699,7 +2724,10 @@ func (s *Server) Handler() http.Handler {
 	// path is /tasks/<id>/events but the existing taskRouter
 	// already catches /tasks/, so dispatch via suffix match.
 
-	return withConsoleSecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	// withConsoleErrorPages renders a page load's plain-text error in the
+	// console layout (GitHub #1089); inside the security headers so the
+	// error page carries the CSP like any page.
+	return withConsoleSecurityHeaders(s.withConsoleErrorPages(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// GitHub #560 (M1b B2b): managed hosting's instance owner
 		// (tenant_admin) is refused the daemon-global authoring surfaces
 		// too, except project creation (/projects/new: the gallery and the
@@ -2720,7 +2748,7 @@ func (s *Server) Handler() http.Handler {
 				Msg("operator surface: tenant_admin allowed")
 		}
 		mux.ServeHTTP(w, r)
-	}))
+	})))
 }
 
 // uiRequireAdminMutation gates a mutating UI handler on admin scope.
@@ -3045,6 +3073,10 @@ func (s *Server) projectRouter(w http.ResponseWriter, r *http.Request) {
 		projectID := strings.TrimSuffix(path, "/setup")
 		s.ProjectSetup(w, r, projectID)
 	// /ui/projects/{id}/documents — Phase 6: list extracted_documents.
+	case r.Method == http.MethodGet && isProjectPanelPath(path):
+		// Deferred project-page panels (GitHub #1088), behind the scope gate above.
+		parts := strings.Split(path, "/")
+		s.ProjectPanel(w, r, parts[0], parts[2])
 	case r.Method == http.MethodGet && strings.HasSuffix(path, "/documents"):
 		projectID := strings.TrimSuffix(path, "/documents")
 		s.ProjectDocuments(w, r, projectID)
@@ -3421,7 +3453,9 @@ func uiFuncMap() template.FuncMap {
 		//
 		// Inputs that don't fit the prefix_…_hex shape return the
 		// input unchanged (no-op for legacy / external IDs).
-		"shortID": shortID,
+		"shortID":             shortID,
+		"taskStatusLabel":     func(s any) string { return taskStatusLabel(fmt.Sprint(s)) },
+		"proposalStatusLabel": func(s any) string { return proposalStatusLabel(fmt.Sprint(s)) },
 		// taskSummary extracts a one-line excerpt from a task
 		// payload for the task-list "Summary" column.
 		// Implementation lives in template_helpers.go.
@@ -3702,6 +3736,10 @@ func uiFuncMap() template.FuncMap {
 		// fmtUSD2 always renders with 2 decimals. Use for headline
 		// totals where alignment with budget caps matters.
 		"fmtUSD2": func(v float64) string { return fmt.Sprintf("$%.2f", v) },
+		// fmtMoney renders trading money: thousands separators and two
+		// decimals ($1,063,203.12, -$17.44, $0.00). fmtUSD's extra decimals
+		// are for sub-cent LLM costs and printed a zero as $0.00000 (#1048).
+		"fmtMoney": fmtMoney,
 		// fmtTokens renders an int64 token count with thousand
 		// separators when small, k/M shorthand above 10,000 to keep
 		// columns narrow.

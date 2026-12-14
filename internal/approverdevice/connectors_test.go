@@ -24,9 +24,13 @@ type fakeConnectorPages struct {
 	previewed []ConnectorChoice
 	signIns   []string
 	finishes  []ConnectorChoice
+	empty     bool // List offers nothing (GitHub #1060)
 }
 
 func (p *fakeConnectorPages) List(context.Context) ([]ConnectorView, error) {
+	if p.empty {
+		return nil, nil
+	}
 	return []ConnectorView{{
 		Name: "agenda", Title: "Calendar (read)", ReturnsPlain: "your events",
 		Reads:     []ConnectorRead{{Server: "calendar", Reads: "your calendar", Host: "calendar-mcp.example", Tools: []string{"calendar_list_events"}}},

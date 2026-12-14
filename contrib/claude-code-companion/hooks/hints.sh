@@ -41,7 +41,13 @@ if [[ "$MODE" == session ]]; then [[ "${3:-}" == codex ]] && CLIENT=codex; else 
 
 case "$MODE" in call | failed | prompt | session | session-start) ;; *) exit 0 ;; esac
 [[ "${VORNIK_HINTS:-}" == off ]] && exit 0
-TOKEN="${VORNIK_COMPANION_TOKEN:-${CLAUDE_PLUGIN_OPTION_COMPANION_TOKEN:-}}"
+# Sign-in method (LLD 25 F4.1 A): "signin" takes a current token from the
+# machine's `vornikctl companion login` through the one resolver.
+if [[ "${CLAUDE_PLUGIN_OPTION_COMPANION_AUTH:-${VORNIK_COMPANION_AUTH:-key}}" == "signin" ]]; then
+  TOKEN="$(bash "$(dirname "${BASH_SOURCE[0]}")/../scripts/vornik-auth.sh" signin 2>/dev/null)" || TOKEN=""
+else
+  TOKEN="${VORNIK_COMPANION_TOKEN:-${CLAUDE_PLUGIN_OPTION_COMPANION_TOKEN:-}}"
+fi
 [[ -n "$TOKEN" ]] || exit 0
 command -v jq >/dev/null 2>&1 || exit 0
 
@@ -152,7 +158,7 @@ if [[ "$MODE" == session ]]; then
   [[ "$CURRENT" =~ ^[A-Za-z0-9_-]{1,128}$ ]] || CURRENT=""
   command -v curl >/dev/null 2>&1 || exit 0
   URL="${VORNIK_URL:-${CLAUDE_PLUGIN_OPTION_VORNIK_URL:-http://localhost:8080}}"
-  VORNIK_UA="vornik-companion/0.50.14 (claude-code)"
+  VORNIK_UA="vornik-companion/0.52.0 (claude-code)"
   [[ "$CLIENT" == codex ]] && VORNIK_UA="vornik-companion/0.45.8 (codex)"
   NOW="$(date +%s 2>/dev/null)" || exit 0
 

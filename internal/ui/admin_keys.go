@@ -8,7 +8,9 @@ package ui
 // Per-project /ui/projects/{id}/keys remains the editing
 // surface; this page is read-only (no rotate / revoke /
 // create) — admin actions land on the per-project page where
-// they already exist + are tested.
+// they already exist + are tested. Its Connected apps section
+// (GitHub #673 slice 4b2) follows the same rule: every grant is
+// listed with a link to its project's page, where the revoke is.
 
 import (
 	"context"
@@ -17,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"vornik.io/vornik/internal/api"
 	"vornik.io/vornik/internal/persistence"
 )
 
@@ -31,7 +34,28 @@ type AdminKeysData struct {
 	StatusOptions []string
 	Error         string
 	Flash         string
+
+	// The Connected apps section (GitHub #673 slice 4b2): the OAuth grants of
+	// the live companion keys examined, how many keys were examined, whether
+	// the cap stopped the walk, and how many keys could not be read, so "no
+	// grants" is never "not looked".
+	OAuthEnabled      bool
+	OAuthGrants       []AdminOAuthGrant
+	OAuthKeysExamined int
+	OAuthCapped       bool
+	OAuthKeysFailed   int
 }
+
+// AdminOAuthGrant is one grant with the project its key belongs to.
+type AdminOAuthGrant struct {
+	ProjectID string
+	api.CompanionOAuthGrantRow
+}
+
+// adminOAuthKeyCap bounds the companion keys the Connected apps section
+// examines: one indexed query each, inside the page's 5-second budget. A
+// variable so a test can reach the cap.
+var adminOAuthKeyCap = 500
 
 // AdminKeysCounts summarises the row distribution so the header
 // renders "12 active · 3 revoked · 1 expired" without summing
@@ -108,6 +132,7 @@ func (s *Server) AdminKeys(w http.ResponseWriter, r *http.Request) {
 
 	projects := s.projectReg.ListProjects()
 	now := time.Now()
+	var companionKeys []*persistence.APIKey
 	for _, p := range projects {
 		if p == nil {
 			continue
@@ -121,6 +146,7 @@ func (s *Server) AdminKeys(w http.ResponseWriter, r *http.Request) {
 			data.Error = "Some projects failed to load: " + err.Error()
 			continue
 		}
+		companionKeys = append(companionKeys, liveCompanionKeys(rows, now.UTC())...)
 		for _, k := range rows {
 			if k == nil {
 				continue
@@ -145,6 +171,9 @@ func (s *Server) AdminKeys(w http.ResponseWriter, r *http.Request) {
 	sort.Slice(data.Rows, func(i, j int) bool {
 		return data.Rows[i].CreatedAt > data.Rows[j].CreatedAt
 	})
+	if s.companionOAuthEnabled() {
+		s.adminOAuthGrants(ctx, &data, companionKeys)
+	}
 
 	s.render(w, "admin_keys.html", data)
 }
@@ -273,4 +302,33 @@ func strItoa(n int) string {
 		buf[i] = '-'
 	}
 	return string(buf[i:])
+}
+
+// adminOAuthGrants fills the Connected apps section from keys, in the order
+// the page walked them (projects in registry order, keys as ListByProject
+// returns them), at most adminOAuthKeyCap of them. Each key is queried on its
+// own so one unreadable key is counted, not fatal.
+func (s *Server) adminOAuthGrants(ctx context.Context, data *AdminKeysData, keys []*persistence.APIKey) {
+	data.OAuthEnabled = true
+	if len(keys) > adminOAuthKeyCap {
+		keys, data.OAuthCapped = keys[:adminOAuthKeyCap], true
+	}
+	now := time.Now().UTC()
+	for _, k := range keys {
+		data.OAuthKeysExamined++
+		rows, err := api.CompanionOAuthGrantRows(ctx, s.companionOAuth, append([]*persistence.APIKey(nil), k), now)
+		if err != nil {
+			data.OAuthKeysFailed++
+			continue
+		}
+		for _, g := range rows {
+			data.OAuthGrants = append(data.OAuthGrants, AdminOAuthGrant{ProjectID: k.ProjectID, CompanionOAuthGrantRow: g})
+		}
+	}
+	sort.SliceStable(data.OAuthGrants, func(i, j int) bool {
+		if data.OAuthGrants[i].ProjectID != data.OAuthGrants[j].ProjectID {
+			return data.OAuthGrants[i].ProjectID < data.OAuthGrants[j].ProjectID
+		}
+		return data.OAuthGrants[i].KeyPrefix < data.OAuthGrants[j].KeyPrefix
+	})
 }

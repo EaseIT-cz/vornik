@@ -37,8 +37,9 @@ func TestCompanionMCP_Recall_CounterfactualExcludesChunks(t *testing.T) {
 	// Task carries the counterfactual block with excluded chunks.
 	cfTaskID := "task-cf-1"
 	cfTask := &persistence.Task{
-		ID:        cfTaskID,
-		ProjectID: "alpha",
+		ID:         cfTaskID,
+		ProjectID:  "alpha",
+		GoalOrigin: persistence.TaskGoalOriginCounterfactual, // #1073: a replay the engine created
 		Payload: json.RawMessage(
 			`{"context":{"counterfactual":{"excluded_chunks":["c1","c3"]}}}`,
 		),

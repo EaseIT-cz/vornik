@@ -15,6 +15,7 @@ import (
 	"vornik.io/vornik/internal/persistence/sqlite/sqlitetest"
 	"vornik.io/vornik/internal/secretstore"
 	"vornik.io/vornik/internal/storage"
+	"vornik.io/vornik/internal/version"
 )
 
 // GitHub #626 A (agent-administered Vornik design, amendment 2026-11-12):
@@ -135,11 +136,11 @@ func TestStoredCredentialsForBoot_ReadsTheStore_626(t *testing.T) {
 	configPath, db := bootFixture(t, "CHAT_KEY_626", "sk-stored")
 	boot := &config.Config{Database: db}
 
-	got := storedCredentialsForBoot(sqlitetest.Context(t), boot, configPath, []string{"CHAT_KEY_626", "ABSENT_626"})
+	got := storedCredentialsForBoot(sqlitetest.Context(t), boot, configPath, version.EditionEnterprise, []string{"CHAT_KEY_626", "ABSENT_626"})
 	require.NoError(t, got.err)
 	assert.Equal(t, map[string]string{"CHAT_KEY_626": "sk-stored"}, got.found)
 
-	none := storedCredentialsForBoot(sqlitetest.Context(t), boot, configPath, nil)
+	none := storedCredentialsForBoot(sqlitetest.Context(t), boot, configPath, version.EditionEnterprise, nil)
 	assert.Nil(t, none.found, "no names: nothing opened, nothing read")
 	assert.NoError(t, none.err)
 }
@@ -151,12 +152,12 @@ func TestStoredCredentialsForBoot_AWrongKeyReadsNothingAndSaysWhy_626(t *testing
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(keyPath, other, 0o600))
 
-	got := storedCredentialsForBoot(sqlitetest.Context(t), &config.Config{Database: db}, configPath, []string{"CHAT_KEY_626"})
+	got := storedCredentialsForBoot(sqlitetest.Context(t), &config.Config{Database: db}, configPath, version.EditionEnterprise, []string{"CHAT_KEY_626"})
 	assert.Empty(t, got.found)
 	require.Error(t, got.err)
 
 	require.NoError(t, os.Remove(keyPath))
-	got = storedCredentialsForBoot(sqlitetest.Context(t), &config.Config{Database: db}, configPath, []string{"CHAT_KEY_626"})
+	got = storedCredentialsForBoot(sqlitetest.Context(t), &config.Config{Database: db}, configPath, version.EditionEnterprise, []string{"CHAT_KEY_626"})
 	require.Error(t, got.err)
 	assert.Contains(t, got.err.Error(), "store key")
 }
@@ -172,7 +173,7 @@ func TestBootChain_APlaceholderOnlyTheStoreHoldsLoads_626(t *testing.T) {
 
 	boot, err := config.LoadBootstrapFromPath(configPath)
 	require.NoError(t, err)
-	stored := storedCredentialsForBoot(sqlitetest.Context(t), boot, configPath, boot.CredentialCandidates())
+	stored := storedCredentialsForBoot(sqlitetest.Context(t), boot, configPath, version.EditionEnterprise, boot.CredentialCandidates())
 	require.NoError(t, stored.err)
 	cfg, prov, err := config.LoadFromPathWithProvenance(configPath, config.WithCredentials(stored.found))
 	require.NoError(t, err)

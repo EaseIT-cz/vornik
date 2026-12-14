@@ -517,7 +517,7 @@ func TestAdminControlPlane_SupersededHidesRollback(t *testing.T) {
 	if !strings.Contains(body, "superseded — rollback unavailable") {
 		t.Error("expected the superseded badge on the overwritten row")
 	}
-	if got := strings.Count(body, "↩ Rollback"); got != 1 {
+	if got := strings.Count(body, ">Rollback</button>"); got != 1 {
 		t.Errorf("expected exactly 1 rollback button (superseded row's hidden), got %d", got)
 	}
 }
@@ -552,7 +552,7 @@ func TestAdminControlPlane_DisjointTargetsKeepBothRollbacks(t *testing.T) {
 	if strings.Contains(body, "superseded") {
 		t.Error("disjoint targets must not trigger the superseded badge")
 	}
-	if got := strings.Count(body, "↩ Rollback"); got != 2 {
+	if got := strings.Count(body, ">Rollback</button>"); got != 2 {
 		t.Errorf("expected both rollback buttons (disjoint targets), got %d", got)
 	}
 }
@@ -590,7 +590,7 @@ func TestAdminControlPlane_EqualTimestampTieBreak(t *testing.T) {
 	if !strings.Contains(body, "superseded — rollback unavailable") {
 		t.Error("expected the superseded badge on the equal-timestamp lower-ID row")
 	}
-	if got := strings.Count(body, "↩ Rollback"); got != 1 {
+	if got := strings.Count(body, ">Rollback</button>"); got != 1 {
 		t.Errorf("expected exactly 1 rollback button (tie-break top only), got %d", got)
 	}
 	if !strings.Contains(body, "tie high") {

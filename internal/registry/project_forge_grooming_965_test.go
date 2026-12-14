@@ -90,3 +90,16 @@ func TestForgeGrooming965_RemovableAndEvidence(t *testing.T) {
 		t.Fatal("only evidence_labels need a commit sha")
 	}
 }
+
+// GitHub #1050: max_reads_per_run is bounded like the other per-run caps.
+func TestForgeGrooming1050_MaxReadsPerRunRange(t *testing.T) {
+	for n, ok := range map[int]bool{0: true, 200: true, MaxGroomingCap: true, -1: false, MaxGroomingCap + 1: false} {
+		err := (ProjectForgeIssues{MaxReadsPerRun: n}).validateGrooming()
+		if ok != (err == nil) {
+			t.Errorf("max_reads_per_run %d: err %v", n, err)
+		}
+		if !ok && (err == nil || !strings.Contains(err.Error(), "max_reads_per_run")) {
+			t.Errorf("max_reads_per_run %d: refusal must name the key, got %v", n, err)
+		}
+	}
+}

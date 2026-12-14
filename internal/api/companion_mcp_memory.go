@@ -559,7 +559,11 @@ func (s *Server) companionToolRecall(ctx context.Context, key *persistence.APIKe
 	var cfExclude counterfactual.Payload
 	if taskID, ok := ctx.Value(mcp.TaskIDHeaderKey{}).(string); ok && taskID != "" && s.taskRepo != nil {
 		if t, terr := s.taskRepo.Get(ctx, taskID); terr == nil && t != nil {
-			cfExclude = counterfactual.ExtractPayload(t.Payload)
+			cfExclude = counterfactual.ForTask(t.Payload, t.GoalOrigin) // #1073
+			if cfExclude.Untrusted && s.firstUntrustedCF(taskID) {
+				s.logger.Warn().Str("task_id", taskID).Str("goal_origin", t.GoalOrigin).
+					Msg("counterfactual: a task not created by the engine carries a counterfactual block; its chunk exclusion is ignored")
+			}
 		}
 	}
 

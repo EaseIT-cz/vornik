@@ -21,6 +21,12 @@ import (
 //   - A COMPLETED terminal marked `recovery: true` is EXEMPT: reaching
 //     it via on_fail is an intentional graceful-recovery exit (e.g.
 //     dev-pipeline's checkpoint), not masking.
+//   - A system step whose on_fail equals its on_success is EXEMPT
+//     (GitHub #1052): its author routed failure exactly like success, a
+//     declared-optional enrichment such as a readability measurement or a
+//     CI fetch, and a system step does no agent work to mask. An agent
+//     step of that shape is still flagged: a one-step agent workflow with
+//     on_success and on_fail both "done" is the masking case itself.
 //   - Steps whose on_fail points at another step are followed
 //     transitively (cap depth at the step count to avoid cycles).
 //
@@ -69,19 +75,29 @@ func (h *DoctorHandlers) checkWorkflowOnFailMasking() DoctorCheck {
 func scanWorkflowOnFail(wf *registry.Workflow) []string {
 	var problems []string
 	for stepID, step := range wf.Steps {
-		if step.OnFail == "" {
+		if step.OnFail == "" || declaredOptional(step) {
 			continue
 		}
 		target, masked := resolveOnFailTerminal(wf, step.OnFail, len(wf.Steps)+1)
 		if !masked {
 			continue
 		}
+		reach := fmt.Sprintf("%q (terminal status COMPLETED)", target)
+		if target != step.OnFail {
+			reach = fmt.Sprintf("%q, which reaches %s", step.OnFail, reach)
+		}
 		problems = append(problems, fmt.Sprintf(
-			"workflow %q step %q on_fail → %q (terminal status COMPLETED) — failures masked as success",
-			wf.ID, stepID, target,
+			"workflow %q step %q on_fail → %s — failures masked as success",
+			wf.ID, stepID, reach,
 		))
 	}
 	return problems
+}
+
+// declaredOptional reports a system step whose failure routes exactly like
+// its success (GitHub #1052).
+func declaredOptional(step registry.WorkflowStep) bool {
+	return step.Type == "system" && step.OnFail == step.OnSuccess
 }
 
 // resolveOnFailTerminal follows a target through up to maxHops chained

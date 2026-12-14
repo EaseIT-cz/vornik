@@ -610,6 +610,10 @@ type WorkflowStep struct {
 	// v1 evaluates only AFTER all legs are terminal — no early
 	// short-circuit or cancellation. See §4.3.
 	JoinPolicy string `yaml:"join_policy,omitempty"`
+	// Attempts expands into Branches at load (collaborative steps, #606).
+	Attempts *WorkflowAttempts `yaml:"attempts,omitempty"`
+	// Decide configures a `type: decide` join (collaborative steps, #606).
+	Decide *WorkflowDecide `yaml:"decide,omitempty"`
 }
 
 // WorkflowBranch is one statically-declared leg of a `parallel` fan-out
@@ -629,6 +633,9 @@ type WorkflowBranch struct {
 	// = a default single-agent leg. Must resolve to a known workflow id
 	// (validated at config-set load, cross-workflow).
 	Workflow string `yaml:"workflow,omitempty"`
+	// Model optionally runs the leg on this model instead of its role's
+	// (set by `attempts`, GitHub #606). Empty = the role's model.
+	Model string `yaml:"model,omitempty"`
 }
 
 // HasExternalSideEffects reports whether running this step mutates state
@@ -861,6 +868,7 @@ func (w *Workflow) Validate(filename string) error {
 			"a2a_call":      true,
 			"system":        true,
 			"parallel":      true,
+			"decide":        true,
 		}
 		if !validTypes[step.Type] {
 			return WorkflowValidationError{
@@ -1081,6 +1089,9 @@ func (w *Workflow) Validate(filename string) error {
 	// Cumulative fan-out load check across parallel steps on any single
 	// root-to-terminal path (parallel-fanout LLD §5). Partial approximation
 	// — the runtime N4 guard is authoritative.
+	if err := w.validateDecideSteps(filename); err != nil {
+		return err
+	}
 	if err := w.validateCumulativeFanOut(filename); err != nil {
 		return err
 	}

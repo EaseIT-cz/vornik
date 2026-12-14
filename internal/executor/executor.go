@@ -689,6 +689,16 @@ type Executor struct {
 	// 'ignored'. Zero value = off (advisory only), so behaviour is unchanged
 	// unless an operator opts in via instinct.consumers.auto_apply.
 	instinctAutoApply autoApplyConfig
+
+	// instinctRetryExploration gates retry exploration (GitHub #1062 A):
+	// a candidate lesson with fix text shown, or withheld by the holdout,
+	// on a step retry. exploredShown remembers which lessons were already
+	// shown, for the first-show audit log.
+	instinctRetryExploration bool
+	// untrustedCounterfactual remembers the tasks whose ignored counterfactual
+	// block was logged (#1073), so each is logged once.
+	untrustedCounterfactual sync.Map
+	exploredShown           sync.Map
 	// apiKeyMinter mints a scoped per-task bearer key before the
 	// container starts and revokes it after the step finishes (both
 	// success and failure paths). Nil disables per-task keys — the
@@ -1048,6 +1058,16 @@ func WithInstinctPlaybooks(repo persistence.InstinctRepository, enabled bool) Op
 	return func(e *Executor) {
 		e.instinctRepo = repo
 		e.instinctPlaybooks = enabled
+	}
+}
+
+// WithInstinctRetryExploration gates retry exploration (GitHub #1062 A;
+// instinct layer design, amendment 2026-12-09 #1062 A). The container passes
+// instinct.enabled AND instinct.consumers.retry_exploration; off, no step
+// retry reads or writes anything and every prompt is unchanged.
+func WithInstinctRetryExploration(enabled bool) Option {
+	return func(e *Executor) {
+		e.instinctRetryExploration = enabled
 	}
 }
 
@@ -1416,9 +1436,14 @@ func (e *Executor) AddCompletionObserver(n CompletionNotifier) {
 // configured notifier (warning when none is set and warnIfUnset), then every
 // observer.
 func (e *Executor) notifyCompletion(ctx context.Context, task *persistence.Task, success bool, msg string, warnIfUnset bool) {
-	if e.notifier != nil {
+	// #1076: a replay notifies no chat channel. The observers still run:
+	// they release in-process waiters and push only to a client that
+	// registered for this task, which no engine replay has (review 7b8b).
+	switch {
+	case isReplayTask(task):
+	case e.notifier != nil:
 		e.notifier.NotifyTaskCompleted(ctx, task, success, msg)
-	} else if warnIfUnset {
+	case warnIfUnset:
 		e.logger.Warn().Str("task_id", task.ID).Msg("no completion notifier configured — skipping notification")
 	}
 	e.completionObserversMu.RLock()
@@ -2606,12 +2631,12 @@ func (e *Executor) runExecution(ctx context.Context, task *persistence.Task, exe
 		// Create an isolated worktree for this task so parallel executions
 		// don't share the working tree. Each attempt gets a fresh worktree
 		// branched from HEAD; on success the branch is merged back.
-		wt, wtErr := createWorktree(ctx, projectDir, task.ID, e.logger)
+		wt, wtErr := createWorktreeAt(ctx, projectDir, task.ID, attemptBase(task), e.logger)
 		if wtErr != nil {
 			// Branch or directory may exist from a paused/interrupted prior run.
 			// Remove it and retry once.
 			removeWorktree(ctx, projectDir, worktreePath(projectDir, task.ID), task.ID, e.logger)
-			wt, wtErr = createWorktree(ctx, projectDir, task.ID, e.logger)
+			wt, wtErr = createWorktreeAt(ctx, projectDir, task.ID, attemptBase(task), e.logger)
 		}
 		if wtErr != nil {
 			workspaceErr = newWorkspaceUnavailable("create the task's worktree", projectDir, wtErr)
@@ -2657,7 +2682,8 @@ func (e *Executor) runExecution(ctx context.Context, task *persistence.Task, exe
 		}
 		var mergeErr error
 		unlockCleanup := e.wsLock().Lock(task.ProjectID)
-		if success {
+		switch {
+		case success && !noMergeBack(task) && !isReplayTask(task):
 			mergeErr = mergeWorktree(cleanupCtx, projectDir, plan.worktreeDir, task.ID, backlogFile, e.backlogLock(task.ProjectID), e.logger)
 			if mergeErr != nil {
 				// Pin the work to a ref no retry, prune or doctor fix
@@ -2673,7 +2699,21 @@ func (e *Executor) runExecution(ctx context.Context, task *persistence.Task, exe
 				e.metrics.RecordMergeBackPreserved(task.ProjectID, mbe.preserved, mbe.pinErr)
 				mergeErr = mbe
 			}
-		} else {
+		case success && isReplayTask(task):
+			// A counterfactual replay that succeeded: its worktree is
+			// discarded, never merged into the project (#1076).
+			removeWorktree(cleanupCtx, projectDir, plan.worktreeDir, task.ID, e.logger)
+			discardFailedTaskResidue(cleanupCtx, projectDir, backlogFile, task.ID, task.ProjectID, e.metrics, e.logger)
+			e.countReplayRefused("merge")
+		case noMergeBack(task):
+			// An `attempts` child that succeeded: its candidate was harvested
+			// when its step ended; its worktree is discarded, never merged,
+			// and its residue (backlog deposits included) is not checkpointed
+			// (collaborative-steps design §2.2a, #606).
+			removeWorktree(cleanupCtx, projectDir, plan.worktreeDir, task.ID, e.logger)
+			discardFailedTaskResidue(cleanupCtx, projectDir, backlogFile, task.ID, task.ProjectID, e.metrics, e.logger)
+			e.metrics.RecordAttemptWorktreeDiscarded(task.ProjectID)
+		default:
 			removeWorktree(cleanupCtx, projectDir, plan.worktreeDir, task.ID, e.logger)
 			// Discard the failed task's non-worktree tracked-file residue
 			// (the backlog marker is left for honest checkpointing). Design §4.2.
@@ -2829,7 +2869,7 @@ retryLoop:
 			if useWorktrees {
 				removeWorktree(ctx, projectDir, plan.worktreeDir, task.ID, e.logger)
 				plan.worktreeDir = ""
-				wt, wtErr := createWorktree(ctx, projectDir, task.ID, e.logger)
+				wt, wtErr := createWorktreeAt(ctx, projectDir, task.ID, attemptBase(task), e.logger)
 				if wtErr != nil {
 					// The failed attempt's worktree is already removed; discard
 					// its tracked-file residue as cleanupWorktree(false) would

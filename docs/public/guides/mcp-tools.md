@@ -3,7 +3,7 @@ sources:
     - path: internal/registry/project.go
       sha256: 2a0aba9dca658577e6a8f0fd2e811518cbc24e98cf11d88b7d64b37ae2044e40
     - path: internal/mcp/client.go
-      sha256: c83b3aafab0ad14229d76879a35fef9aa3dea8f02dabbee099c54738a60aacea
+      sha256: fc7fd5f4b48a41f5eb4380136ba4d97955d9fee05f90dda8bf5ab227845e538e
     - path: internal/mcp/ratelimit.go
       sha256: 19ad0c64e2abd9d25e95971e1ba5e3cfe91f34852edeca6e4f9c70825b2e901d
     - path: internal/cli/mcp.go

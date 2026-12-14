@@ -56,6 +56,10 @@ type TaskRun struct {
 	// repeat had none, or when the manifest's CallFailuresExamined is false.
 	UpstreamErrors  map[string]int `json:"upstreamErrors,omitempty"`
 	OtherCallErrors map[string]int `json:"otherCallErrors,omitempty"`
+	// LearningActs is what learning did in this run, by kind (GitHub #1062
+	// D); LearningActsExamined says it was read. Unexamined is never zero.
+	LearningActs         map[string]int `json:"learningActs,omitempty"`
+	LearningActsExamined bool           `json:"learningActsExamined,omitempty"`
 	// ClearCommit is the workspace commit that removed this repeat's targets
 	// before it ran; TargetsProduced is, per target, whether it existed at
 	// the workspace HEAD afterwards (benchmark LLD §12.23).

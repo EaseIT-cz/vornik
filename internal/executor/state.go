@@ -124,6 +124,13 @@ type executionState struct {
 	// window (the wake path reads but never mutates it). Nil for every
 	// non-parallel execution.
 	ParallelJoin *ParallelJoinState `json:"parallelJoin,omitempty"`
+	// ParallelBase is what a decide join needs from the fan-out: the base
+	// commit every branch started from and each branch's model
+	// (collaborative steps, #606). Unlike ParallelJoin it is NOT cleared on
+	// resume, because the join runs after the resume; a new fan-out (a
+	// parent retry) replaces it, so it never carries an earlier attempt's
+	// base commit.
+	ParallelBase *ParallelBaseState `json:"parallelBase,omitempty"`
 	// StepHandoffs is, per succeeded agent step, the harvested output entries
 	// that step handed to the next one (the tagged plan.stepOutputArtifacts).
 	// The live handoff is in memory; this copy exists so an automatic resume
@@ -153,6 +160,16 @@ type ParallelJoinState struct {
 	// BranchIDs are the declared branch ids, in workflow order (lets the
 	// resume-time telemetry name legs).
 	BranchIDs []string `json:"branchIds,omitempty"`
+}
+
+// ParallelBaseState is recorded when a parallel step fans out (#606).
+type ParallelBaseState struct {
+	StepID     string   `json:"stepId"`
+	Attempt    int      `json:"attempt"`
+	BaseCommit string   `json:"baseCommit,omitempty"`
+	BranchIDs  []string `json:"branchIds,omitempty"`
+	Models     []string `json:"models,omitempty"` // per branch; "" = the role's
+	Role       string   `json:"role,omitempty"`   // the branches' role (the decide container's image)
 }
 
 // defaultResumeIOTimeout bounds Resume's database calls, which run under e.mu

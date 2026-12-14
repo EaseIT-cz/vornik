@@ -200,7 +200,11 @@ func (e *Executor) effectiveRoleModelForTask(task *persistence.Task, roleConfig 
 		if override := operatorModelOverride(task.Payload, roleConfig.Name); override != "" {
 			return override
 		}
-		if override := counterfactual.ExtractPayload(task.Payload).ResolveModel(roleConfig.Name); override != "" {
+		// An `attempts` branch runs every agent step on its model (#606).
+		if m := taskModel(task.Payload); m != "" {
+			return m
+		}
+		if override := e.counterfactualFor(task).ResolveModel(roleConfig.Name); override != "" {
 			return override
 		}
 	}
@@ -915,11 +919,8 @@ func (e *Executor) executeAgentStep(ctx context.Context, task *persistence.Task,
 			// than forming a second validation tier beside it. opts carries
 			// the schema this step's model was actually handed.
 			if len(result) > 0 {
-				var effective *registry.OutputSchema
-				if opts != nil {
-					effective = opts.EffectiveSchema
-				}
-				if msg := e.checkOutputContract(result, step.Role, contractRole.RequiredOutputKeys, effective); msg != "" {
+				required, effective := outputContract(contractRole.RequiredOutputKeys, opts)
+				if msg := e.checkOutputContract(result, step.Role, required, effective); msg != "" {
 					return "", nil, fmt.Errorf("%s", msg)
 				}
 			}
@@ -1064,7 +1065,16 @@ func (e *Executor) executeAgentStep(ctx context.Context, task *persistence.Task,
 		if shellTO := perCallTimeoutForStep(timeout, defaultAgentShellTimeout); shellTO > 0 {
 			extraEnv["VORNIK_SHELL_TIMEOUT"] = strconv.Itoa(int(shellTO.Seconds()))
 		}
-		minted, keyErr := e.injectPerTaskKey(ctx, task.ProjectID, task.ID, extraEnv)
+		// A decide step calls no model and runs branch-written code: no key
+		// (collaborative-steps design §2.2, #606); startContainer scrubs the
+		// rest of its environment.
+		if opts != nil && opts.Decide != nil {
+			extraEnv[decideModeEnv] = decideModeValue
+		}
+		minted, keyErr := false, error(nil)
+		if opts == nil || opts.Decide == nil {
+			minted, keyErr = e.injectPerTaskKey(ctx, task.ProjectID, task.ID, extraEnv)
+		}
 		if keyErr != nil {
 			// GitHub #352: never start an agent on the static (possibly
 			// upstream) credential. Retried like any infrastructure error.
@@ -1320,11 +1330,8 @@ func (e *Executor) executeAgentStep(ctx context.Context, task *persistence.Task,
 		// opts.EffectiveSchema — the schema the model was handed, which for a
 		// pinned_case_validation verifier carries the producer's ids and is
 		// nil on a recovery hop; the required-keys half is unaffected by it.
-		var effective *registry.OutputSchema
-		if opts != nil {
-			effective = opts.EffectiveSchema
-		}
-		if msg := e.checkOutputContract(rawResultBytes, step.Role, contractRole.RequiredOutputKeys, effective); msg != "" {
+		required, effective := outputContract(contractRole.RequiredOutputKeys, opts)
+		if msg := e.checkOutputContract(rawResultBytes, step.Role, required, effective); msg != "" {
 			// A result the agent cut short on its own stop (a budget tripwire,
 			// the iteration cap) leads with that cause and carries it, so the
 			// task class comes from the stop (GitHub #984).
@@ -2280,6 +2287,11 @@ func (e *Executor) startContainer(ctx context.Context, task *persistence.Task, e
 		}
 	}
 
+	// A decide step's container gets an allowlisted environment only (#606).
+	if envVars[decideModeEnv] == decideModeValue {
+		envVars = decideEnv(envVars)
+	}
+
 	// Build container config
 	config := &runtime.ContainerConfig{
 		Image:          image,
@@ -2790,7 +2802,9 @@ func (e *Executor) recordLearnedBudgetApplication(
 	if e == nil || e.instinctRepo == nil {
 		return
 	}
-	if instinctID == "" {
+	// A replay teaches nothing: its budget comes from the instinct as in the
+	// original run, but no application is recorded (GitHub #1077).
+	if instinctID == "" || isReplayTask(task) {
 		return
 	}
 	taskID := ""
@@ -3128,7 +3142,7 @@ func (e *Executor) applyTokenLimits(envVars map[string]string, effectiveModel st
 	if roleConfig.ContextSize > 0 {
 		envVars["VORNIK_LLM_CONTEXT_SIZE"] = strconv.Itoa(roleConfig.ContextSize)
 	}
-	if cfBudget := counterfactual.ExtractPayload(task.Payload).Budget; cfBudget.MaxTokens > 0 {
+	if cfBudget := e.counterfactualFor(task).Budget; cfBudget.MaxTokens > 0 {
 		current, _ := strconv.Atoi(envVars["VORNIK_LLM_MAX_TOKENS"])
 		if current == 0 || cfBudget.MaxTokens < current {
 			envVars["VORNIK_LLM_MAX_TOKENS"] = strconv.Itoa(cfBudget.MaxTokens)

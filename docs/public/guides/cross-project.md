@@ -1,9 +1,9 @@
 ---
 sources:
     - path: internal/executor/call_project.go
-      sha256: 6f16a913e2d39f7fd81a172d191a5a1446b9bf6699b8d0bceba5f4462c636918
+      sha256: 4ad93893871e37829428dbf13c5f1233ce958cfc0ff97a669aa7c06c5ab96dd5
     - path: internal/executor/spawn_project.go
-      sha256: fed907c336c2bc4dabdd7e2c2c0b519dff998d51e7a2673694fc79593135c8ed
+      sha256: c0883d482d72a4204a3c76e85e62a4ed62a74b4729122713e679b1c7b2a467b8
     - path: internal/executor/a2a_call.go
       sha256: 5343e2603af04b4108b5c0f352dd1a584c662d723a016f2f14464d946a424232
     - path: internal/registry/project.go

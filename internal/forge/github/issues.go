@@ -107,6 +107,12 @@ func (p *Provider) ListIssues(ctx context.Context, repo string, f forge.IssueFil
 		return out, err
 	}
 	q := url.Values{"state": {f.State}, "page": {strconv.Itoa(f.Page)}, "per_page": {strconv.Itoa(f.PerPage)}}
+	if f.Sort != "" {
+		q.Set("sort", f.Sort) // GitHub #1046
+	}
+	if f.Direction != "" {
+		q.Set("direction", f.Direction)
+	}
 	if len(f.Labels) > 0 {
 		q.Set("labels", strings.Join(f.Labels, ","))
 	}

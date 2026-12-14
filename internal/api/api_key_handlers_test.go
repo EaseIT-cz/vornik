@@ -150,6 +150,8 @@ func (m *memAPIKeyRepo) UpdateAllowPush(_ context.Context, id string, allowed bo
 	return persistence.ErrAPIKeyNotFound
 }
 
+func (*memAPIKeyRepo) UpdateDefaultRepoScope(context.Context, string, string) error { return nil }
+
 func (m *memAPIKeyRepo) RevokeByName(_ context.Context, name string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

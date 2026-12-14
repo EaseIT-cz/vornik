@@ -23,8 +23,8 @@ var daemonOpsCredsConfig string
 // prints to a pipe only, never to a terminal.
 var daemonOpsCredsCmd = &cobra.Command{
 	Use:   "operations-credentials",
-	Short: "Print the managed operations URL and admin keys, for the idle gate",
-	Long: `Print, from a managed instance's config file, the operations listener's
+	Short: "Print the operations URL and admin keys of a managed or marketplace instance, for the idle gate",
+	Long: `Print, from a managed or marketplace instance's config file, the operations listener's
 URL and its current and previous instance_admin keys, one per line:
 
   url=http://<hosting.operations_address>
@@ -63,8 +63,11 @@ func runDaemonOperationsCredentials(cmd *cobra.Command, path string) error {
 	if err != nil {
 		return fmt.Errorf("read %s: %w", path, err)
 	}
-	if config.GetYAMLString(content, "hosting.mode") != config.HostingModeManaged {
-		return fmt.Errorf("%s is not a managed instance's config (hosting.mode is not %q)", path, config.HostingModeManaged)
+	// Managed, and the marketplace image's loopback listener (GitHub #1099,
+	// design 18 M4); the same HostingConfig predicate the daemon uses to
+	// create the listener.
+	if !(config.HostingConfig{Mode: config.GetYAMLString(content, "hosting.mode")}).OperationsListener() {
+		return fmt.Errorf("%s is not a managed or marketplace instance's config (hosting.mode is neither %q nor %q)", path, config.HostingModeManaged, config.HostingModeMarketplace)
 	}
 	addr := config.GetYAMLString(content, "hosting.operations_address")
 	if addr == "" {

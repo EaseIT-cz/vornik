@@ -141,19 +141,8 @@ func LearnedRemediationsForWorkflow(ctx context.Context, repo LearnedRemediation
 		if in == nil {
 			continue
 		}
-		tr := learnedTrigger{}
-		if len(in.Trigger) > 0 {
-			// A malformed trigger just means we can't match it — skip
-			// rather than error, so one bad row never blanks the overlay.
-			_ = json.Unmarshal(in.Trigger, &tr)
-		}
-		if tr.ErrorClass != class {
-			continue
-		}
-		if role != "" && tr.Role != "" && tr.Role != role {
-			continue
-		}
-		if workflow != "" && tr.TaskType != "" && tr.TaskType != workflow {
+		tr, ok := matchLearned(in, class, role, workflow)
+		if !ok {
 			continue
 		}
 		out = append(out, LearnedRemediation{
@@ -181,4 +170,58 @@ func LearnedRemediationsForWorkflow(ctx context.Context, repo LearnedRemediation
 		out = out[:limit]
 	}
 	return out, nil
+}
+
+// matchLearned reports whether a recovery instinct's trigger matches the
+// failure: same error class, and role and workflow when both sides name
+// one. A malformed trigger just means no match, so one bad row never blanks
+// a lookup.
+func matchLearned(in *persistence.Instinct, class, role, workflow string) (learnedTrigger, bool) {
+	tr := learnedTrigger{}
+	if len(in.Trigger) > 0 {
+		_ = json.Unmarshal(in.Trigger, &tr)
+	}
+	if tr.ErrorClass != class {
+		return tr, false
+	}
+	if role != "" && tr.Role != "" && tr.Role != role {
+		return tr, false
+	}
+	if workflow != "" && tr.TaskType != "" && tr.TaskType != workflow {
+		return tr, false
+	}
+	return tr, true
+}
+
+// ExplorationLessonForWorkflow picks the lesson retry exploration may show
+// (GitHub #1062 A; instinct layer design, amendment 2026-12-09 #1062 A,
+// item 3): the highest-confidence recovery instinct of the project that
+// matches the failure, carries fix text (distilled), is not a retry-resolved
+// lesson, and is candidate, active or promoted. Nil when none qualifies.
+func ExplorationLessonForWorkflow(ctx context.Context, repo LearnedRemediationLister, class, project, role, workflow string) (*persistence.Instinct, error) {
+	if repo == nil || class == "" || project == "" {
+		return nil, nil
+	}
+	domain := persistence.InstinctDomainRecovery
+	pid := project
+	var best *persistence.Instinct
+	for _, status := range []string{persistence.InstinctStatusCandidate, persistence.InstinctStatusActive, persistence.InstinctStatusPromoted} {
+		st := status
+		rows, err := repo.List(ctx, persistence.InstinctFilter{ProjectID: &pid, Domain: &domain, Status: &st, PageSize: 200})
+		if err != nil {
+			return nil, err
+		}
+		for _, in := range rows {
+			if in == nil || in.DistillModel == "" || persistence.IsRetryResolvedAction(in.Action) {
+				continue
+			}
+			if _, ok := matchLearned(in, class, role, workflow); !ok {
+				continue
+			}
+			if best == nil || in.Confidence > best.Confidence || (in.Confidence == best.Confidence && in.ID < best.ID) {
+				best = in
+			}
+		}
+	}
+	return best, nil
 }

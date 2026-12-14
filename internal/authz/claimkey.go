@@ -287,6 +287,27 @@ func (a *Accounts) KeyOwnerDisabled(ctx context.Context, keyID string) (bool, er
 // An UNMAPPED key reports Mapped=false — the same single indexed lookup
 // KeyOwnerDisabled costs, since deciding whether a key is mapped IS the
 // lookup.
+// KeyHeldOnlyBy reports whether userID holds the key: it has at least one
+// binding, and every binding names userID. The console's Connected apps panel
+// lists and revokes only such keys (GitHub #673 slice 4b2, LLD 25). One active
+// binding per (channel, external id) is the store's rule, so a key has one
+// owner; the "every" holds even if that rule ever loosened.
+func (a *Accounts) KeyHeldOnlyBy(ctx context.Context, keyID, userID string) (bool, error) {
+	rows, err := a.repo.ResolvePrincipalRows(ctx, keyChannel, keyID)
+	if err != nil {
+		return false, fmt.Errorf("authz: key holder: %w", err)
+	}
+	if len(rows) == 0 || userID == "" {
+		return false, nil
+	}
+	for _, r := range rows {
+		if r.UserID != userID {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 func (a *Accounts) KeyOwnerAccess(ctx context.Context, keyID string) (auth.OwnerAccess, error) {
 	rows, err := a.repo.ResolvePrincipalRows(ctx, keyChannel, keyID)
 	if err != nil {

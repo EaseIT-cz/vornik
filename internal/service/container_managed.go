@@ -48,6 +48,17 @@ func (c *Container) listenerGate() func(http.Handler) http.Handler {
 	return api.ListenerGate(c.Config.Admin.IsAdminKey, c.Logger.With().Str("component", "listener_gate").Logger())
 }
 
+// operationsServerFor is the operations listener when the hosting mode has
+// one (managed, and marketplace's loopback listener, GitHub #1099), else nil.
+// It is OperationsListener's one call site outside tests
+// (TestMarketplace1099_HostingModeSites).
+func (c *Container) operationsServerFor(mux http.Handler, realIPMW func(http.Handler) http.Handler, readTimeout, writeTimeout time.Duration) *http.Server {
+	if c.Config == nil || !c.Config.Hosting.OperationsListener() {
+		return nil
+	}
+	return newOperationsServer(c.Config.Hosting.OperationsAddress, mux, realIPMW, readTimeout, writeTimeout)
+}
+
 // newOperationsServer is managed hosting's operations listener: the same mux
 // and the same auth as the TCP root, without the listener gate, stamped as
 // the operations listener (A3).

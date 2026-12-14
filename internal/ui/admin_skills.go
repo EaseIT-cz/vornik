@@ -139,7 +139,8 @@ func (s *Server) AdminSkills(w http.ResponseWriter, r *http.Request) {
 	// (tabs) and the filtered rows — cheaper than a query per tab.
 	all, err := s.skillRepo.ListAcrossProjects(ctx, nil, adminSkillsPageLimit)
 	if err != nil {
-		data.Error = "failed to load skills"
+		s.logger.Warn().Err(err).Msg("admin skills: list failed")
+		data.Error = "Skills could not be loaded (the database did not answer in time). Reload the page."
 		s.render(w, "admin_skills.html", data)
 		return
 	}

@@ -3,7 +3,7 @@ sources:
     - path: internal/observability/metrics.go
       sha256: 234ef6f7682e18b68f3c23409f7bc920b2b90fe2615860b22f1a5cb032599b9d
     - path: internal/ui/spend.go
-      sha256: 980bdf0cec7fed8002b6187f9990b2b1b3e287ab77b41c76444c71af5abbe2a6
+      sha256: ee116bd106c4b9e5b793f4377a3353870da05a7725f1eb88adab930fe6362afb
     - path: internal/reminders/metrics.go
       sha256: 7585889dc820b2e0cd021a52d78a25533d9642ffec45d4dc56373d502df067dc
 ---

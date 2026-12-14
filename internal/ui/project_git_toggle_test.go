@@ -104,8 +104,8 @@ func TestProjectGitToggle_Enable(t *testing.T) {
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("status: want 303, got %d (body=%s)", rec.Code, rec.Body.String())
 	}
-	if loc := rec.Header().Get("Location"); loc != "/ui/projects/gp?git_enabled=1" {
-		t.Errorf("redirect Location=%q, want /ui/projects/gp?git_enabled=1", loc)
+	if loc := rec.Header().Get("Location"); loc != "/ui/projects/gp/settings?git_enabled=1" {
+		t.Errorf("redirect Location=%q, want /ui/projects/gp/settings?git_enabled=1", loc)
 	}
 	if !reg.GetProject("gp").Git.Enabled {
 		t.Errorf("Git.Enabled should be true after enable toggle")
@@ -138,8 +138,8 @@ func TestProjectGitToggle_Disable(t *testing.T) {
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("status: want 303, got %d (body=%s)", rec.Code, rec.Body.String())
 	}
-	if loc := rec.Header().Get("Location"); loc != "/ui/projects/gp?git_enabled=0" {
-		t.Errorf("redirect Location=%q, want /ui/projects/gp?git_enabled=0", loc)
+	if loc := rec.Header().Get("Location"); loc != "/ui/projects/gp/settings?git_enabled=0" {
+		t.Errorf("redirect Location=%q, want /ui/projects/gp/settings?git_enabled=0", loc)
 	}
 	if reg.GetProject("gp").Git.Enabled {
 		t.Errorf("Git.Enabled should be false after disable toggle")
@@ -167,7 +167,7 @@ func TestProjectGitToggle_IdempotentNoOp(t *testing.T) {
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("status: want 303, got %d (body=%s)", rec.Code, rec.Body.String())
 	}
-	if loc := rec.Header().Get("Location"); loc != "/ui/projects/gp?git_enabled=1" {
+	if loc := rec.Header().Get("Location"); loc != "/ui/projects/gp/settings?git_enabled=1" {
 		t.Errorf("redirect Location=%q, want git_enabled=1", loc)
 	}
 	if rl.calls != 0 {

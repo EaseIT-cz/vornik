@@ -176,15 +176,15 @@ func (s *Server) CompanionGrant(w http.ResponseWriter, r *http.Request) {
 	req.ProjectID = strings.TrimSpace(req.ProjectID)
 	req.ClientKind = strings.TrimSpace(req.ClientKind)
 	req.SessionLabel = strings.TrimSpace(req.SessionLabel)
-	req.DefaultRepoScope = strings.TrimSpace(req.DefaultRepoScope)
-	// Bound the default scope to the same ceiling remember() enforces on
-	// a caller-supplied repo_scope so a stored default can never exceed
-	// what an explicit arg may carry.
-	if len(req.DefaultRepoScope) > rememberMaxRepoScopeBytes {
+	// The one repo-scope rule, shared with consent and the scope editors
+	// (CheckRepoScope, GitHub #1032).
+	scope, err := CheckRepoScope(req.DefaultRepoScope)
+	if err != nil {
 		respondError(w, http.StatusBadRequest, "VALIDATION_ERROR",
 			fmt.Sprintf("defaultRepoScope must be <= %d bytes", rememberMaxRepoScopeBytes))
 		return
 	}
+	req.DefaultRepoScope = scope
 
 	// Client kind first — cheap check, narrows further validation
 	// to known shapes.

@@ -158,6 +158,15 @@ type apiBudgetTracker struct {
 // the call-count ceiling must bound both. Only response bytes (added via
 // addBytes on success) count toward the byte ceiling.
 func (b *apiBudgetTracker) reserveCall(taskID string, seed func() (apiTaskSpend, error)) (string, bool) {
+	return b.reserveCallUpTo(taskID, maxAgentAPICallsPerTask, "", "", seed)
+}
+
+// reserveCallUpTo is reserveCall with a call ceiling of its own and, when
+// what is set, a refusal naming that budget and how to raise it (hint): the
+// forge read budget's ceiling is max(100, forge.issues.max_reads_per_run),
+// resolved from the project's config on every call (GitHub #1050). The byte
+// ceiling is the same for every caller.
+func (b *apiBudgetTracker) reserveCallUpTo(taskID string, callLimit int, what, hint string, seed func() (apiTaskSpend, error)) (string, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.seen == nil {
@@ -183,10 +192,13 @@ func (b *apiBudgetTracker) reserveCall(taskID string, seed func() (apiTaskSpend,
 		b.seen[taskID] = sp
 	}
 	sp.lastUsed = time.Now()
-	if sp.calls >= maxAgentAPICallsPerTask {
+	if sp.calls >= callLimit {
+		if what != "" {
+			return fmt.Sprintf("%s exhausted (%d calls%s)", what, callLimit, hint), false
+		}
 		return fmt.Sprintf(
 			"per-task API call budget exhausted (%d calls); no further query_api/list_apis calls will run for this task.",
-			maxAgentAPICallsPerTask,
+			callLimit,
 		), false
 	}
 	if sp.bytes >= maxAgentAPIBytesPerTask {

@@ -475,7 +475,6 @@ func (w *Wizard) Converse(ctx context.Context, sessionID, operatorID, userMessag
 	w.recordUsage(ctx, resp, session.ID, originalRole, nil)
 	if retryResp != nil {
 		w.recordUsage(ctx, retryResp, session.ID, RoleAutomationComposer, nil)
-		resp = retryResp
 	}
 	envelope = arbitratedEnvelope
 

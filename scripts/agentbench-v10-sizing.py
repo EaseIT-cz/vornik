@@ -7,12 +7,15 @@ as v9 derived its sigmaD. Endpoints: finish (journal succeeded) and pass
 import json, glob, math, statistics as st, sys
 from collections import defaultdict
 cal_dir, measure, twox2 = sys.argv[1], sys.argv[2], sys.argv[3]
-mids = {t["id"] for t in json.load(open(measure))}
+with open(measure) as fh:
+    mids = {t["id"] for t in json.load(fh)}
 def runs(globpat):
     r = defaultdict(list)
     for f in sorted(glob.glob(globpat)):
         if f.endswith("-tasks.json"): continue
-        for x in json.load(open(f))["taskRuns"]:
+        with open(f) as fh:
+            task_runs = json.load(fh)["taskRuns"]
+        for x in task_runs:
             r[x["taskId"]].append((int(bool(x["succeeded"])), int((x.get("acceptance") or {}).get("outcome") == "passed")))
     return r
 cal = runs(cal_dir + "/*-taskbatch-*.json")

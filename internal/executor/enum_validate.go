@@ -230,6 +230,22 @@ func (e *Executor) recordEnumViolations(role string, violations []enumViolation)
 	return enumViolationMessage(fatal, e.redactEnumValue())
 }
 
+// outputContract is what a step's result is checked against: its role's
+// required keys and the schema its model was handed. A decide step runs as
+// the attempts' role but calls no model and writes the decider's record, so
+// no role contract applies to it (GitHub #606; the arm D bench pilot 5 saw a
+// winning decision fail as a schema violation of the coder's contract).
+func outputContract(requiredKeys []string, opts *agentInputOpts) ([]string, *registry.OutputSchema) {
+	switch {
+	case opts == nil:
+		return requiredKeys, nil
+	case opts.Decide != nil:
+		return nil, nil
+	default:
+		return requiredKeys, opts.EffectiveSchema
+	}
+}
+
 // checkOutputContract runs BOTH receipt-time output checks in one place, so
 // the two sites that enforce them cannot drift apart, and returns the single
 // message describing whatever failed.

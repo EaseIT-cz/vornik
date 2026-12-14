@@ -88,7 +88,10 @@ type InboxData struct {
 	// recent-tasks window hit inboxRecentRequestsPageSize, so more
 	// requests may exist beyond what rendered. Non-silent (review-2627
 	// discipline extended to this section) — logged + surfaced as a note.
-	HasMoreRecent          bool
+	HasMoreRecent bool
+	// MoreRecent is set when more recent requests exist than the inbox
+	// shows (inboxRecentShown); the page links to Results.
+	MoreRecent             bool
 	RecentRequestsPageSize int
 
 	// WebWrites are the pending supervised web-write approvals
@@ -570,7 +573,18 @@ func (s *Server) inboxRequestCards(ctx context.Context, r *http.Request, queryID
 	sort.SliceStable(data.RecentRequests, func(i, j int) bool {
 		return data.RecentRequests[i].createdAt.After(data.RecentRequests[j].createdAt)
 	})
+	// Only the 10 most recent are shown; the rest are on Results (GitHub
+	// #1089, proposal 3: the inbox was 44,178 px on a phone). The read
+	// above keeps its cap because it also dedupes against the pinned cards.
+	if len(data.RecentRequests) > inboxRecentShown {
+		data.RecentRequests = data.RecentRequests[:inboxRecentShown]
+		data.MoreRecent = true
+	}
 }
+
+// inboxRecentShown is how many "Your requests" cards the inbox renders
+// below the pinned ones.
+const inboxRecentShown = 10
 
 // inboxRecentRequestsPageSize bounds the broader "Your requests" query
 // (task 4.4): a recent-activity window over ANY task status, in scope,

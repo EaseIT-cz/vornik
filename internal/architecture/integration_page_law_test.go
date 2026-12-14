@@ -154,6 +154,8 @@ var integrationPageListed = map[string]pageListing{
 		"asserts every returned row's status and project"},
 	"internal/persistence/repotest/broker_grant_suite.go|h.grants.List(h.ctx, persistence.BrokerGrantFilter{Namespace: persistence.BrokerGrantAllAgentNamespaces, Limit: 500, Now: h.now})": {pageOwnRowsFirst,
 		"created_at DESC; the grant is stamped with the suite's start time, so only grants this suite creates (14 createGrant calls) tie or follow it"},
+	"internal/persistence/postgres/instinct_retry_exploration_1062_integration_test.go|repo.ListPendingRecoveryApplications(ctx, 1_000_000)": {pageUnbounded,
+		"the callee replaces only limit <= 0, so every pending row of the run is listed and the test's two rows are among them"},
 	"internal/persistence/repotest/companion_push_suite.go|h.Outbox.DueTaskPushes(context.Background(), 1_000_000)": {pageUnbounded,
 		"the callee replaces only limit <= 0; the row sorts last by created_at"},
 	"internal/persistence/repotest/companion_push_suite.go|h.Outbox.DueActionPushes(context.Background(), 1_000_000)": {pageUnbounded,

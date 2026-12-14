@@ -1802,8 +1802,11 @@ type MemoryRetrievalAuditFilter struct {
 	ActorKind string // exact match — "companion:claude-code", "rest_api", "ui", "agent"
 	RepoScope string // exact match; pass "" to disable
 	Since     time.Time
-	PageSize  int
-	Offset    int
+	// ExcludeReplays drops audits of counterfactual replay tasks, for the
+	// instinct worker's retrieval pass (GitHub #1077, NotReplayTaskSQL).
+	ExcludeReplays bool
+	PageSize       int
+	Offset         int
 }
 
 // MemoryIngestAuditFilter narrows a MemoryIngestAuditRepository.List
@@ -2796,6 +2799,9 @@ type ExecutionStepOutcomeFilter struct {
 	Until        *time.Time
 	// HasTestVerdict keeps only rows with a test verdict (GitHub #954).
 	HasTestVerdict bool
+	// ExcludeReplays drops rows of counterfactual replay tasks, for the
+	// readers that learn from outcomes (GitHub #1077, NotReplayTaskSQL).
+	ExcludeReplays bool
 	PageSize       int
 	Offset         int
 }
@@ -3108,6 +3114,10 @@ const (
 	// on the absent-verdict path. Result is always "ignored" at apply time;
 	// the feedback loop grades it later when enabled.
 	InstinctSurfaceToolBudget = "tool_budget"
+	// InstinctSurfaceStepRetry is retry exploration (GitHub #1062 A): a
+	// lesson shown, or withheld by the holdout, on a shape retry or a task's
+	// re-run of a failed step.
+	InstinctSurfaceStepRetry = "step_retry"
 )
 
 // Instinct application results — what happened after surfacing.
@@ -3123,6 +3133,14 @@ const (
 	// succeeded/failed from the step's outcome — but distinguished so the
 	// feedback loop can tell auto-applied from advisory surfacings.
 	InstinctResultAutoApplied = "auto_applied"
+	// InstinctResultWithheld (GitHub #1062 A): retry exploration's holdout
+	// arm; the lesson matched but was not shown. Pending like "ignored";
+	// the resolver flips it to withheld_succeeded or withheld_failed. The
+	// scoring sums never count these literals, so the holdout only ever
+	// feeds the base-rate gate.
+	InstinctResultWithheld          = "withheld"
+	InstinctResultWithheldSucceeded = "withheld_succeeded"
+	InstinctResultWithheldFailed    = "withheld_failed"
 )
 
 // Instinct is one row of the instincts table. SupportCount /

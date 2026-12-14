@@ -48,20 +48,29 @@ func buildSlackChannels(projects []*registry.Project, vp slack.VoiceProviders, l
 		channels []*slack.Channel
 		picked   []*registry.Project
 	)
-	seenTeams := make(map[string]string)
+	// Several projects may share a team, one Slack app each (GitHub #1084):
+	// the registry keeps their channel allowlists disjoint; here, where the
+	// secrets are read, one app (one signing secret) may serve one project
+	// only, since the mux routes a shared team's events by signature.
+	type seenApp struct{ project, secret string }
+	seenTeams := make(map[string][]seenApp)
 	for _, p := range projects {
 		if !p.Slack.Enabled() {
 			continue
 		}
-		if existing, ok := seenTeams[strings.TrimSpace(p.Slack.TeamID)]; ok {
-			return nil, nil, fmt.Errorf("project %q slack: duplicate team_id %q (already configured by project %q)",
-				p.ID, p.Slack.TeamID, existing)
+		team := strings.TrimSpace(p.Slack.TeamID)
+		secret := secretstore.Value(p.Slack.SigningSecretEnv)
+		for _, other := range seenTeams[team] {
+			if secret != "" && secret == other.secret {
+				return nil, nil, fmt.Errorf("project %q slack: team_id %q is also served by project %q with the same signing secret: one Slack app can serve one project",
+					p.ID, p.Slack.TeamID, other.project)
+			}
 		}
 		ch, err := buildSlackChannelForProject(p, vp, logger)
 		if err != nil {
 			return nil, nil, err
 		}
-		seenTeams[strings.TrimSpace(p.Slack.TeamID)] = p.ID
+		seenTeams[team] = append(seenTeams[team], seenApp{project: p.ID, secret: secret})
 		channels = append(channels, ch)
 		picked = append(picked, p)
 	}

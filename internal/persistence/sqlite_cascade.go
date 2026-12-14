@@ -58,6 +58,8 @@ var SQLiteCascadeGraph = []FKEdge{
 	// api_keys (GitHub #792, migration 260)
 	{Child: "companion_key_oidc_trusts", Column: "key_id", Parent: "api_keys", Action: FKCascade},
 	// api_keys and companion_oauth_clients (GitHub #673, migration 270)
+	{Child: "companion_oauth_device_codes", Column: "key_id", Parent: "api_keys", Action: FKCascade},
+	{Child: "companion_oauth_device_codes", Column: "client_id", Parent: "companion_oauth_clients", Action: FKCascade},
 	{Child: "companion_oauth_codes", Column: "key_id", Parent: "api_keys", Action: FKCascade},
 	{Child: "companion_oauth_codes", Column: "client_id", Parent: "companion_oauth_clients", Action: FKCascade},
 	{Child: "companion_oauth_tokens", Column: "key_id", Parent: "api_keys", Action: FKCascade},

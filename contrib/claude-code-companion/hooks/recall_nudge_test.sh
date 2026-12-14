@@ -287,4 +287,30 @@ assert_silent "claims: the 4th read nudged again" "$OUT" "$RC"
 rm -f "$ALLOW/mkdir"
 ln -s "$REAL_MKDIR" "$ALLOW/mkdir"
 
+
+# --- Sign-in method (LLD 25 F4.1 A; GitHub #1024) ---------------------------
+# signin mode: no network, no vornikctl; the credential check is the key
+# file on disk (best effort). Present: the nudge fires on the 3rd call; absent:
+# silent. A vornikctl stub on the PATH must never run.
+SIH="$WORK/sihome"; mkdir -p "$SIH/bin"
+printf '#!/bin/sh\necho ran >> "%s/stub.log"\n' "$SIH" > "$SIH/bin/vornikctl"; chmod +x "$SIH/bin/vornikctl"
+run_signin() {  # like run_hook, but signin mode, no token, HOME=$SIH
+  local mode="$1" json="$2"
+  env -u VORNIK_COMPANION_TOKEN PATH="$SIH/bin:$ALLOW" HOME="$SIH" XDG_CONFIG_HOME="$SIH/.config" VORNIK_COMPANION_AUTH=signin "$BASH_BIN" "$HOOK" "$mode" < <(printf '%s' "$json")
+}
+S=$(new_sid signin-absent)
+for n in 1 2 3; do
+  OUT="$(run_signin observe "$(pre "$S" Read "$(read_in "$REPO/internal/kgx/f$n.go")")")"; RC=$?
+  assert_silent "signin, no key file, call $n" "$OUT" "$RC"
+done
+mkdir -p "$SIH/.config/vornik/companion" && echo '{"kind":"oauth"}' > "$SIH/.config/vornik/companion/default.key"
+S=$(new_sid signin-present)
+for n in 1 2; do
+  OUT="$(run_signin observe "$(pre "$S" Read "$(read_in "$REPO/internal/kgy/f$n.go")")")"; RC=$?
+  assert_silent "signin, key file, call $n" "$OUT" "$RC"
+done
+OUT="$(run_signin observe "$(pre "$S" Read "$(read_in "$REPO/internal/kgy/f3.go")")")"
+grep -q "internal/kgy" <<<"$(jq -r '.hookSpecificOutput.additionalContext' <<<"$OUT")" || fail "signin with a key file: no nudge on the 3rd call: $OUT"
+[[ ! -s "$SIH/stub.log" ]] || fail "the recall nudge started vornikctl"
+
 echo "PASS: recall-nudge.sh nudges once per subsystem on the 3rd read, yields to a recent successful recall, fails open, stays offline and keeps no content"

@@ -52,7 +52,7 @@ func newConnectorFixture(t *testing.T, edit func(recipe string) string) *connect
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.svc.renderer = r
+	f.svc.setRenderer(r)
 	f.do(agentadmin.VerbCreateProject, agentadmin.CreateProjectInput{Slug: "personal", Purpose: "Personal automations"})
 	return &connectorFixture{agentAdminFixture: f, cal: cal, pages: connectorPages{s: f.svc}}
 }
@@ -340,7 +340,7 @@ func TestConnectorConfirm_DemotedAfterPreviewIsRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.svc.renderer = r
+	f.svc.setRenderer(r)
 	out, err := f.pages.Confirm(ctx, f.device, "agenda", f.choice(""), pv.Shown, map[string][]byte{"CALENDAR_TOKEN": []byte(credCanary)})
 	if err != nil || out.Installed || out.Refused == "" {
 		t.Fatalf("outcome %+v, %v", out, err)
@@ -415,7 +415,7 @@ func TestConnectorPage_OffersAnOperatorVettedRecipe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.svc.renderer = r
+	f.svc.setRenderer(r)
 	f.do(agentadmin.VerbCreateProject, agentadmin.CreateProjectInput{Slug: "personal", Purpose: "Personal automations"})
 	views, err := pages.List(ctx)
 	if err != nil || len(views) != 1 || views[0].Name != "agenda" {

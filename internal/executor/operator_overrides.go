@@ -62,6 +62,54 @@ func ApplyFallbackModelOverride(ctx context.Context, reg fallbackSwarmResolver, 
 // a replay-free seam of its own.
 const operatorModelOverrideKey = "operator_model_override"
 
+// taskModelKey is where an `attempts` branch's model rides on its child task
+// (collaborative steps, #606): context.task_model, applied to every agent
+// step of the task. Below an operator's override, above the role's model.
+const taskModelKey = "task_model"
+
+// noMergeBackKey and baseCommitKey mark an `attempts` child (#606, design
+// §2.2a): its worktree starts at context.base_commit and is discarded,
+// never merged.
+const (
+	noMergeBackKey = "no_merge_back"
+	baseCommitKey  = "base_commit"
+	// branchRoleKey is the role a workflowless parallel branch runs in
+	// (#1067); stamped only from the fan-out.
+	branchRoleKey = "branch_role"
+)
+
+// attemptChild returns whether a task must not merge back and the commit its
+// worktree starts from.
+func attemptChild(payload json.RawMessage) (noMergeBack bool, base string) {
+	if len(payload) == 0 {
+		return false, ""
+	}
+	var m struct {
+		Context map[string]any `json:"context"`
+	}
+	if json.Unmarshal(payload, &m) != nil {
+		return false, ""
+	}
+	nmb, _ := m.Context[noMergeBackKey].(bool)
+	b, _ := m.Context[baseCommitKey].(string)
+	return nmb, b
+}
+
+// taskModel returns the task-wide model, or "".
+func taskModel(payload json.RawMessage) string {
+	if len(payload) == 0 {
+		return ""
+	}
+	var m struct {
+		Context map[string]any `json:"context"`
+	}
+	if json.Unmarshal(payload, &m) != nil {
+		return ""
+	}
+	v, _ := m.Context[taskModelKey].(string)
+	return v
+}
+
 // operatorModelOverride returns the operator-forced model for a role,
 // or "" when none is set. Defensive: a missing/malformed block yields
 // "" so the caller falls through to native model resolution.

@@ -20,7 +20,11 @@ type BenchConfig struct {
 // BenchLearningConfig is the bench-only learning block.
 type BenchLearningConfig struct {
 	Trigger BenchLearningTrigger `yaml:"trigger" doc:"The bench trigger: an absolute failure-rate trigger evaluated during the warm-up pass, for the blackbox arms." since:"2026.11.7"`
-	Auto    bool                 `yaml:"auto" doc:"Run the operator's generate, replay-trial and promote steps on each bench trigger, within the shipped scorecard gate." since:"2026.11.7"`
+	// InstinctEvery drives the instinct worker every N completed warm-up
+	// tasks instead of on the clock (GitHub #1062 E; amendment 2026-12-10
+	// #1062 E). 0 keeps the wall-clock ticker.
+	InstinctEvery int  `yaml:"instinct_every" doc:"Drive the instinct worker every N completed warm-up tasks through the bench route, instead of every instinct.cadence_seconds (0 = the clock)." since:"2026.12.3"`
+	Auto          bool `yaml:"auto" doc:"Run the operator's generate, replay-trial and promote steps on each bench trigger, within the shipped scorecard gate." since:"2026.11.7"`
 }
 
 // BenchLearningTrigger tunes the bench trigger. The tuning values stay in the
@@ -65,6 +69,20 @@ func (b BenchConfig) validate(databaseName, driver string) error {
 		return fmt.Errorf("bench.learning is set, but this daemon is not a benchmark instance "+
 			"(it needs bench.instance: true and a database named agentbench_*, this one is %q): "+
 			"the learning study's switches never run outside a bench", databaseName)
+	}
+	return nil
+}
+
+// validateInstinctEvery refuses a negative instinct_every and one set with
+// instincts off: a driven worker with nothing to drive is a study that
+// silently learns nothing (GitHub #1062 E).
+func validateInstinctEvery(b BenchConfig, instinctEnabled bool) error {
+	n := b.Learning.InstinctEvery
+	if n < 0 {
+		return fmt.Errorf("bench.learning.instinct_every must be 0 (the clock) or positive, got %d", n)
+	}
+	if n > 0 && !instinctEnabled {
+		return fmt.Errorf("bench.learning.instinct_every is %d, but instinct.enabled is false: there is no worker to drive", n)
 	}
 	return nil
 }

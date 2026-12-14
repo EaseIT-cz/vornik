@@ -90,7 +90,9 @@ func TestProjectDetail_LimitParamRoundTrips(t *testing.T) {
 	gotPageSize := 0
 	srv.taskRepo = &mocks.MockTaskRepository{
 		ListFunc: func(_ context.Context, f persistence.TaskFilter) ([]*persistence.Task, error) {
-			gotPageSize = f.PageSize
+			if f.Status == nil && f.Statuses == nil { // the task list, not needs-you's reads (#1089)
+				gotPageSize = f.PageSize
+			}
 			return nil, nil
 		},
 		CountByStatusFunc: func(context.Context, string) (map[persistence.TaskStatus]int64, error) {

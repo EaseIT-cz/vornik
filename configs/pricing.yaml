@@ -221,6 +221,7 @@ models:
   "qwen3.5:27b":           { input: 0.20, output: 1.56 } # openrouter.ai/qwen/qwen3.5-27b
   "qwen3.5:9b":            { input: 0.10, output: 0.15 } # openrouter.ai/qwen/qwen3.5-9b
   "qwen3.6:35b":           { input: 0.14, output: 1.00 } # openrouter.ai/qwen/qwen3.6-35b-a3b
+  "qwen/qwen4-35b-a3b":    { input: 0.024, output: 0.144, cache_read: 0.0012 } # openrouter.ai/qwen/qwen4-35b-a3b, read 2026-12-13; a self-hosted Qwen4-35B-A3B served under another name needs its own entry at this rate
   "qwen3-vl:8b":           { input: 0.12, output: 0.46 } # openrouter.ai/qwen/qwen3-vl-8b-instruct
   # Embedding models — served via /api/embeddings, not chat completions.
   # "output" doesn't apply (no completion tokens); left at 0.

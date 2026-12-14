@@ -623,6 +623,7 @@ func TestAPIKeyAttributable_PostgresContract(t *testing.T) {
 	db := newIntegrationDB(t)
 	repotest.RunAPIKeyAttributableSuite(t, NewAPIKeyRepository(db.DB))
 	repotest.RunAPIKeyDeleteRetiredSuite(t, NewAPIKeyRepository(db.DB))
+	repotest.RunAPIKeyRepoScopeSuite(t, NewAPIKeyRepository(db.DB))
 }
 
 func TestOperatorIdentityLinkRepository_PostgresContract(t *testing.T) {
@@ -727,6 +728,17 @@ func TestInstinctLiftRepository_PostgresContract(t *testing.T) {
 	db := newIntegrationDB(t)
 	repotest.RunInstinctLiftSuite(t, NewInstinctLiftRepository(db.DB), NewInstinctRepository(db.DB),
 		NewExecutionStepOutcomeRepository(db.DB), NewTaskRepository(db.DB), NewWorkflowProposalRepository(db.DB))
+}
+
+// TestReplayExclusion_PostgresContract_1077 — a counterfactual replay
+// teaches nothing (GitHub #1077). Same suite that runs against SQLite.
+func TestReplayExclusion_PostgresContract_1077(t *testing.T) {
+	db := newIntegrationDB(t)
+	repotest.RunReplayExclusionSuite(t, repotest.ReplayExclusionRepos{
+		Tasks: NewTaskRepository(db.DB), Outcomes: NewExecutionStepOutcomeRepository(db.DB),
+		Retrieval: NewMemoryRetrievalAuditRepository(db.DB), Instincts: NewInstinctRepository(db.DB),
+		Lift: NewInstinctLiftRepository(db.DB), Verdicts: NewTaskJudgeVerdictRepository(db.DB),
+	})
 }
 
 // TestTradingOrderRepository_PostgresContract — broker audit

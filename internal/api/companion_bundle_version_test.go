@@ -46,7 +46,7 @@ var companionBundles = map[string]bundleBaseline{
 		manifest:        "../../contrib/claude-code-companion/.claude-plugin/plugin.json",
 		baselineVersion: "0.21.0",
 		skill:           "../../contrib/claude-code-companion/skills/delegate/SKILL.md",
-		skillSHA256:     "9d60cfd10a32a2eaaec29cadba1f0a954479de86fbfdc418d79149e3faf6c5c8",
+		skillSHA256:     "00056d7f351016b2707afa895af961a311ae691ae1df515dc731f562d73f639e",
 	},
 	"codex": {
 		manifest:        "../../contrib/codex-companion/.codex-plugin/plugin.json",

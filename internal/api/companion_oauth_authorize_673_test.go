@@ -149,9 +149,11 @@ func TestOAuthAuthorize673_CommunityApprovalIssuesACodeForTheKey(t *testing.T) {
 	if err != nil || at.KeyID != keyID {
 		t.Fatalf("the token does not stand for the approved key: %+v %v", at, err)
 	}
-	// The flow is spent: a second approval of it is refused.
-	if again := b.post(url.Values{"flow": {flow}, "key": {secret}, "decision": {"approve"}}, origin673); again.Code != http.StatusBadRequest {
-		t.Fatalf("a spent flow was approved again: %d", again.Code)
+	// The flow is spent: a second approval of it issues nothing. Since #1107
+	// it says the sign-in finished (200, no redirect) instead of "expired".
+	if again := b.post(url.Values{"flow": {flow}, "key": {secret}, "decision": {"approve"}}, origin673); again.Code != http.StatusOK ||
+		again.Header().Get("Location") != "" || !strings.Contains(again.Body.String(), "This sign-in is finished") {
+		t.Fatalf("a spent flow approved again: %d %q %q", again.Code, again.Header().Get("Location"), again.Body.String())
 	}
 }
 
@@ -427,7 +429,7 @@ func TestOAuthAuthorize673_ConcurrentApprovalsMintOneKey(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			k, err := e.s.connectorKeyFor(context.Background(), who, "proj-m")
+			k, err := e.s.connectorKeyFor(context.Background(), who, "proj-m", "", "")
 			if err != nil {
 				t.Error(err)
 			}
@@ -511,5 +513,36 @@ func TestOAuthKeyLockouts673_PassedLockoutsArePruned(t *testing.T) {
 	l.mu.Unlock()
 	if kept {
 		t.Fatal("a passed lockout was kept")
+	}
+}
+
+// GitHub #1039: connectorKeyFor re-reads the configuration; a reload that
+// removed member_default between the decision handler's check and the mint
+// dereferenced nil. It now refuses with an error instead.
+func TestOAuthAuthorize673_MemberDefaultRemovedBeforeMint_1039(t *testing.T) {
+	e, _ := newEnterpriseEnv673(t)
+	e.cfg.Companion.OAuth.MemberDefault = nil // the reload landed
+	who := &oauthMember{userID: "alice", display: "Member alice", projects: []string{"proj-m"}}
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("connectorKeyFor panicked: %v", r)
+		}
+	}()
+	if _, err := e.s.connectorKeyFor(context.Background(), who, "proj-m", "", ""); err == nil {
+		t.Fatal("connectorKeyFor minted a key with no member_default")
+	}
+}
+
+// GitHub #1039: with member_default unset the consent page names the setup
+// gap, not a membership problem.
+func TestOAuthAuthorize673_UnsetMemberDefaultSaysSetup_1039(t *testing.T) {
+	e, _ := newEnterpriseEnv673(t)
+	e.cfg.Companion.OAuth.MemberDefault = nil
+	b := e.browser()
+	b.cookies[authsession.SessionCookieName] = "tok-alice"
+	flow := b.start(e.register())
+	rec := b.get(oauthConsentPath + "?flow=" + flow)
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "not set up on this Vornik") || strings.Contains(rec.Body.String(), "not a member") {
+		t.Fatalf("unset member_default: %d %q", rec.Code, rec.Body.String())
 	}
 }

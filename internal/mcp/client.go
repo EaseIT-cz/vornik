@@ -326,6 +326,9 @@ func (c *Client) CallTool(ctx context.Context, name string, args json.RawMessage
 		}
 	}
 	params := toolCallParams{Name: name, Arguments: args}
+	// The tool name rides as X-Vornik-Tool, so a server can size its body
+	// limit before parsing (web_screenshot, GitHub #1059).
+	ctx = context.WithValue(ctx, toolNameHeaderKey{}, name)
 	resp, err := c.call(ctx, "tools/call", params)
 	if err != nil && c.shouldRefreshAndRetry(err) {
 		// The vendor rejected a credential the daemon believed was valid.
@@ -908,6 +911,7 @@ func (c *Client) callSSE(ctx context.Context, method string, params any) (json.R
 	}
 	c.setBaseHeaders(httpReq)
 	httpReq.Header.Set("Content-Type", "application/json")
+	setToolNameHeader(ctx, httpReq)
 	// Per-server fixed headers (set by the daemon when wiring
 	// each project's clients — e.g. X-Project-ID and
 	// X-Project-Caps for the broker MCP). Loop instead of
@@ -1099,7 +1103,18 @@ func (c *Client) setStreamableHeaders(ctx context.Context, httpReq *http.Request
 	if v, ok := ctx.Value(ExecutionIDHeaderKey{}).(string); ok && v != "" {
 		httpReq.Header.Set("X-Execution-ID", v)
 	}
+	setToolNameHeader(ctx, httpReq)
 	return nil
+}
+
+// toolNameHeaderKey carries a tools/call's tool name to the request builders.
+type toolNameHeaderKey struct{}
+
+// setToolNameHeader sets X-Vornik-Tool on a tools/call request (GitHub #1059).
+func setToolNameHeader(ctx context.Context, httpReq *http.Request) {
+	if v, ok := ctx.Value(toolNameHeaderKey{}).(string); ok && v != "" {
+		httpReq.Header.Set("X-Vornik-Tool", v)
+	}
 }
 
 // mcpHTTPStatusError maps a >=400 streamable-http response to an error,

@@ -9,7 +9,7 @@ import (
 func Registry() []Feature {
 	return []Feature{
 		instinctFeature(), authFeature(), memoryRAGFeature(), clusterFeature(), tradingFeature(), composerFeature(),
-		identityFeature(), configAssistantFeature(), architectConsultFeature(),
+		identityFeature(), configAssistantFeature(), architectConsultFeature(), mcpOAuthFeature(),
 	}
 }
 

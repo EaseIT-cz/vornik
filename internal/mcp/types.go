@@ -192,6 +192,10 @@ type ToolResult struct {
 type ContentItem struct {
 	Type string `json:"type"` // "text", "image", "resource"
 	Text string `json:"text,omitempty"`
+	// Data and MimeType carry an image item: base64 bytes and their type
+	// (web_screenshot, GitHub #1059). Text() ignores them.
+	Data     string `json:"data,omitempty"`
+	MimeType string `json:"mimeType,omitempty"`
 }
 
 // Text returns the concatenated text content of the result.

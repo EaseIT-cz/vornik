@@ -31,6 +31,9 @@ already have a project up and running — if you don't, start with
 - **[Let your assistant set up Vornik](assistant-setup.md)**: connect Hermes,
   Claude or Codex so it can build and run your automations itself, with every
   credential entered and every change approved on your phone.
+- **[Connect AI apps with OAuth sign-in](connectors.md)**: Claude, ChatGPT,
+  Codex, Gemini CLI, VS Code and Cursor connect by signing in through the
+  browser, with no key copied into the app.
 - **[Set up Hermes with Vornik](hermes-setup.md)**: Hermes as a broker
   client with Vornik as its memory, including Vornik and Hermes under
   separate OS users on one machine.

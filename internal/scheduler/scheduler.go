@@ -763,10 +763,9 @@ func (s *Scheduler) leaseTaskWithContext(ctx context.Context) (*persistence.Task
 	// not in it, so the query can lease the task the hold was for. Put it
 	// back unchanged; the next poll excludes it (§8.8 D3).
 	if s.retryHeld(task.ID) {
-		if relErr := s.putBackHeld(ctx, task); relErr != nil {
-			s.logger.Warn().Err(relErr).Str("task_id", task.ID).
-				Msg("scheduler: could not put back a retry leased inside its hold; lease recovery will requeue it")
-		}
+		// A failed put-back is retried, so a transient write error does not
+		// hold the task LEASED for a full lease (GitHub #1055).
+		_ = s.putBackHeldRetrying(ctx, task)
 		return nil, persistence.ErrNoTasksAvailable
 	}
 
@@ -920,6 +919,46 @@ func (s *Scheduler) putBackHeld(ctx context.Context, task *persistence.Task) err
 		opts.Error = *task.LastError
 	}
 	return s.repo.ReleaseLease(ctx, task.ID, taskLeaseID(task), persistence.TaskStatusQueued, opts)
+}
+
+// heldPutBackWaits are the pauses before the 2nd and 3rd put-back attempts
+// (permanent-failure design, amendment 2026-12-10 #1055).
+var heldPutBackWaits = []time.Duration{50 * time.Millisecond, 150 * time.Millisecond}
+
+// putBackHeldRetrying puts back a retry leased inside its hold, with up to
+// three attempts. Each releases by the lease id the lease just returned, so
+// an attempt after one that landed, or after recovery moved the task,
+// changes nothing. A done context stops it. When every attempt fails, the
+// task is left to lease recovery, as before (GitHub #1055).
+func (s *Scheduler) putBackHeldRetrying(ctx context.Context, task *persistence.Task) error {
+	err := s.putBackHeld(ctx, task)
+	attempts := 1
+	for _, wait := range heldPutBackWaits {
+		if err == nil || ctx.Err() != nil {
+			break
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(wait):
+			attempts++
+			err = s.putBackHeld(ctx, task)
+		}
+	}
+	if err == nil {
+		outcome := "ok"
+		if attempts > 1 {
+			outcome = "retried_ok"
+		}
+		s.metrics.RecordHeldPutBack(outcome)
+		return nil
+	}
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	s.metrics.RecordHeldPutBack("failed")
+	s.logger.Warn().Err(err).Str("task_id", task.ID).Int("attempts", attempts).
+		Msg("scheduler: could not put back a retry leased inside its hold; lease recovery will requeue it")
+	return err
 }
 
 // holdRetry asks the executor when the retry of taskID can first succeed and,

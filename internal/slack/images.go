@@ -181,6 +181,31 @@ func parseImageChannelRef(ref string) (teamID, downloadURL string, err error) {
 // stub server a test injected via Config.APIBaseURL, because that server also serves the
 // file download. In production APIBaseURL is https://slack.com/api and real file URLs
 // live on files.slack.com, so nothing plaintext ever qualifies.
+// isSlackHost reports whether host is slack.com or one of its subdomains.
+// checkSlackFileURL refuses a file URL the bot token must not be sent to.
+// Every fetch that carries the token calls it first (the image attachment
+// and the voice download). The host is pinned: an https Slack host
+// (slack.com or a subdomain, such as files.slack.com), or the configured
+// API host (tests, enterprise grids). Before 2026-12-06 any https host
+// passed (CodeQL go/request-forgery, CE alert #115); the voice download
+// was pinned only on 2026-12-07.
+func (c *Channel) checkSlackFileURL(raw string) error {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("slack channel: file URL %q: %w", raw, err)
+	}
+	allowed := c.isConfiguredAPIHost(parsed.Host) || (parsed.Scheme == "https" && isSlackHost(parsed.Hostname()))
+	if parsed.Host == "" || !allowed {
+		return fmt.Errorf("slack channel: file URL %q is not an https Slack URL", raw)
+	}
+	return nil
+}
+
+func isSlackHost(host string) bool {
+	host = strings.ToLower(host)
+	return host == "slack.com" || strings.HasSuffix(host, ".slack.com")
+}
+
 func (c *Channel) isConfiguredAPIHost(host string) bool {
 	base, err := url.Parse(c.apiBaseURL)
 	if err != nil || base.Host == "" {
@@ -303,12 +328,8 @@ func (c *Channel) FetchAttachment(ctx context.Context, a conversation.Attachment
 	if strings.TrimSpace(inst.botToken) == "" {
 		return nil, ErrOutboundNotConfigured
 	}
-	parsed, err := url.Parse(downloadURL)
-	if err != nil {
-		return nil, fmt.Errorf("slack channel: attachment URL %q: %w", downloadURL, err)
-	}
-	if parsed.Host == "" || (parsed.Scheme != "https" && !c.isConfiguredAPIHost(parsed.Host)) {
-		return nil, fmt.Errorf("slack channel: attachment URL %q is not an https URL", downloadURL)
+	if err := c.checkSlackFileURL(downloadURL); err != nil {
+		return nil, err
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)

@@ -185,7 +185,7 @@ func TestTrading_DefaultsToFirstEnabledProjectAndRendersPanel(t *testing.T) {
 	body := rec.Body.String()
 	assert.Contains(t, body, "Account snapshot")
 	assert.Contains(t, body, "broker online")
-	assert.Contains(t, body, ">live<")
+	assert.Contains(t, body, ">live data<", "live broker data, not live trading (amendment 2026-12-06)")
 }
 
 // TestTrading_RendersHTMXWindowButtons — the trading dashboard's period +
@@ -270,7 +270,7 @@ func TestTrading_SnapshotFallbackWhenBrokerOffline(t *testing.T) {
 	body := rec.Body.String()
 	assert.Contains(t, body, "broker offline")
 	assert.Contains(t, body, "snapshot · as of", "fallback account block must be badged")
-	assert.Contains(t, body, "$10000.00", "equity from the snapshot row must render")
+	assert.Contains(t, body, "$10,000.00", "equity from the snapshot row must render (fmtMoney, #1048)")
 }
 
 // TestTrading_BrokerOfflineNoSnapshotNoCrash — broker offline AND no
@@ -497,12 +497,14 @@ func TestTradingPerf_WinLossRendersSummary(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	body := rec.Body.String()
 
-	// Win-rate: 1 win out of 2 trades = 50%
-	assert.Contains(t, body, "50.00", "win rate % must render")
+	// Win rate on 2 trades is not shown as a percentage: under 20 it is
+	// "too few to judge" with the count (trading dashboard design,
+	// amendment 2026-12-06). The per-symbol table keeps its own rates.
+	assert.Contains(t, body, "too few to judge (2 of 20)", "win rate must say the sample is too small")
 	// Net realized: +100 - 25 = +75
 	assert.Contains(t, body, "75.00", "net realized USD must render")
-	// Profit factor: 100/25 = 4.0
-	assert.Contains(t, body, "4.00", "profit factor must render")
+	// Profit factor 100/25 = 4.0 is hidden on 2 trades, by the same rule.
+	assert.NotContains(t, body, ">4.00<", "profit factor must not be shown on 2 trades")
 	// Per-symbol rows: both SPY and QQQ
 	assert.Contains(t, body, "SPY", "per-symbol row for SPY must render")
 	assert.Contains(t, body, "QQQ", "per-symbol row for QQQ must render")

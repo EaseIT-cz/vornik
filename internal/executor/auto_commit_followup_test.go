@@ -17,7 +17,7 @@ import (
 // before any git invocation when dir is empty.
 func TestAutoCommitLeftoverChanges_EmptyDir(t *testing.T) {
 	require.NotPanics(t, func() {
-		autoCommitLeftoverChanges(context.Background(), "", "task1", zerolog.Nop())
+		_ = autoCommitLeftoverChanges(context.Background(), "", "task1", zerolog.Nop())
 	})
 }
 
@@ -25,7 +25,7 @@ func TestAutoCommitLeftoverChanges_EmptyDir(t *testing.T) {
 // short-circuits without spawning git.
 func TestAutoCommitLeftoverChanges_NotARepo(t *testing.T) {
 	require.NotPanics(t, func() {
-		autoCommitLeftoverChanges(context.Background(), t.TempDir(), "task1", zerolog.Nop())
+		_ = autoCommitLeftoverChanges(context.Background(), t.TempDir(), "task1", zerolog.Nop())
 	})
 }
 
@@ -40,7 +40,7 @@ func TestAutoCommitLeftoverChanges_NoChanges(t *testing.T) {
 	// commit was made because the working tree is clean.
 	beforeOut, err := exec.Command("git", "-C", dir, "rev-parse", "HEAD").Output()
 	require.NoError(t, err)
-	autoCommitLeftoverChanges(context.Background(), dir, "task1", zerolog.Nop())
+	_ = autoCommitLeftoverChanges(context.Background(), dir, "task1", zerolog.Nop())
 	afterOut, err := exec.Command("git", "-C", dir, "rev-parse", "HEAD").Output()
 	require.NoError(t, err)
 	assert.Equal(t, strings.TrimSpace(string(beforeOut)), strings.TrimSpace(string(afterOut)),
@@ -58,7 +58,7 @@ func TestAutoCommitLeftoverChanges_CommitsUntracked(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "NEW.md"), []byte("draft\n"), 0o644))
 
 	beforeOut, _ := exec.Command("git", "-C", dir, "rev-parse", "HEAD").Output()
-	autoCommitLeftoverChanges(context.Background(), dir, "task-leftover-1", zerolog.Nop())
+	_ = autoCommitLeftoverChanges(context.Background(), dir, "task-leftover-1", zerolog.Nop())
 	afterOut, _ := exec.Command("git", "-C", dir, "rev-parse", "HEAD").Output()
 
 	assert.NotEqual(t, strings.TrimSpace(string(beforeOut)), strings.TrimSpace(string(afterOut)),

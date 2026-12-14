@@ -128,6 +128,43 @@
             </div>
             {{end}}
 
+            <!-- Execution Output, first after the header (GitHub #1089 proposal 1: the result before the story; open by default once the task is finished) -->
+            {{if .Execution}}{{if .Execution.Result}}
+            {{$r := parseResult .Execution.Result}}
+            <details class="vk-disc" {{if refOpen .Task.Status "COMPLETED" "FAILED" "CANCELLED"}}open{{end}}>
+                <summary class="vk-disc-sum"><h2 class="vk-disc-title">Output</h2></summary>
+                {{if or $r.toolCount $r.duration}}
+                <div class="px-5 pt-3 flex items-center gap-3">
+                    {{if $r.toolCount}}<span class="text-xs text-ink-500">{{$r.toolCount}} tool calls</span>{{end}}
+                    {{if $r.duration}}<span class="text-xs text-ink-500">{{$r.duration}}s</span>{{end}}
+                </div>
+                {{end}}
+                <div class="px-5 py-4">
+                    {{if $r.message}}
+                    <div class="text-sm text-ink-200 bg-surface-900 rounded-lg p-4 border border-surface-600/60 whitespace-pre-wrap max-h-[70vh] overflow-auto leading-relaxed mb-4">{{$r.message}}</div>
+                    {{end}}
+                    {{if $r.error}}
+                    <div class="mb-4 p-3 rounded-lg bg-rose-900/20 border border-rose-800/40">
+                        <div class="text-xs font-medium text-rose-800 dark:text-rose-400 mb-1">Error</div>
+                        <pre class="text-xs text-rose-600 dark:text-rose-200 whitespace-pre-wrap">{{$r.error}}</pre>
+                    </div>
+                    {{end}}
+                    {{if $r.artifactNames}}
+                    <div class="mb-4">
+                        <div class="text-xs text-ink-500 mb-2">Artifacts</div>
+                        <div class="flex flex-wrap gap-2">
+                            {{range $r.artifactNames}}<span class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-surface-700 text-xs text-ink-300 ring-1 ring-inset ring-surface-600/50"><svg class="h-3.5 w-3.5 text-ink-500" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M4 4a2 2 0 012-2h4.586A2 2 0 0112 2.586L15.414 6A2 2 0 0116 7.414V16a2 2 0 01-2 2H6a2 2 0 01-2-2V4z" clip-rule="evenodd"/></svg>{{.}}</span>{{end}}
+                        </div>
+                    </div>
+                    {{end}}
+                    <details class="vk-disc vk-disc-row">
+                        <summary class="vk-disc-sum"><span class="vk-disc-title">Raw JSON</span></summary>
+                        <pre class="text-xs text-ink-400 bg-surface-900 rounded-lg p-3 overflow-auto mt-2 max-h-[60vh] border border-surface-600/60">{{prettyJSON .Execution.Result}}</pre>
+                    </details>
+                </div>
+            </details>
+            {{end}}{{end}}
+
             <!-- Story panel (Narrated Execution, task 2.2 —
                  narrated-execution-design.md §5.6). Plain-language
                  narration seeded server-side from execution_narration
@@ -525,7 +562,7 @@
                 {{template "taskStatusControls" (dict "D" . "Layout" "bar")}}
                 {{if .Conversation.Closeable}}
                 <form method="POST" action="/ui/tasks/{{.Task.ID}}/close" class="contents" data-confirm="Close this task? This is terminal.">
-                    <button class="h-12 px-3 bg-amber-700/80 active:bg-amber-600 text-amber-600 dark:text-amber-100 text-sm rounded-lg flex items-center gap-1 ring-1 ring-amber-600/40" aria-label="Close task — terminal">
+                    <button class="h-12 px-3 bg-transparent text-rose-700 dark:text-rose-300 text-sm font-medium rounded-lg flex items-center gap-1 ring-1 ring-rose-600/60 active:bg-rose-600/10" aria-label="Close task — terminal">
                         <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>
                         Close
                     </button>
@@ -954,42 +991,6 @@
             </details>
             {{end}}
 
-            <!-- Execution Output (reference — open by default once the task is finished) -->
-            {{if .Execution}}{{if .Execution.Result}}
-            {{$r := parseResult .Execution.Result}}
-            <details class="vk-disc" {{if refOpen .Task.Status "COMPLETED" "FAILED" "CANCELLED"}}open{{end}}>
-                <summary class="vk-disc-sum"><h2 class="vk-disc-title">Output</h2></summary>
-                {{if or $r.toolCount $r.duration}}
-                <div class="px-5 pt-3 flex items-center gap-3">
-                    {{if $r.toolCount}}<span class="text-xs text-ink-500">{{$r.toolCount}} tool calls</span>{{end}}
-                    {{if $r.duration}}<span class="text-xs text-ink-500">{{$r.duration}}s</span>{{end}}
-                </div>
-                {{end}}
-                <div class="px-5 py-4">
-                    {{if $r.message}}
-                    <div class="text-sm text-ink-200 bg-surface-900 rounded-lg p-4 border border-surface-600/60 whitespace-pre-wrap max-h-[70vh] overflow-auto leading-relaxed mb-4">{{$r.message}}</div>
-                    {{end}}
-                    {{if $r.error}}
-                    <div class="mb-4 p-3 rounded-lg bg-rose-900/20 border border-rose-800/40">
-                        <div class="text-xs font-medium text-rose-800 dark:text-rose-400 mb-1">Error</div>
-                        <pre class="text-xs text-rose-600 dark:text-rose-200 whitespace-pre-wrap">{{$r.error}}</pre>
-                    </div>
-                    {{end}}
-                    {{if $r.artifactNames}}
-                    <div class="mb-4">
-                        <div class="text-xs text-ink-500 mb-2">Artifacts</div>
-                        <div class="flex flex-wrap gap-2">
-                            {{range $r.artifactNames}}<span class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-surface-700 text-xs text-ink-300 ring-1 ring-inset ring-surface-600/50"><svg class="h-3.5 w-3.5 text-ink-500" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M4 4a2 2 0 012-2h4.586A2 2 0 0112 2.586L15.414 6A2 2 0 0116 7.414V16a2 2 0 01-2 2H6a2 2 0 01-2-2V4z" clip-rule="evenodd"/></svg>{{.}}</span>{{end}}
-                        </div>
-                    </div>
-                    {{end}}
-                    <details class="vk-disc vk-disc-row">
-                        <summary class="vk-disc-sum"><span class="vk-disc-title">Raw JSON</span></summary>
-                        <pre class="text-xs text-ink-400 bg-surface-900 rounded-lg p-3 overflow-auto mt-2 max-h-[60vh] border border-surface-600/60">{{prettyJSON .Execution.Result}}</pre>
-                    </details>
-                </div>
-            </details>
-            {{end}}{{end}}
 
             {{if or .Task.ParentTaskID .Children .Ancestors}}
             <div class="glass rounded-xl border border-surface-600 px-5 py-4 space-y-3">

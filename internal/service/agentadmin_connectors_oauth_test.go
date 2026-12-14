@@ -48,7 +48,7 @@ func newOAuthConnectorFixture(t *testing.T) *oauthConnectorFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.svc.renderer = r
+	f.svc.setRenderer(r)
 	f.do(agentadmin.VerbCreateProject, agentadmin.CreateProjectInput{Slug: "personal", Purpose: "Personal automations"})
 	return &oauthConnectorFixture{agentAdminFixture: f, vendor: vendor, pages: connectorPages{s: f.svc}}
 }

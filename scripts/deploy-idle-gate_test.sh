@@ -154,6 +154,29 @@ grep -q "task(s) under drain; undraining" "$work/out" || { echo "FAIL: task-unde
 reset; printf '0\n' > "$work/inflight_seq"; echo 1 > "$work/inflight"; touch "$work/undrain_fail"
 check "--drain: a failed undrain says the drain expires by itself" 3 "expires by itself within 300s" --rounds 2 --drain
 
+# --- 2026-12-06: steady chat traffic ---------------------------------------
+# The 2026-12-06 deploy never ran: one LAN client kept a chat request in
+# flight at nearly every sample, so phase A never saw an idle instant, never
+# set the drain, and gave up after 80 rounds. With 0 tasks the gate now
+# drains even with requests in flight (new ones are refused, those in flight
+# finish); a drained wait is bounded so a request that never ends cannot
+# keep external chat refused for the whole ceiling.
+
+reset; printf '1\n0\n' > "$work/inflight_seq"; echo 1 > "$work/inflight"
+check "--drain under steady traffic drains with a request in flight" 0 "idle under drain" --rounds 3 --drain
+check_calls "--drain steady traffic" "inflight drain --ttl 300s inflight"
+
+reset; echo 1 > "$work/inflight"
+check "--drain: a request that never ends is undrained after the drained-wait bound" 3 "still in flight after 2 drained round(s); undraining" --rounds 4 --drain --drain-rounds 2
+check_calls "--drain bounded wait, then the idle rule" "inflight drain --ttl 300s inflight drain --ttl 300s inflight undrain inflight inflight"
+# A task interrupting a drained wait undrains; the next drained wait starts
+# its bound afresh (review b9f1 #8): without the reset the second wait would
+# run out after one round and undrain instead of passing.
+reset; printf '0\n0\n1\n0\n0\n0\n' > "$work/task_seq"; printf '1\n1\n1\n1\n1\n0\n' > "$work/inflight_seq"
+check "--drain: a task interrupting a drained wait resets the bound" 0 "idle under drain" --rounds 4 --drain --drain-rounds 2
+check_calls "--drain interrupted wait" "inflight drain --ttl 300s inflight drain --ttl 300s inflight undrain inflight drain --ttl 300s inflight drain --ttl 300s inflight"
+check "--drain-rounds 0 is bad usage" 64 "--drain-rounds must be at least 1" --drain --drain-rounds 0
+
 # --- GitHub #581 D3: --config on a managed image ---------------------------
 
 printf 'url=http://10.0.0.5:8081\nkey=sk-current\nprevious=sk-previous\n' > "$work/opscreds.fixture"

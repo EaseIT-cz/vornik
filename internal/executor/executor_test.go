@@ -395,6 +395,9 @@ func (m *MockExecRepo) List(ctx context.Context, filter persistence.ExecutionFil
 		if filter.Status != nil && exec.Status != *filter.Status {
 			continue
 		}
+		if filter.TaskID != nil && exec.TaskID != *filter.TaskID {
+			continue
+		}
 		cp := *exec
 		cp.CompletedSteps = append([]string{}, exec.CompletedSteps...)
 		out = append(out, &cp)

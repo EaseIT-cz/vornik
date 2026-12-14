@@ -160,10 +160,15 @@ chmod +x "$work/bin/"*
 
 reset() {
   rm -rf "$s" "$work/state"; mkdir -p "$s" "$work/state"
-  echo -n 1.0-1 > "$s/installed"; touch "$s/active" "$work/managed-image" "$work/new.rpm" "$work/old.rpm"
+  echo -n 1.0-1 > "$s/installed"; touch "$s/active" "$work/new.rpm" "$work/old.rpm"
+  # GitHub #1099: the markers live in a directory the library checks; the
+  # test owns them, so it passes its own uid where the image uses 0.
+  rm -rf "$work/markers"; mkdir -p "$work/markers"
+  : > "$work/markers/managed-image"; chmod 0644 "$work/markers/managed-image"
 }
 run() { # args...
-  env MU_STATE_DIR="$work/state" MU_MARKER="$work/managed-image" MU_CONFIG="$work/vornik.yaml" \
+  env MU_STATE_DIR="$work/state" MU_MARKER_DIR="$work/markers" MU_MARKER_UID="$(id -u)" \
+    MU_IMAGE_MARKER_LIB="${MU_TEST_MARKER_LIB:-$here/../packaging/scripts/image-marker.sh}" MU_CONFIG="$work/vornik.yaml" \
     MU_GATE="$work/bin/gate" MU_DAEMON="$work/bin/daemon" MU_RPM="$work/bin/rpm" \
     MU_RPM2CPIO="$work/bin/rpm2cpio" MU_CPIO="$work/bin/cpio" MU_SYSTEMCTL="$work/bin/systemctl" \
     MU_VORNIKCTL="$work/bin/vornikctl" MU_CURL="$work/bin/curl" MU_RUNUSER="$work/bin/runuser" \
@@ -231,8 +236,27 @@ reset; rc=$(up)
 never "rpm -U never installs the caller's path" "rpm -U $work/new.rpm"
 ever "rpm -U enforces the signature itself" "rpm -U --define _pkgverify_level signature"
 
-reset; rm -f "$work/managed-image"; rc=$(up)
-check "not a managed image is refused" 1 "not a managed image" "$rc"
+reset; rm -f "$work/markers/managed-image"; rc=$(up)
+check "not a managed image is refused" 1 "not a managed or marketplace image (no image marker in $work/markers)" "$rc"
+
+# GitHub #1099 (enterprise packaging design P4): the marketplace image runs
+# the same upgrade end to end, as root on the instance, with no control
+# plane: the operations URL and key come from its own config through
+# operations-credentials (the fake vornikctl here).
+reset; rm -f "$work/markers/managed-image"
+: > "$work/markers/marketplace-image"; chmod 0644 "$work/markers/marketplace-image"
+printf 'hosting:\n  mode: marketplace\n  operations_address: 127.0.0.1:8081\n' > "$work/vornik.yaml"
+rc=$(up)
+check "#1099: a marketplace image upgrades" 0 '"ok":true,"release":"2.0-1","result":"upgraded"' "$rc"
+rm -f "$work/vornik.yaml"
+
+reset; chmod 0664 "$work/markers/managed-image"; rc=$(up)
+check "#1099: an untrusted marker is refused, naming why" 1 "untrusted image marker: $work/markers/managed-image: mode 664" "$rc"
+never "#1099: the untrusted-marker refusal is before any change" "^rpm -U\|^systemctl stop\|^gate "
+reset; : > "$work/markers/marketplace-image"; chmod 0644 "$work/markers/marketplace-image"; rc=$(up)
+check "#1099: both markers are refused" 1 "both image markers present" "$rc"
+reset; rc=$(MU_TEST_MARKER_LIB="$work/absent-lib.sh" up)
+check "#1099: a missing marker library is refused" 1 "image marker library" "$rc"
 
 reset; touch "$s/eula_needed"; rc=$(up)
 check "the EULA without the hash is refused" 1 '"step":"eula"' "$rc"
@@ -320,7 +344,7 @@ check "a failed install rolls back" 1 '"result":"failed","step":"install"' "$rc"
 
 for args in "" "--package" "--package x" "--bogus" "--rollback --package x --from-package y" \
   "--package x --from-package y --drain-ttl 0" "--package x --from-package y --drain-ttl 3601" "--package x --from-package y --drain-ttl 1m"; do
-  # shellcheck disable=SC2086
+  # shellcheck disable=SC2086 # args is a word list of the case's flags
   rc=$(run $args)
   if [ "$rc" != 64 ] || ! grep -q '^usage: managed-upgrade' "$work/err"; then
     echo "FAIL: bad usage [$args]: exit $rc"; sed 's/^/  /' "$work/err"; fail=1
@@ -342,6 +366,15 @@ if [ -f "$gr" ]; then
       echo "FAIL: .goreleaser.enterprise.yaml does not install scripts/$1 as $2"; fail=1
     fi
   done
+fi
+
+# GitHub #1099: the marker library both callers source ships beside them.
+if [ -f "$gr" ]; then
+  if grep -A1 -- "- src: packaging/scripts/image-marker.sh" "$gr" | grep -q -- "dst: /usr/libexec/vornik-enterprise/image-marker.sh\$"; then
+    echo "managed-upgrade: the package installs the image-marker library — OK"
+  else
+    echo "FAIL: .goreleaser.enterprise.yaml does not install packaging/scripts/image-marker.sh"; fail=1
+  fi
 fi
 
 # GitHub #865: the acceptance's failure was sent to /dev/null, so the line

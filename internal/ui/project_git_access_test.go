@@ -57,6 +57,8 @@ func (s *spyAPIKeyRepo) UpdateAllowPush(_ context.Context, id string, allowed bo
 	return persistence.ErrAPIKeyNotFound
 }
 
+func (*spyAPIKeyRepo) UpdateDefaultRepoScope(context.Context, string, string) error { return nil }
+
 // gitMinimalProject returns a registry.Project with a given projectID and
 // Git.Enabled flag, suitable for panel tests.
 func gitMinimalProject(projectID string, gitEnabled bool) *registry.Project {
@@ -99,6 +101,7 @@ func renderProjectDetailGit(t *testing.T, data ProjectDetailData) string {
 func TestGitAccessPanel_RendersBothStates(t *testing.T) {
 	// Git.Enabled=true → enabled arm: clone URL + Disable control.
 	dataOn := ProjectDetailData{
+		View:        projectViewSettings,
 		Title:       "Project: myproj",
 		CurrentPage: "projects",
 		Project:     gitMinimalProject("myproj", true),
@@ -118,6 +121,7 @@ func TestGitAccessPanel_RendersBothStates(t *testing.T) {
 
 	// Git.Enabled=false → disabled arm: hint + Enable button, NO clone URL.
 	dataOff := ProjectDetailData{
+		View:        projectViewSettings,
 		Title:       "Project: myproj",
 		CurrentPage: "projects",
 		Project:     gitMinimalProject("myproj", false),
@@ -139,6 +143,7 @@ func TestGitAccessPanel_RendersBothStates(t *testing.T) {
 // still shown so the operator can enable it).
 func TestGitAccessPanel_DisabledArm_NoGitBlock(t *testing.T) {
 	data := ProjectDetailData{
+		View:        projectViewSettings,
 		Title:       "Project: plain",
 		CurrentPage: "projects",
 		Project:     gitMinimalProject("plain", false),
@@ -155,6 +160,7 @@ func TestGitAccessPanel_DisabledArm_NoGitBlock(t *testing.T) {
 
 func TestGitAccessPanel_CloneURL_FullWhenBaseURLSet(t *testing.T) {
 	data := ProjectDetailData{
+		View:        projectViewSettings,
 		Title:       "Project: myproj",
 		CurrentPage: "projects",
 		Project:     gitMinimalProject("myproj", true),
@@ -175,6 +181,7 @@ func TestGitAccessPanel_CloneURL_FullWhenBaseURLSet(t *testing.T) {
 
 func TestGitAccessPanel_CloneURL_RelativePathAndHintWhenBaseURLMissing(t *testing.T) {
 	data := ProjectDetailData{
+		View:        projectViewSettings,
 		Title:       "Project: myproj",
 		CurrentPage: "projects",
 		Project:     gitMinimalProject("myproj", true),
@@ -197,6 +204,7 @@ func TestGitAccessPanel_CloneURL_RelativePathAndHintWhenBaseURLMissing(t *testin
 
 func TestGitAccessPanel_ForgeCaveat_PresentForForgeBacked(t *testing.T) {
 	data := ProjectDetailData{
+		View:        projectViewSettings,
 		Title:       "Project: fp",
 		CurrentPage: "projects",
 		Project:     gitForgeProject("fp"),

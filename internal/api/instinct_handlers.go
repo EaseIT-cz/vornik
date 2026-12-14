@@ -15,6 +15,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strconv"
 	"strings"
@@ -55,6 +56,39 @@ type InstinctListResponse struct {
 // InstinctShowResponse is the single-row body for GET /instincts/{id}.
 type InstinctShowResponse struct {
 	Instinct InstinctJSON `json:"instinct"`
+	// BaseRate is a swap lesson's base-rate gate counts and verdict (GitHub
+	// #1062 B item 2); absent for any other lesson, where the gate does not
+	// apply.
+	BaseRate *InstinctBaseRateJSON `json:"base_rate,omitempty"`
+}
+
+// InstinctBaseRateJSON is the base-rate gate's view of one swap lesson.
+type InstinctBaseRateJSON struct {
+	LessonOK int    `json:"lesson_ok"`
+	LessonN  int    `json:"lesson_n"`
+	BaseOK   int    `json:"base_ok"`
+	BaseN    int    `json:"base_n"`
+	Gate     string `json:"gate"`
+}
+
+// baseRateCounter is the repository capability show needs for the counts.
+type baseRateCounter interface {
+	BaseRateCounts(ctx context.Context, projectID, role, stepID, tool string, now time.Time) (persistence.BaseRateCounts, error)
+}
+
+// instinctBaseRate returns a swap lesson's gate view, or nil for any other
+// lesson or a repository that cannot count.
+func (s *Server) instinctBaseRate(ctx context.Context, row *persistence.Instinct) *InstinctBaseRateJSON {
+	role, stepID, tool, ok := persistence.SwapLessonKey(row.Domain, row.Trigger, row.Action)
+	counter, can := s.instinctRepo.(baseRateCounter)
+	if !ok || !can {
+		return nil
+	}
+	c, err := counter.BaseRateCounts(ctx, row.ProjectID, role, stepID, tool, time.Now().UTC())
+	if err != nil {
+		return nil
+	}
+	return &InstinctBaseRateJSON{LessonOK: c.LessonOK, LessonN: c.LessonN, BaseOK: c.BaseOK, BaseN: c.BaseN, Gate: c.Gate()}
 }
 
 // InstinctRecomputeResponse reports how many instincts were recomputed.
@@ -207,7 +241,7 @@ func (s *Server) ShowInstinct(w http.ResponseWriter, r *http.Request, id string)
 		respondError(w, http.StatusNotFound, "NOT_FOUND", "instinct not found")
 		return
 	}
-	respondJSON(w, http.StatusOK, InstinctShowResponse{Instinct: instinctToJSON(row)})
+	respondJSON(w, http.StatusOK, InstinctShowResponse{Instinct: instinctToJSON(row), BaseRate: s.instinctBaseRate(r.Context(), row)})
 }
 
 // RetireInstinct handles POST /api/v1/instincts/{id}/retire. Flips the
@@ -368,4 +402,101 @@ func instinctToJSON(row *persistence.Instinct) InstinctJSON {
 		out.Trigger = string(row.Trigger)
 	}
 	return out
+}
+
+// InstinctDemoteRequest is the body of POST /api/v1/admin/instincts/demote.
+type InstinctDemoteRequest struct {
+	Shape     string `json:"shape"`
+	ProjectID string `json:"project_id,omitempty"`
+	DryRun    bool   `json:"dry_run,omitempty"`
+}
+
+// InstinctDemoteResponse lists the instincts demoted (or, on a dry run, the
+// ones that would be).
+type InstinctDemoteResponse struct {
+	Shape     string         `json:"shape"`
+	DryRun    bool           `json:"dry_run"`
+	Instincts []InstinctJSON `json:"instincts"`
+}
+
+// instinctDemoter is the repository capability the demote endpoint needs.
+// A narrow interface, checked at run time, so test fakes of the full
+// InstinctRepository need not implement it.
+type instinctDemoter interface {
+	Demote(ctx context.Context, id string) error
+}
+
+// AdminInstinctsDemote handles POST /api/v1/admin/instincts/demote. It demotes
+// every active or promoted instinct of one shape to candidate; today the one
+// shape is "retry-resolved" (GitHub #1062 B: a retry lesson's success share
+// is the plain retry rate, so the scorer never promotes it, and the ones
+// already active are demoted only by this explicit command). Admin-gated,
+// one audit row per demoted instinct; dry_run lists without changing.
+func (s *Server) AdminInstinctsDemote(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		respondError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "POST only")
+		return
+	}
+	if !s.requireAdminGate(w, r) {
+		return
+	}
+	var req InstinctDemoteRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondError(w, http.StatusBadRequest, "BAD_REQUEST", "body must be JSON: {shape, project_id, dry_run}")
+		return
+	}
+	if req.Shape != "retry-resolved" {
+		respondError(w, http.StatusBadRequest, "UNKNOWN_SHAPE", "shape must be retry-resolved")
+		return
+	}
+	if s.instinctRepo == nil {
+		respondError(w, http.StatusServiceUnavailable, "INSTINCTS_DISABLED", "instinct repository not wired on this deployment")
+		return
+	}
+	demoter, ok := s.instinctRepo.(instinctDemoter)
+	if !ok {
+		respondError(w, http.StatusNotImplemented, "DEMOTE_UNSUPPORTED", "this instinct repository cannot demote")
+		return
+	}
+	principal := apiKeyPrincipalFromContext(r.Context())
+	if principal == "" {
+		principal = "anonymous-admin"
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	resp := InstinctDemoteResponse{Shape: req.Shape, DryRun: req.DryRun, Instincts: []InstinctJSON{}}
+	for _, status := range []string{persistence.InstinctStatusActive, persistence.InstinctStatusPromoted} {
+		st := status
+		filter := persistence.InstinctFilter{Status: &st, PageSize: 5000}
+		if req.ProjectID != "" {
+			filter.ProjectID = &req.ProjectID
+		}
+		rows, err := s.instinctRepo.List(ctx, filter)
+		if err != nil {
+			respondError(w, http.StatusInternalServerError, "INTERNAL", "instinct list failed: "+err.Error())
+			return
+		}
+		for _, row := range rows {
+			if row == nil || row.Status != st || !persistence.IsRetryResolvedAction(row.Action) {
+				continue
+			}
+			if !req.DryRun {
+				if err := demoter.Demote(ctx, row.ID); err != nil {
+					respondError(w, http.StatusInternalServerError, "INTERNAL", "demote failed for "+row.ID+": "+err.Error())
+					return
+				}
+				if s.adminAuditRepo != nil {
+					_ = s.adminAuditRepo.Insert(ctx, &persistence.AdminAuditEntry{
+						Principal: principal,
+						Source:    "api",
+						Action:    "instinct.demoted",
+						Before:    `{"id":` + strconv.Quote(row.ID) + `,"status":` + strconv.Quote(st) + `}`,
+						After:     `{"status":"candidate","shape":"retry-resolved"}`,
+					})
+				}
+			}
+			resp.Instincts = append(resp.Instincts, instinctToJSON(row))
+		}
+	}
+	respondJSON(w, http.StatusOK, resp)
 }

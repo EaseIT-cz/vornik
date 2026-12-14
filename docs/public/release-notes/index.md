@@ -1,7 +1,7 @@
 ---
 sources:
     - path: docs/release-notes
-      sha256: 4b3a70e5636ce97b9ca876a935810efa444445f679f479f308bd99a72931b868
+      sha256: 1f90f7001b5495638a284369e259d731b5170d16b5875fc539948e9f11f19097
 ---
 # Release Notes
 
@@ -14,6 +14,103 @@ behavior changes, and notable fixes. Internal-only changes are omitted.
     so upgrades generally require no config changes. Always take a backup
     before upgrading. A few releases ask you to restart the daemon to pick up
     new behavior; those are called out below.
+
+---
+
+## 2026.12.3 — Cifa
+
+Vornik is now an MCP server that every major AI client can sign in to with OAuth: command-line clients sign in with a loopback callback, a machine signs in from any browser with a short code, and the Claude Code plugin can take its token from `vornikctl` instead of a companion key. The endpoint negotiates the protocol version and speaks MCP 2026-07-28 beside the older revisions. Agents can look at web pages, and a workflow can try up to five models at once and keep the one that passes the tests.
+
+**One change needs action before upgrading:** a migration builds two indexes for the project page's counts, and writes to those tables wait while it builds — seconds on a small memory table, longer on a larger one. Run the upgrade in a quiet window; the rest of this release's migrations are additive.
+
+### The name
+
+**Cifa,** the fourth release under the name. CIFA is *Calculatorul Institutului de Fizică Atomică*, the computer of the Institute of Atomic Physics at Măgurele, near Bucharest; CIFA-1, Romania's first electronic computer, was commissioned in April 1957. Victor Toma (1922–2008) designed it; its logic design, begun in 1953, was presented at a symposium in Dresden in 1955. The team went on to CIFA-2 (1959), CIFA-3 (1961) and CIFA-4 (1962), and Bulgaria's first computer, Vitosha, was built on the CIFA-3 model. One machine started a line of computers; this release connects one server to every major AI client.
+
+### New features
+
+**AI clients and sign-in**
+
+- **Vornik speaks MCP 2026-07-28**, the stateless revision with no handshake, next to the earlier revisions on the same address. Apps on 2025-11-25 and before see no change.
+- **The MCP endpoint negotiates the protocol version** (2024-11-05, 2025-06-18, 2025-11-25) instead of always answering 2024-11-05.
+- **ChatGPT and VS Code can sign in with their own client description.** A client may identify itself by the https address of a client metadata document instead of registering first. Vornik fetches and checks it, and its redirect address must still be on your allowlist. On by default; turn it off with `companion.oauth.client_metadata_documents: false`.
+- **A connected app's repo scope is chosen when you connect it**, and you can change it later on your account page.
+- **Cursor connects with one setting:** `companion.oauth.redirect_presets: [cursor]` (with `allow_loopback_redirects`), instead of retyping the whole list of allowed return addresses.
+- **Use the Claude Code plugin without a companion key.** Run `vornikctl companion login` (a browser sign-in) and set the plugin's Sign-in method to `signin`; the plugin then takes a current token from vornikctl, which refreshes itself. With the default nothing changes.
+- **A machine can sign in from any browser with a short code** (RFC 8628): `vornikctl companion login` shows the code, you approve it in any browser, and the command holds the token.
+- **`vornikctl doctor feature mcp-oauth`** checks your public sign-in address the way an app sees it: the discovery documents, the sign-in challenge and the certificate's expiry.
+- **New guide: [Connect AI apps with OAuth sign-in](../guides/connectors.md).** Which apps work (Claude, ChatGPT, Codex CLI, Gemini CLI, VS Code, Cursor), the setting each needs, and how to connect, revoke and fix a failed sign-in. Every app in it signs in against Vornik in an automated test on each build.
+- **The consent page looks like the rest of the console.**
+- **The connector is called "Vornik MCP"** in the apps that show a name.
+- **ChatGPT and Codex sign in with their stable callback**, and command-line clients (Codex CLI, Gemini CLI, Cursor, Claude Code) can sign in once you set `companion.oauth.allow_loopback_redirects: true`. ChatGPT's callback is allowed by default.
+- **Each sign-in re-checks its callback against your current allowlist**, so removing a callback takes effect at once.
+
+**Agents and workflows**
+
+- **Agents can look at web pages.** A new scraper tool, `web_screenshot`, captures a URL or a page the agent wrote as images: the viewport, the full page in tiles, one element or a region. The next workflow step's model receives them as images, so a design workflow can capture in one step and review in the next. It needs the new agent and scraper images.
+- **Several attempts at once, the tests choose.** A `parallel` step's `attempts` block runs up to 5 attempts at the same work, each on its own model, and a decide step runs the project's tests on each candidate without a model, keeping the passing one with the smallest change. Only the winner reaches the project; a candidate that touches test files is refused. Needs the new agent image.
+- **Cheap models first, a stronger one when they fail.** When no attempt passes, the follow-up step receives the decision record and each failed attempt's patch, so a stronger model starts from what was tried and why its tests failed. Needs the new agent image.
+
+**Learning and self-healing**
+
+- **Instincts that only say "retry" are no longer promoted.** A lesson like "retrying the step resolved the timeout failure" is just the plain retry rate, so it stays a candidate. Lessons already active keep working until you demote them with `vornikctl instinct demote --shape retry-resolved` (`--dry-run` lists them first). A tool-swap lesson now also counts every kind of step failure against it, not only `failed`, and is promoted only when it beats the success rate of comparable steps that did not swap by 15 points on at least 40 cases each. `vornikctl instinct show` prints that comparison; the metric `vornik_instinct_base_rate_gate_total` counts the verdicts.
+- **Retry exploration (opt-in, off by default).** With `instinct.consumers.retry_exploration: true`, a learned recovery lesson that is not yet proven is shown on half of the matching step retries and withheld on the other half. A lesson is promoted only when the retries that saw it beat those that did not by 15 points on at least 40 cases each, and is demoted if it later falls below that. The text is scanned and marked as untrusted in the prompt. The metric `vornik_instinct_retry_exploration_total` counts shown, withheld and blocked lessons.
+- **Learning studies stop early when learning does not act.** A benchmark pre-registration can declare a `learningGate`: the share of runs in which learning must act, derived from the effect the study wants to see. `vornikctl bench agent run` now records what learning did on each run, `vornikctl bench agent pilot-check` stops an arm whose pilot falls below the floor, and `compare` refuses a learning claim for an arm that never acted. Replayed on the last learning study, it would have stopped both learning arms after 15 runs instead of five days.
+- **Self-healing sees a steady failure rate (opt-in).** The detector's rules compare two windows, so a workflow that fails at a constant rate never fired them. With `blackbox.chronic_failure.enabled: true`, it opens a `chronic_failure` trigger when 30% or more of a workflow's executions fail, over 7 days and over the last 24 hours, at most once a week per workflow.
+- **Benchmark learning studies learn per task, not per hour.** With `bench.learning.instinct_every: N` on a bench instance, the instinct worker learns after every N warm-up runs, driven by `vornikctl bench agent learn` (the reproduce script's `--learn-every`), instead of every 30 minutes. A faster model no longer gets fewer chances to learn.
+
+**Models and connections**
+
+- **Bedrock models that need an inference profile now work, and the model list shows only models you can call.** Newer Bedrock models (Claude 4.6 and later, OpenAI, xAI, Kimi, GLM) failed with a bare 502 because Bedrock serves them only through an inference profile. Vornik now uses your region's profile (a global one only with `chat.router.bedrock.allow_global_inference_profiles: true`, since it can send prompts to any AWS region). The list leaves out legacy, provisioned-only and variant IDs, and a model that cannot be served answers 404 `MODEL_NOT_AVAILABLE` instead of 502.
+- **Set a model's sampling once, and it is sent with every request.** `runtime.agent_llm.model_limits.<model>.sampling` takes `temperature`, `top_p`, `top_k`, `min_p` and the penalties. Before, Vornik sent none, so moving a model to another engine silently changed its sampling. A value a request sets itself still wins. OpenAI-compatible endpoints only.
+- **Size the database pool per daemon.** `database.max_open_conns` and `database.max_idle_conns` set how many PostgreSQL connections a daemon opens (defaults 25 and 5), so several daemons can share one server. The doctor's new `db_pool_headroom` check compares the pool with the server's limit and what other clients hold.
+- **A daemon with chat turned on but no working chat says so.** If the chat key is missing, `/readyz` now answers not ready and the startup log names the missing setting and the files it belongs in. Before, the daemon reported ready and chat stayed off silently. On Community Edition the startup log also stops mentioning a credential store, which that edition does not have, and names any empty settings instead.
+- **The Claude Code plugin works however Vornik is connected.** Its skills and commands name Vornik's tools by their plain names, so they work through the plugin, a claude.ai connector or a server you added.
+
+**Issue grooming**
+
+- **Grooming limits in the project form.** The project settings form has an "Issue grooming limits" section for the four per-run limits (issue reads, label writes, comments, close proposals). The switches that turn a grooming write on stay in the project file, so enabling one remains a deliberate edit.
+- **A grooming run can read every issue.** `forge.issues.max_reads_per_run` raises one task's issue-read allowance above the default 100 calls (the shipped housekeeping project sets 200); the data limit is unchanged. A run that is refused a listing now stops paging and reports how many issues it did not reach, instead of retrying until it fails.
+- **Weekly grooming reaches every issue, oldest-updated first.** Its listing asked for later pages in a way the tool ignored, so each run saw only the newest 30 issues; it now pages through all of them, starting with the ones untouched longest. The issue tool now refuses an argument it does not know, by name, instead of dropping it, and can sort by last update.
+
+### Fixes
+
+**Security**
+
+- **Security: the Slack bot token is sent only to Slack.** A shared image or voice message's download URL now has to be an https Slack address before the bot token is attached. Before, a file whose download URL pointed elsewhere received the token.
+- **Security fix:** GitHub's new App installation tokens are now detected and redacted wherever Vornik checks for secrets.
+- **Security fix:** the live task page can no longer be made to touch the JavaScript object prototype through an id in its event stream, and log lines can no longer be forged through an approver-device request id.
+
+**Replays**
+
+- **A Black Box replay no longer teaches the learning layer.** A replay changes one variable on purpose, yet its step outcomes, memory retrievals and instinct applications were read as evidence: they were counted in instinct mining and lift measurement, averaged into quality trends and configuration advice, and kept unused memory from being proposed for pruning. Those reads now skip replay tasks and their children, and a replay records no instinct application. The judge still scores a replay, so the compare view keeps its verdict.
+- **A Black Box replay no longer acts outside itself.** Only a replay's agent tool calls were held back; its system steps (posting a review, indexing into memory), project calls and approval steps ran live, and on success a replay merged its work into the project and notified chat channels. Those steps are now refused and take their failure route, the success-path effects are skipped, and a replay's children are replays too. Read-only steps still run.
+- **Replay overrides apply only to replays.** A task that carried a model, prompt, budget, tool-result or memory override had those overrides honoured whoever created it, so a submitter could set them on their own task. They now apply only to replays Vornik creates; any other task with such a block keeps the replay's restrictions and ignores the overrides.
+
+**Reliability**
+
+- **A finished app sign-in says it finished.** A long detour at GitHub
+  between Vornik's sign-in and its consent page could end on "This sign-in
+  expired" although the connection had worked. A sign-in in progress now
+  lasts 30 minutes, asking again for one that finished says the app is
+  connected, and one that did expire says why and what to do next.
+
+- **`vornikctl leader-lock release` works on Community.** The doctor recommends it for an orphaned leader lock, and on Community the command was refused as an Enterprise feature. An admin-class key now releases an expired lock in both editions.
+- **The doctor no longer warns about shipped review workflows.** `workflow_onfail_masking` warned on six optional steps of four workflows Vornik ships. A system step whose failure routes exactly like its success is now treated as optional; an agent step of that shape is still flagged.
+- **Model comparisons start again.** `agentbench-reproduce.sh --compare-models` was refused at every arm by its own configuration check, and its model probe failed on reasoning models that refuse a 4-token reply. The check now accepts the pinned swarm exactly as `pin-swarm` wrote it, and the probe sends a 64-token request and says when the endpoint refused the request rather than the model.
+- **A parallel branch runs in the role it names.** A branch, or an attempts entry, that names no workflow ran the project's default workflow, so its role changed nothing. It now runs one agent step in that role with the branch prompt, as documented. A branch that should run a pipeline names it with `workflow`.
+- **A connector you vet reaches the phone on a config reload.** A connectors file written after the daemon started was ignored until a restart, though the example says a reload is enough. A file that does not load keeps the previous connectors, and `vornikctl config reload` names the error.
+- **The phone's Connectors and Standing approvals pages say why they are empty.** The Connectors page no longer claims Vornik ships reviewed connectors: your operator vets them. The Standing page says when a grant is offered.
+- **The reference `mail-reply` workflow allows standing approvals.** Approving one reply can also allow more replies to that same address for up to 7 days and 20 sends, without showing each one.
+- **The OAuth audit trail is complete on PostgreSQL.** Sign-in, refresh, refusal and revocation rows were silently dropped there.
+- **A sign-in that loses a race to reuse its token still ends.**
+- **OAuth discovery probes answer 404, not 401**, so a client is not told to log in where Vornik serves nothing.
+- **An Enterprise sign-in during a config reload no longer crashes.** A member default removed between the consent decision and the key mint is refused instead of crashing, and an unset one says connecting apps is not set up rather than "not a member".
+- More > Manage > Projects is the menu name again.
+
+### Upgrade requirements
+
+- **Run the upgrade in a quiet window.** Migration 276 builds two indexes for the project page's counts, and writes to those tables wait while it builds: seconds on a small memory table, longer on a larger one. Nothing else to do; the rest of this release's migrations are additive.
 
 ---
 

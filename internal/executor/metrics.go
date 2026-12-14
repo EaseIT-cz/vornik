@@ -109,6 +109,15 @@ type Metrics struct {
 	// in the worktree). The sum over result is the merge-back failure count
 	// (executor design §9.5.6).
 	MergeBackPreservedTotal *prometheus.CounterVec
+	// Collaborative steps (#606, design §2.3, §2.2a): decide steps by result,
+	// their candidates by status, and attempt worktrees discarded instead of
+	// merged.
+	DecideOutcomesTotal            *prometheus.CounterVec
+	DecideCandidatesTotal          *prometheus.CounterVec
+	AttemptWorktreesDiscardedTotal *prometheus.CounterVec
+	// ReplaySideEffectRefusedTotal counts actions a counterfactual replay was
+	// refused (#1076), by kind.
+	ReplaySideEffectRefusedTotal *prometheus.CounterVec
 
 	// WorkspaceRefreshTotal counts every task eligible for the opt-in pre-work
 	// refresh (workspace.refresh_before_work, a SCHEDULED or AUTONOMOUS
@@ -642,6 +651,38 @@ func NewMetrics(registerer prometheus.Registerer) *Metrics {
 				Help:      "Non-backlog tracked files restored to HEAD at a failed/cancelled task terminal. Non-zero = worktree-contract violation (agent wrote to the shared clone directly).",
 			},
 			[]string{"project"},
+		),
+		DecideOutcomesTotal: promauto.With(registerer).NewCounterVec(
+			prometheus.CounterOpts{
+				Namespace: "vornik",
+				Name:      "decide_outcomes_total",
+				Help:      "Decide steps by result: winner, no_passing, winner_not_applicable, commit_failed, verifier (collaborative steps, #606).",
+			},
+			[]string{"project", "result"},
+		),
+		DecideCandidatesTotal: promauto.With(registerer).NewCounterVec(
+			prometheus.CounterOpts{
+				Namespace: "vornik",
+				Name:      "decide_candidates_total",
+				Help:      "Decide-step candidates by status: passed, failed, not_applied, tampered, timeout, not_run. A rising tampered count is candidates trying to change the tests (collaborative steps, #606).",
+			},
+			[]string{"project", "status"},
+		),
+		AttemptWorktreesDiscardedTotal: promauto.With(registerer).NewCounterVec(
+			prometheus.CounterOpts{
+				Namespace: "vornik",
+				Name:      "attempt_worktrees_discarded_total",
+				Help:      "Worktrees of successful attempts children discarded instead of merged, residue included (collaborative steps, #606).",
+			},
+			[]string{"project"},
+		),
+		ReplaySideEffectRefusedTotal: promauto.With(registerer).NewCounterVec(
+			prometheus.CounterOpts{
+				Namespace: "vornik",
+				Name:      "replay_side_effect_refused_total",
+				Help:      "Actions a counterfactual replay was refused: system, call_project, spawn_project, approval or merge (#1076).",
+			},
+			[]string{"kind"},
 		),
 		MergeBackPreservedTotal: promauto.With(registerer).NewCounterVec(
 			prometheus.CounterOpts{

@@ -51,7 +51,8 @@ type Verification struct {
 
 // ReproductionDraw is reproduction.json.
 type ReproductionDraw struct {
-	Seed       string   `json:"seed"` // hex, 32 bytes
+	Seed       string   `json:"seed"`     // hex, 32 bytes
+	TaskIDs    []string `json:"task_ids"` // the ids the sample was drawn from (GitHub #1022)
 	Sample     []string `json:"sample"`
 	DrawnBy    string   `json:"drawn_by"`
 	DrawnOn    string   `json:"drawn_on"`

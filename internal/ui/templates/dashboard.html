@@ -106,31 +106,6 @@
 
             {{end}}
 
-            {{/* The home page's own blocks (#756, design §14.2): what got done
-                 and what is next. The engineering tiles are on /ui/diagnostics. */}}
-            <section class="grid gap-4 grid-cols-1 sm:grid-cols-3" aria-label="Today" data-block="stats">
-                <div class="v-stat">
-                    <span class="v-stat__label">Done today</span>
-                    <span class="v-stat__value">{{if .DoneTodayShown}}{{.DoneToday}} job{{if ne .DoneToday 1}}s{{end}}{{else}}—{{end}}</span>
-                    <span class="v-stat__context">{{if gt .ActiveTaskCount 0}}{{.ActiveTaskCount}} in flight{{else}}nothing in flight{{end}}</span>
-                </div>
-                <div class="v-stat">
-                    <span class="v-stat__label">Spent, last 24 hours</span>
-                    <span class="v-stat__value">{{fmtUSD .Spend.Day24hUSD}}</span>
-                    <span class="v-stat__context">{{fmtUSD .Spend.Day7USD}} over 7 days</span>
-                </div>
-                <div class="v-stat">
-                    <span class="v-stat__label">Next scheduled</span>
-                    {{if .NextScheduled}}
-                    <span class="v-stat__value text-2xl">{{.NextScheduled.ProjectID}}</span>
-                    <span class="v-stat__context">{{.NextScheduled.EtaLabel}}</span>
-                    {{else}}
-                    <span class="v-stat__value text-2xl">Nothing scheduled</span>
-                    <span class="v-stat__context">Assistants run when you ask</span>
-                    {{end}}
-                </div>
-            </section>
-
             <section class="space-y-3" aria-labelledby="recent-heading" data-block="recent">
                 <div class="flex items-baseline justify-between gap-3">
                     <h2 id="recent-heading" class="text-lg font-semibold text-ink-100">Recently done</h2>
@@ -145,6 +120,31 @@
                 {{else}}
                 <div class="v-card"><div class="v-empty"><div class="v-empty__title">Nothing finished yet today</div><div>Ask an assistant for something and its results show up here.</div></div></div>
                 {{end}}
+            </section>
+
+            {{/* The home page's own blocks (#756, design §14.2): what got done
+                 and what is next. The engineering tiles are on /ui/diagnostics. */}}
+            <section class="v-stats-row grid gap-4 grid-cols-1 sm:grid-cols-3 max-sm:grid-cols-3 max-sm:gap-2" aria-label="Today" data-block="stats">
+                <div class="v-stat">
+                    <span class="v-stat__label">Done today</span>
+                    <span class="v-stat__value">{{if .DoneTodayShown}}{{.DoneToday}} job{{if ne .DoneToday 1}}s{{end}}{{else}}—{{end}}</span>
+                    <span class="v-stat__context">{{if gt .ActiveTaskCount 0}}{{.ActiveTaskCount}} in flight{{else}}nothing in flight{{end}}</span>
+                </div>
+                <div class="v-stat">
+                    <span class="v-stat__label">Spent, last 24 hours</span>
+                    <a href="/ui/spend?window=24h" class="v-stat__value hover:underline">{{fmtUSD .Spend.Day24hUSD}}</a>
+                    <a href="/ui/spend?window=24h" class="v-stat__context hover:underline">See spend</a>
+                </div>
+                <div class="v-stat">
+                    <span class="v-stat__label">Next scheduled</span>
+                    {{if .NextScheduled}}
+                    <span class="v-stat__value text-2xl">{{.NextScheduled.ProjectID}}</span>
+                    <span class="v-stat__context">{{.NextScheduled.EtaLabel}}</span>
+                    {{else}}
+                    <span class="v-stat__value text-2xl">Nothing scheduled</span>
+                    <span class="v-stat__context">Assistants run when you ask</span>
+                    {{end}}
+                </div>
             </section>
             </div>
 

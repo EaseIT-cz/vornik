@@ -10,11 +10,17 @@ description: |
   exists: it reads each recall's design_record count.
 ---
 
-In this harness the tools are `mcp__plugin_vornik-companion_vornik__recall`,
-`mcp__plugin_vornik-companion_vornik__remember`,
-`mcp__plugin_vornik-companion_vornik__memory_correct` and
-`mcp__plugin_vornik-companion_vornik__delegate`; they may arrive deferred, so
-load them with ToolSearch before the first call. The repository's scope is the
+Vornik's tools are named here by their bare name (`recall`, `delegate`,
+and so on). Call them on a Vornik server this session has, in this order:
+this plugin's (`mcp__plugin_vornik-companion_vornik__recall` and so on),
+then one you added directly, then a provider's connector, such as a
+claude.ai one, only when there is no direct one. A Vornik admin connection
+(one offering `describe_installation`) is only for setting Vornik up, never
+for memory or delegation.
+
+The tools are `recall`, `remember`, `memory_correct` and
+`delegate`; they may arrive deferred, so load them with ToolSearch, by the
+full names your tool list shows, before the first call. The repository's scope is the
 one the SessionStart directive names. To send files to a workflow, use
 `/vornik-companion:upload` (for example
 `/vornik-companion:upload companion-doc-review "<what to check>" <record> <files>`);

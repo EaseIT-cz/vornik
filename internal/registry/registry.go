@@ -725,7 +725,7 @@ func (r *Registry) LoadFromPaths(paths ...string) error {
 }
 
 func validateConfigSet(cfg *ConfigSet) error {
-	var errs []error
+	errs := validateSlackTeams(cfg)
 
 	for projectID, project := range cfg.projects {
 		swarm, swarmExists := cfg.swarms[project.SwarmID]
@@ -1091,4 +1091,49 @@ func (r *Registry) ProjectPriorities() map[string]int {
 		priorities[id] = p.DefaultPriority
 	}
 	return priorities
+}
+
+// validateSlackTeams keeps two Slack apps on one workspace from serving one
+// Slack channel (GitHub #1084, slack-channel-continuity.md amendment
+// 2026-12-11): projects sharing a team_id must have disjoint
+// channel_allowlists, and none may set allow_unlisted_senders, which admits
+// every channel. It runs at boot and on every reload, so a reload that would
+// break the rule is rejected whole. (Distinct signing secrets are checked
+// where secrets are read, in the Slack channel builder.)
+func validateSlackTeams(cfg *ConfigSet) []error {
+	byTeam := map[string][]*Project{}
+	for _, p := range cfg.projects {
+		if p != nil && p.Slack.Enabled() {
+			team := strings.TrimSpace(p.Slack.TeamID)
+			byTeam[team] = append(byTeam[team], p)
+		}
+	}
+	var errs []error
+	teams := make([]string, 0, len(byTeam))
+	for team := range byTeam {
+		teams = append(teams, team)
+	}
+	sort.Strings(teams)
+	for _, team := range teams {
+		ps := byTeam[team]
+		if len(ps) < 2 {
+			continue
+		}
+		sort.Slice(ps, func(i, j int) bool { return ps[i].ID < ps[j].ID })
+		owner := map[string]string{}
+		for _, p := range ps {
+			if p.Slack.AllowUnlistedSenders {
+				errs = append(errs, fmt.Errorf("project '%s' slack: allow_unlisted_senders admits every channel, but team '%s' is shared with another project", p.ID, team))
+			}
+			for _, c := range p.Slack.ChannelAllowlist {
+				c = strings.TrimSpace(c)
+				if other, ok := owner[c]; ok && other != p.ID {
+					errs = append(errs, fmt.Errorf("projects '%s' and '%s' slack: channel '%s' is in both channel_allowlists on team '%s'; two apps cannot serve one channel", other, p.ID, c, team))
+					continue
+				}
+				owner[c] = p.ID
+			}
+		}
+	}
+	return errs
 }

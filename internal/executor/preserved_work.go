@@ -70,6 +70,19 @@ func preserveFailedWork(ctx context.Context, projectDir, worktreeDir, taskID str
 	if worktreeDir != "" {
 		if fi, err := os.Stat(worktreeDir); err == nil && fi.IsDir() {
 			sha = revParseCommit(ctx, worktreeDir, "HEAD")
+			// Uncommitted work is in no commit: snapshot it, or report that
+			// it could not be pinned (executor design §9.8, #1094).
+			// workspaceDirty reports a failed git status as dirty, so an
+			// unreadable tree is snapshotted too.
+			if dirty, _ := workspaceDirty(ctx, worktreeDir); dirty && sha != "" {
+				snap, err := snapshotUncommitted(ctx, worktreeDir, sha)
+				if err != nil {
+					logger.Error().Err(err).Str("task_id", taskID).Str("worktree_dir", worktreeDir).
+						Msg("merge-back failed and the uncommitted work could NOT be pinned; only the worktree may hold it, and the task's retry may delete it")
+					return PreservedWork{}, fmt.Errorf("snapshot the uncommitted work: %w", err)
+				}
+				sha = snap
+			}
 		}
 	}
 	if sha == "" {
@@ -100,6 +113,30 @@ func preserveFailedWork(ctx context.Context, projectDir, worktreeDir, taskID str
 	logger.Warn().Str("task_id", taskID).Str("ref", ref).Str("commit", sha).
 		Msg("merge-back failed: the task's work is pinned to a preserved ref for recovery")
 	return PreservedWork{Ref: ref, SHA: sha, TaskID: taskID, Attempt: attempt, PreservedAt: time.Unix(now.Unix(), 0)}, nil
+}
+
+// snapshotUncommitted writes the worktree's uncommitted work as a commit and
+// returns it, without running hooks and without moving any ref. git add -A
+// stages new files; git stash create then writes the index and worktree as a
+// commit on top of HEAD. stash create is the only stash form the
+// process-spawn law allows: it writes objects and changes no ref or file
+// (added for the #484 pre-reset backup). It leaves the worktree's index
+// staged, which is harmless: the worktree is kept for recovery and replaced
+// by the task's retry. An empty stash create means there was nothing
+// uncommitted after all; head is returned, as today.
+func snapshotUncommitted(ctx context.Context, worktreeDir, head string) (string, error) {
+	if out, err := gitExec.combined(ctx, "-C", worktreeDir, "add", "-A"); err != nil {
+		return "", fmt.Errorf("git add -A: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	out, err := gitExec.output(ctx, "-C", worktreeDir, "stash", "create")
+	if err != nil {
+		return "", fmt.Errorf("git stash create: %w", err)
+	}
+	sha := strings.TrimSpace(string(out))
+	if sha == "" {
+		return head, nil
+	}
+	return sha, nil
 }
 
 func shortSHA(sha string) string {

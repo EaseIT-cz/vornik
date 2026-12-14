@@ -52,6 +52,10 @@ func (s *stubRateLimitAPIKeyRepo) UpdateAllowedWorkflows(context.Context, string
 func (s *stubRateLimitAPIKeyRepo) UpdateAllowPush(context.Context, string, bool) error {
 	return nil
 }
+
+func (*stubRateLimitAPIKeyRepo) UpdateDefaultRepoScope(context.Context, string, string) error {
+	return nil
+}
 func (s *stubRateLimitAPIKeyRepo) RevokeByName(context.Context, string) error { return nil }
 
 func intPtr(v int) *int { return &v }

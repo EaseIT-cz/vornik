@@ -79,10 +79,17 @@ func (c *Channel) HandMadeApps() map[int64]string {
 	if c == nil {
 		return nil
 	}
-	if p := c.handMadeApps.Load(); p != nil {
-		return *p
+	p := c.handMadeApps.Load()
+	if p == nil {
+		return nil
 	}
-	return nil
+	// A copy, as SetHandMadeApps takes one: a caller that changes the map
+	// must not change the channel's set (GitHub #1023).
+	m := make(map[int64]string, len(*p))
+	for id, s := range *p {
+		m[id] = s
+	}
+	return m
 }
 
 type verifiedAppKey struct{}

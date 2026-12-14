@@ -52,8 +52,11 @@ type Repositories struct {
 	InstinctRatingRollup   persistence.InstinctRatingRollupRepository
 	ForgeCIOutcomes        persistence.ForgeCIOutcomeRepository
 	ExecutionRatings       persistence.ExecutionRatingRepository
-	RatingRollup           persistence.RatingRollupRepository
-	Proposals              persistence.ProposalRepository
+	// VerificationEvidence reads the stored verdicts on task results for the
+	// verification_sources doctor check (GitHub #1062). Read-only.
+	VerificationEvidence persistence.VerificationEvidenceRepository
+	RatingRollup         persistence.RatingRollupRepository
+	Proposals            persistence.ProposalRepository
 	// CostTuningCanaries backs the cost/quality canary + regression
 	// auto-rollback guard (LLD 2026-07-24-cost-quality-canary-rollback §D).
 	CostTuningCanaries persistence.CostTuningCanaryRepository
@@ -483,6 +486,7 @@ func buildSQLiteRepositories(db *sql.DB) *Repositories {
 		ExecInjectedSkills:             sqlite.NewExecutionInjectedSkillRepository(db),
 		InstinctRatingRollup:           sqlite.NewInstinctRatingRollupRepository(db),
 		ExecutionRatings:               sqlite.NewExecutionRatingRepository(db),
+		VerificationEvidence:           sqlite.NewVerificationEvidenceRepository(db),
 		RatingRollup:                   sqlite.NewRatingRollupRepository(db),
 		Proposals:                      sqlite.NewProposalRepository(db),
 		CostTuningCanaries:             sqlite.NewCostTuningCanaryRepository(db),
@@ -611,24 +615,30 @@ func withSQLiteTradingStores(r *Repositories, db *sql.DB) {
 	r.TradingSnapshots = sqlite.NewTradingSnapshotRepository(db)
 }
 
-func openPostgres(ctx context.Context, cfg config.DatabaseConfig) (*Backend, error) {
-	pgCfg := postgres.Config{
+// postgresConfigFor builds the connection settings for a database block;
+// the pool limits come from the config (database.max_open_conns and
+// max_idle_conns, defaults applied by PoolLimits: GitHub #1042).
+func postgresConfigFor(cfg config.DatabaseConfig) postgres.Config {
+	maxOpen, maxIdle := cfg.PoolLimits()
+	return postgres.Config{
 		Host:            cfg.Host,
 		Port:            cfg.Port,
 		Database:        cfg.Name,
 		User:            cfg.User,
 		Password:        cfg.Password,
 		SSLMode:         cfg.SSLMode,
-		MaxOpenConns:    25,
-		MaxIdleConns:    5,
+		MaxOpenConns:    maxOpen,
+		MaxIdleConns:    maxIdle,
 		ConnMaxLifetime: 5 * time.Minute,
 		ConnectTimeout:  10 * time.Second,
 		// A first install starts the daemon while PostgreSQL initialises in
 		// its container (#945); the unit's TimeoutStartSec=300 bounds it.
 		StartupWait: 60 * time.Second,
 	}
+}
 
-	pgDB, err := postgres.Connect(ctx, pgCfg)
+func openPostgres(ctx context.Context, cfg config.DatabaseConfig) (*Backend, error) {
+	pgDB, err := postgres.Connect(ctx, postgresConfigFor(cfg))
 	if err != nil {
 		return nil, fmt.Errorf("storage: connect postgres: %w", err)
 	}
@@ -664,6 +674,7 @@ func Build(dbtx persistence.DBTX) *Repositories {
 		ExecInjectedSkills:             postgres.NewExecutionInjectedSkillRepository(dbtx),
 		InstinctRatingRollup:           postgres.NewInstinctRatingRollupRepository(dbtx),
 		ExecutionRatings:               postgres.NewExecutionRatingRepository(dbtx),
+		VerificationEvidence:           postgres.NewVerificationEvidenceRepository(dbtx),
 		RatingRollup:                   postgres.NewRatingRollupRepository(dbtx),
 		Proposals:                      postgres.NewProposalRepository(dbtx),
 		CostTuningCanaries:             postgres.NewCostTuningCanaryRepository(dbtx),

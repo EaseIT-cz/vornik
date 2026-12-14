@@ -31,7 +31,11 @@ import (
 type Config struct {
 	Endpoint string // the companion endpoint URL
 	Key      string
-	HTTP     *http.Client
+	// Token, when set, is asked for the bearer on every request instead of
+	// Key: a signed-in machine's access token expires within the hour and
+	// is refreshed under the key file's lock (LLD 25 F4.1 A, GitHub #1024).
+	Token func(context.Context) (string, error)
+	HTTP  *http.Client
 	// PollEvery is how often the bridge lists the tools itself to notice a
 	// change (agent-administered design §18.14); zero is DefaultPollEvery.
 	PollEvery time.Duration
@@ -147,7 +151,15 @@ func post(ctx context.Context, hc *http.Client, cfg Config, session, version str
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
-	req.Header.Set("Authorization", "Bearer "+cfg.Key)
+	bearer := cfg.Key
+	if cfg.Token != nil {
+		t, terr := cfg.Token(ctx)
+		if terr != nil {
+			return "", fmt.Errorf("no current sign-in: %w", terr)
+		}
+		bearer = t
+	}
+	req.Header.Set("Authorization", "Bearer "+bearer)
 	if session != "" {
 		req.Header.Set("Mcp-Session-Id", session)
 	}

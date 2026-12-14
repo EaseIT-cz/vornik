@@ -175,9 +175,18 @@ func (h *DoctorHandlers) requireAdminClass(w http.ResponseWriter, r *http.Reques
 		respondError(w, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "server not wired; cannot authenticate")
 		return false
 	}
-	if !h.server.isAdminClassRequest(r) {
+	return h.server.requireAdminClass(w, r, "the doctor")
+}
+
+// requireAdminClass gates a route on isAdminClassRequest and writes the 403
+// refusal, naming what was refused. It is the both-editions twin of
+// requireAdminGate (which answers 501 on Community): use it on an admin
+// route that Community must serve, such as leader-lock release (#1051).
+// TestAdminHandlersRequireAdminGate accepts either gate on /api/v1/admin/.
+func (s *Server) requireAdminClass(w http.ResponseWriter, r *http.Request, what string) bool {
+	if !s.isAdminClassRequest(r) {
 		respondError(w, http.StatusForbidden, "ADMIN_SCOPE_REQUIRED",
-			"the doctor needs an admin-class key (admin.allowed_keys, with admin.enabled) or an admin session")
+			what+" needs an admin-class key (admin.allowed_keys, with admin.enabled) or an admin session")
 		return false
 	}
 	return true

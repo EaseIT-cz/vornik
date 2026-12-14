@@ -117,7 +117,8 @@ func (s *Server) AgentForgeIssues(w http.ResponseWriter, r *http.Request) {
 		audit.BudgetSkipped = true
 	} else {
 		iss := p.Forge.Issues
-		if why, ok := s.forgeIssueBudget.reserveCall(actx.taskID, func() (apiTaskSpend, error) { return s.deriveForgeIssueSpend(r.Context(), actx.taskID, iss) }); !ok {
+		limit := forgeReadLimit(iss)
+		if why, ok := s.forgeIssueBudget.reserveCallUpTo(actx.taskID, limit, "this task's forge read budget", "; forge.issues.max_reads_per_run raises it", func() (apiTaskSpend, error) { return s.deriveForgeIssueSpend(r.Context(), actx.taskID, iss) }); !ok {
 			refuse(why)
 			return
 		}
@@ -261,7 +262,7 @@ func (s *Server) logForgeIssueAudit(ctx context.Context, project string, a agent
 // daemon's own rows count (a top-level JSON status other than pending); the
 // entrypoint's per-call row is not a second call. Each counted row comes with
 // at most one pending and one entrypoint row, so a full page of legitimate
-// rows already holds more than maxAgentAPICallsPerTask counted rows; rows
+// rows already holds more than forgeReadLimit counted rows; rows
 // injected through the tool-audit route can only raise the count.
 func (s *Server) deriveForgeIssueSpend(ctx context.Context, task string, iss registry.ProjectForgeIssues) (apiTaskSpend, error) {
 	rows, complete, err := s.taskToolAuditRows(ctx, task, forgeIssueToolNames, forgeIssuePageSize(iss))
@@ -271,7 +272,7 @@ func (s *Server) deriveForgeIssueSpend(ctx context.Context, task string, iss reg
 	if !complete {
 		// Exactly exhausted: forgeIssueBudget is an apiBudgetTracker, whose
 		// reserveCall enforces these same two ceilings.
-		return apiTaskSpend{calls: maxAgentAPICallsPerTask, bytes: maxAgentAPIBytesPerTask}, nil
+		return apiTaskSpend{calls: forgeReadLimit(iss), bytes: maxAgentAPIBytesPerTask}, nil
 	}
 	var out apiTaskSpend
 	for _, row := range rows {
@@ -430,8 +431,16 @@ const forgeCrossRepoPageSize = 3*maxAgentAPICallsPerTask + 16
 // one write tool run more often than the read budget allows (#981): three
 // rows a call for the largest of the budget and the caps.
 func forgeIssuePageSize(iss registry.ProjectForgeIssues) int {
-	n := max(maxAgentAPICallsPerTask, iss.MaxLabelWritesPerRun, iss.MaxCommentsPerRun)
+	n := max(forgeReadLimit(iss), iss.MaxLabelWritesPerRun, iss.MaxCommentsPerRun)
 	return 3*n + 16
+}
+
+// forgeReadLimit is the forge read budget's call ceiling for one task: 100,
+// or forge.issues.max_reads_per_run when that is larger (GitHub #1050). A
+// grooming run reads up to 10 listing pages and 8 issues a page. The byte
+// ceiling (maxAgentAPIBytesPerTask) is unchanged.
+func forgeReadLimit(iss registry.ProjectForgeIssues) int {
+	return max(maxAgentAPICallsPerTask, iss.MaxReadsPerRun)
 }
 
 // forgeIssueToolNames are the audit identities of every forge issue tool; the

@@ -270,8 +270,12 @@ func DefaultPatterns() []Pattern {
 		},
 		// Source-control PATs — vendor-documented prefixes.
 		{
-			Name:        "github_pat",
-			Regex:       `\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b`,
+			Name: "github_pat",
+			// The legacy 40-character tokens, and GitHub App installation
+			// tokens in the stateless format (since 2026; about 520
+			// characters, JWT-shaped: three base64url segments joined by
+			// dots), matched whole (GitHub #1038).
+			Regex:       `\b(?:ghs_[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b)`,
 			Description: "GitHub personal/OAuth/server/refresh token",
 		},
 		{

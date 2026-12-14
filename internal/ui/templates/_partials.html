@@ -824,6 +824,12 @@
         .v-stat { background: rgb(var(--surface-800)); border: 1px solid rgb(var(--surface-600)); border-radius: 12px; padding: 20px; display: flex; flex-direction: column; gap: 4px; }
         .v-stat__label, .v-stat__context { color: rgb(var(--ink-400)); font-size: 13px; line-height: 18px; }
         .v-stat__value { font: 700 32px/40px 'Space Grotesk', 'Manrope', system-ui, sans-serif; letter-spacing: -0.02em; color: rgb(var(--ink-100)); }
+        /* Home's "Today" numbers on a phone: one compact row (GitHub #1089 proposal 7). */
+        @media (max-width: 639px) {
+            .v-stats-row .v-stat { padding: 12px; }
+            .v-stats-row .v-stat__value { font-size: 18px; line-height: 24px; overflow-wrap: anywhere; }
+            .v-stats-row .v-stat__label, .v-stats-row .v-stat__context { font-size: 13px; line-height: 17px; }
+        }
         .v-empty { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 32px 20px; text-align: center; color: rgb(var(--ink-400)); }
         .v-empty__title { font-weight: 600; color: rgb(var(--ink-100)); }
         .v-field { display: flex; flex-direction: column; gap: 4px; }
@@ -1387,7 +1393,10 @@
         if (m[1] === 'owner') {
             document.querySelectorAll('[data-owner-href]').forEach(function (el) {
                 el.classList.remove('hidden');
-                if (el.tagName === 'A') { el.setAttribute('href', el.getAttribute('data-owner-href')); }
+                // Only a same-origin path ("/..." but not "//...") becomes the
+                // link (CodeQL js/xss-through-dom, 2026-12-06).
+                const ownerHref = el.getAttribute('data-owner-href') || '';
+                if (el.tagName === 'A' && ownerHref.charAt(0) === '/' && ownerHref.charAt(1) !== '/') { el.setAttribute('href', ownerHref); }
             });
             document.querySelectorAll('[data-owner-hide]').forEach(function (el) {
                 el.classList.add('hidden');
@@ -1733,20 +1742,20 @@ older rows without the column render cleanly.
      status icon. Semantic mapping: in-progress→info, success→ok, problem→
      danger, attention/transient→warn, passive/idle→neutral. */}}
 {{define "taskStatusBadge"}}
-{{if eq . "PENDING"}}<span class="pill pill-nodot pill-neutral">{{template "iconDot" "bg-gray-400"}}Pending</span>
-{{else if eq . "QUEUED"}}<span class="pill pill-nodot pill-warn">{{template "iconDot" "bg-amber-400"}}Queued</span>
-{{else if eq . "LEASED"}}<span class="pill pill-nodot pill-info">{{template "iconDot" "bg-blue-400"}}Leased</span>
-{{else if eq . "RUNNING"}}<span class="pill pill-nodot pill-info">{{template "iconSpinner"}}Running</span>
-{{else if eq . "WAITING_FOR_CHILDREN"}}<span class="pill pill-nodot pill-neutral">{{template "iconDot" "bg-purple-400"}}Waiting</span>
-{{else if eq . "AWAITING_APPROVAL"}}<span class="pill pill-nodot pill-info">{{template "iconDot" "bg-sky-300"}}Awaiting approval</span>
-{{else if eq . "AWAITING_INPUT"}}<span class="pill pill-nodot pill-warn">{{template "iconDot" "bg-amber-300"}}Awaiting input</span>
-{{else if eq . "AWAITING_EXTERNAL"}}<span class="pill pill-nodot pill-info">{{template "iconDot" "bg-cyan-400"}}Awaiting external</span>
-{{else if eq . "PAUSED"}}<span class="pill pill-nodot pill-warn">{{template "iconDot" "bg-purple-400"}}Paused</span>
-{{else if eq . "COMPLETED"}}<span class="pill pill-nodot pill-ok">{{template "iconCheck"}}Completed</span>
-{{else if eq . "CLOSED"}}<span class="pill pill-nodot pill-ok">{{template "iconCheck"}}Closed</span>
-{{else if eq . "FAILED"}}<span class="pill pill-nodot pill-danger">{{template "iconX"}}Failed</span>
-{{else if eq . "CANCELLED"}}<span class="pill pill-nodot pill-neutral">{{template "iconX"}}Cancelled</span>
-{{else}}<span class="pill pill-nodot pill-neutral">{{.}}</span>
+{{if eq . "PENDING"}}<span title="{{.}}" class="pill pill-nodot pill-neutral">{{template "iconDot" "bg-gray-400"}}{{taskStatusLabel .}}</span>
+{{else if eq . "QUEUED"}}<span title="{{.}}" class="pill pill-nodot pill-warn">{{template "iconDot" "bg-amber-400"}}{{taskStatusLabel .}}</span>
+{{else if eq . "LEASED"}}<span title="{{.}}" class="pill pill-nodot pill-info">{{template "iconDot" "bg-blue-400"}}{{taskStatusLabel .}}</span>
+{{else if eq . "RUNNING"}}<span title="{{.}}" class="pill pill-nodot pill-info">{{template "iconSpinner"}}{{taskStatusLabel .}}</span>
+{{else if eq . "WAITING_FOR_CHILDREN"}}<span title="{{.}}" class="pill pill-nodot pill-neutral">{{template "iconDot" "bg-purple-400"}}{{taskStatusLabel .}}</span>
+{{else if eq . "AWAITING_APPROVAL"}}<span title="{{.}}" class="pill pill-nodot pill-info">{{template "iconDot" "bg-sky-300"}}{{taskStatusLabel .}}</span>
+{{else if eq . "AWAITING_INPUT"}}<span title="{{.}}" class="pill pill-nodot pill-warn">{{template "iconDot" "bg-amber-300"}}{{taskStatusLabel .}}</span>
+{{else if eq . "AWAITING_EXTERNAL"}}<span title="{{.}}" class="pill pill-nodot pill-info">{{template "iconDot" "bg-cyan-400"}}{{taskStatusLabel .}}</span>
+{{else if eq . "PAUSED"}}<span title="{{.}}" class="pill pill-nodot pill-warn">{{template "iconDot" "bg-purple-400"}}{{taskStatusLabel .}}</span>
+{{else if eq . "COMPLETED"}}<span title="{{.}}" class="pill pill-nodot pill-ok">{{template "iconCheck"}}{{taskStatusLabel .}}</span>
+{{else if eq . "CLOSED"}}<span title="{{.}}" class="pill pill-nodot pill-ok">{{template "iconCheck"}}{{taskStatusLabel .}}</span>
+{{else if eq . "FAILED"}}<span title="{{.}}" class="pill pill-nodot pill-danger">{{template "iconX"}}{{taskStatusLabel .}}</span>
+{{else if eq . "CANCELLED"}}<span title="{{.}}" class="pill pill-nodot pill-neutral">{{template "iconX"}}{{taskStatusLabel .}}</span>
+{{else}}<span title="{{.}}" class="pill pill-nodot pill-neutral">{{taskStatusLabel .}}</span>
 {{end}}
 {{end}}
 
@@ -1809,12 +1818,12 @@ Expects a dict:
   {{- /* "All" cell: clear status; keep nested/flat + page size. */ -}}
   {{- if or .FlatQS .LimitQS -}}{{ $href = printf "/ui/tasks?_=1%s%s" .LimitQS .FlatQS }}{{- end -}}
 {{- end -}}
-<a href="{{$href}}" hx-get="{{$href}}" hx-target="#task-content" hx-select="#task-content" hx-swap="outerHTML" hx-push-url="true"
-   class="block text-center px-2 py-2 rounded-lg ring-1 transition-colors {{if $isActive}}{{.ActiveBg}}{{else}}bg-dark-900/60 ring-dark-700 hover:ring-dark-600 hover:bg-dark-900{{end}}"
+<a href="{{$href}}" hx-get="{{$href}}" hx-target="#task-content" hx-select="#task-content" hx-swap="outerHTML" hx-push-url="true"{{if .Title}} title="{{.Title}}"{{else if .Status}} title="{{.Status}}"{{end}}
+   class="block text-center px-2 py-2 rounded-lg ring-1 transition-colors max-sm:inline-flex max-sm:items-center max-sm:gap-1.5 max-sm:px-3{{if and (eq (printf "%v" .Count) "0") (not $isActive) .Status (ne .Status "ACTIVE")}} max-sm:hidden{{end}} {{if $isActive}}{{.ActiveBg}}{{else}}bg-dark-900/60 ring-dark-700 hover:ring-dark-600 hover:bg-dark-900{{end}}"
    aria-current="{{if $isActive}}page{{else}}false{{end}}"
-   aria-label="Filter to {{.Label}} ({{.Count}})"{{if .Title}} title="{{.Title}}"{{end}}>
-    <div class="text-xl font-bold {{.CountColor}} tabular-nums">{{.Count}}</div>
-    <div class="text-xs {{if $isActive}}text-gray-200{{else}}text-gray-500{{end}} mt-0.5">{{.Label}}</div>
+   aria-label="Filter to {{.Label}} ({{.Count}})">
+    <div class="text-xl font-bold {{.CountColor}} tabular-nums max-sm:text-sm">{{.Count}}</div>
+    <div class="text-xs {{if $isActive}}text-gray-200{{else}}text-gray-500{{end}} mt-0.5 max-sm:mt-0">{{.Label}}</div>
 </a>
 {{end}}
 
@@ -1844,7 +1853,7 @@ scanner picks them up. Pass a dict:
             {{end}}
         </svg>
         {{end}}
-        <p class="mt-1.5 text-2xl font-bold {{if $isPurple}}text-purple-800 dark:text-purple-400{{else}}text-accent-400{{end}} tabular-nums">{{fmtUSD2 .USD}}</p>
+        <p class="mt-1.5 text-2xl font-bold text-ink-100 tabular-nums">{{fmtUSD2 .USD}}</p>
     </div>
     <div class="h-0.5 {{if $isPurple}}bg-purple-500/40{{else}}bg-accent-500/40{{end}}"></div>
 </div>

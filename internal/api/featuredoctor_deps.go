@@ -52,6 +52,7 @@ func (s *Server) featureDeps() featuredoctor.Deps {
 		AdminAudit:     s.adminAuditRepo,
 		Durability:     s.featureDurability,
 		A2APeers:       s.featureA2APeers,
+		OAuthSurface:   oauthSurfaceProbe{now: time.Now},
 	}
 }
 

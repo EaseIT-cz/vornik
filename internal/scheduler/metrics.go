@@ -13,6 +13,10 @@ const (
 
 // Metrics holds the Prometheus metrics for the scheduler package.
 type Metrics struct {
+	// HeldPutBackTotal counts put-backs of a retry leased inside its hold, by
+	// outcome: ok, retried_ok, failed (GitHub #1055).
+	HeldPutBackTotal *prometheus.CounterVec
+
 	// LeasesAcquiredTotal is a counter tracking tasks leased by the scheduler.
 	LeasesAcquiredTotal *prometheus.CounterVec
 
@@ -200,7 +204,21 @@ func NewMetrics(registerer prometheus.Registerer) *Metrics {
 		),
 	}
 
+	m.HeldPutBackTotal = promauto.With(registerer).NewCounterVec(prometheus.CounterOpts{
+		Namespace: "vornik",
+		Subsystem: "scheduler",
+		Name:      "held_putback_total",
+		Help:      "Put-backs of a retry leased inside its hold, by outcome (ok, retried_ok, failed).",
+	}, []string{"outcome"})
 	return m
+}
+
+// RecordHeldPutBack counts a held retry's put-back by outcome. Nil-safe.
+func (m *Metrics) RecordHeldPutBack(outcome string) {
+	if m == nil || m.HeldPutBackTotal == nil {
+		return
+	}
+	m.HeldPutBackTotal.WithLabelValues(outcome).Inc()
 }
 
 // RecordNotStartedDispatch counts a not-started release. Nil-safe.

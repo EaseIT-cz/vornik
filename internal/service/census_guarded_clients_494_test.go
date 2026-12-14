@@ -143,7 +143,7 @@ func TestGitHubAppChannel_APIBaseURLIsGuarded_Issue494(t *testing.T) {
 
 // The Slack channel's client. Before #494 buildSlackChannelForProject set
 // http.DefaultClient. FetchAttachment downloads a URL a Slack event names
-// (the check is https only), with the bot token attached.
+// (https on a Slack host since 2026-12-06), with the bot token attached.
 func TestSlackChannel_AttachmentFetchIsGuarded_Issue494(t *testing.T) {
 	port, conns := countingListener(t)
 	p := projectWithSlack("proj-494", "T494", "SLACK_SIGN_494", "SLACK_BOT_494")
@@ -155,8 +155,12 @@ func TestSlackChannel_AttachmentFetchIsGuarded_Issue494(t *testing.T) {
 	}
 	ref := conversation.Attachment{ChannelRef: "slack:T494:https://0.0.0.0:" + port + "/files/x.png"}
 	_, err = ch.FetchAttachment(context.Background(), ref)
-	if err == nil || !strings.Contains(err.Error(), "dial guard") {
-		t.Errorf("attachment fetch from a private address: err = %v, want the dial guard's refusal", err)
+	// Since 2026-12-06 (CE code scanning #115) the fetch also pins the host
+	// to Slack, which refuses this address before any dial; either refusal
+	// keeps the property this test exists for: no connection leaves.
+	refused := err != nil && (strings.Contains(err.Error(), "dial guard") || strings.Contains(err.Error(), "not an https Slack URL"))
+	if !refused {
+		t.Errorf("attachment fetch from a private address: err = %v, want the host pin's or the dial guard's refusal", err)
 	}
 	if n := conns.Load(); n != 0 {
 		t.Fatalf("the private address received %d connection(s) from the Slack client", n)

@@ -57,13 +57,13 @@ func TestIsGitRepo(t *testing.T) {
 func TestAutoCommitLeftoverChanges_NonRepoIsNoop(t *testing.T) {
 	tmp := t.TempDir()
 	assert.NotPanics(t, func() {
-		autoCommitLeftoverChanges(context.Background(), tmp, "task-1", zerolog.Nop())
+		_ = autoCommitLeftoverChanges(context.Background(), tmp, "task-1", zerolog.Nop())
 	})
 }
 
 func TestAutoCommitLeftoverChanges_EmptyDirIsNoop(t *testing.T) {
 	assert.NotPanics(t, func() {
-		autoCommitLeftoverChanges(context.Background(), "", "task-1", zerolog.Nop())
+		_ = autoCommitLeftoverChanges(context.Background(), "", "task-1", zerolog.Nop())
 	})
 }
 
@@ -85,7 +85,7 @@ func TestAutoCommitTrackedChangesOnly_EmptyDirIsNoop(t *testing.T) {
 func TestAutoCommitLeftoverChanges_CommitsDirtyWorktree(t *testing.T) {
 	dir := initGitRepoForTest(t)
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "new-file.txt"), []byte("hello"), 0o600))
-	autoCommitLeftoverChanges(context.Background(), dir, "task-X", zerolog.Nop())
+	_ = autoCommitLeftoverChanges(context.Background(), dir, "task-X", zerolog.Nop())
 	// Verify a commit landed with the task ID in the message.
 	out, err := exec.Command("git", "-C", dir, "log", "-1", "--pretty=%s").CombinedOutput()
 	require.NoError(t, err)
@@ -99,7 +99,7 @@ func TestAutoCommitLeftoverChanges_CleanRepoIsNoop(t *testing.T) {
 	// Capture initial HEAD.
 	before, err := exec.Command("git", "-C", dir, "rev-parse", "HEAD").CombinedOutput()
 	require.NoError(t, err)
-	autoCommitLeftoverChanges(context.Background(), dir, "task-Y", zerolog.Nop())
+	_ = autoCommitLeftoverChanges(context.Background(), dir, "task-Y", zerolog.Nop())
 	after, err := exec.Command("git", "-C", dir, "rev-parse", "HEAD").CombinedOutput()
 	require.NoError(t, err)
 	assert.Equal(t, string(before), string(after), "no new commit on clean repo")

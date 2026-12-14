@@ -30,7 +30,7 @@
                 <a href="/ui/workflows/{{.ID}}/edit" class="tap block glass rounded-xl border border-dark-700 px-4 py-3 hover:border-dark-600 transition-colors">
                     <div class="text-sm font-medium text-gray-100">{{.Label}}</div>
                     <div class="text-xs text-gray-500 mt-1 font-mono">{{.ID}}</div>
-                    {{if .Description}}<div class="text-xs text-gray-400 mt-1">{{.Description}}</div>{{end}}
+                    {{if .Description}}<div data-workflow-desc class="text-xs text-gray-400 mt-1 line-clamp-2">{{.Description}}</div>{{end}}
                     <div class="text-xs text-gray-400 mt-1">{{.StepCount}} step{{if ne .StepCount 1}}s{{end}} · {{.TerminalCount}} terminal{{if ne .TerminalCount 1}}s{{end}}{{if .Entrypoint}} · entry: {{.Entrypoint}}{{end}}</div>
                     <div class="text-xs text-gray-500 mt-1">used by: {{if .UsedBy}}{{range $i, $p := .UsedBy}}{{if $i}}, {{end}}{{$p}}{{end}}{{else}}—{{end}}</div>
                 </a>

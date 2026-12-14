@@ -5,7 +5,15 @@ allowed-tools: mcp__plugin_vornik-companion_vornik__list
 
 # Peek at outstanding vornik tasks
 
-Call `mcp__plugin_vornik-companion_vornik__list` to fetch every companion task this key has
+Vornik's tools are named here by their bare name (`recall`, `delegate`,
+and so on). Call them on a Vornik server this session has, in this order:
+this plugin's (`mcp__plugin_vornik-companion_vornik__recall` and so on),
+then one you added directly, then a provider's connector, such as a
+claude.ai one, only when there is no direct one. A Vornik admin connection
+(one offering `describe_installation`) is only for setting Vornik up, never
+for memory or delegation.
+
+Call the `list` tool to fetch every companion task this key has
 delegated in the last 14 days. Render the result as a compact table with
 columns: `task_id`, `status`, `workflow`, `created_at`.
 

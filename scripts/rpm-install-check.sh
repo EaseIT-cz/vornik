@@ -121,3 +121,31 @@ check "an upgrade (reinstall) keeps the layout" "dnf reinstall -y /dist/'"$BASE"
 
 [ "$fail" = 0 ] && echo "rpm-install-check: OK (self-hosted)" || { echo "rpm-install-check: FAILED (self-hosted)"; exit 1; }
 '
+
+# The self-hosted AWS Marketplace image (GitHub #1099; enterprise packaging
+# design, amendment 2026-12-13, P1 to P3a), in a third clean container: the
+# build creates the marketplace marker as root before installing, so the
+# postinstall generates nothing; the first boot's gen-config --hosting
+# marketplace writes a config that loads, and a re-run changes nothing.
+echo "rpm-install-check: marketplace image install of $BASE in $IMAGE"
+podman run --rm --security-opt label=disable -v "$DIST:/dist:ro" "$IMAGE" bash -c '
+set -euo pipefail
+fail=0
+check() { if eval "$2"; then echo "  ok   $1"; else echo "  FAIL $1"; fail=1; fi; }
+mkdir -p /etc/vornik && : > /etc/vornik/marketplace-image && chmod 0644 /etc/vornik/marketplace-image
+dnf install -y "/dist/'"$BASE"'" >/tmp/dnf.log 2>&1 || { echo DNF_FAILED; tail -25 /tmp/dnf.log; exit 1; }
+
+echo "== #1099: the image carries no config and no key"
+check "no config generated" "test ! -e /etc/vornik/vornik.yaml"
+check "the postinstall said why" "grep -q \"marketplace image: no config generated\" /tmp/dnf.log"
+check "the marker library is installed, 0644" "[ \"\$(stat -c %a /usr/libexec/vornik-enterprise/image-marker.sh)\" = 644 ]"
+
+echo "== #1099: first boot"
+key="$(/usr/bin/vornik-enterprise gen-config --hosting marketplace --quiet 2>/tmp/gen.err)" || { cat /tmp/gen.err; false; }
+check "gen-config printed the minted key" "case \"$key\" in sk-vornik*) true ;; *) false ;; esac"
+check "the config is marketplace with a loopback operations listener" "grep -q \"mode: marketplace\" /etc/vornik/vornik.yaml && grep -q \"operations_address: 127.0.0.1:8081\" /etc/vornik/vornik.yaml"
+again="$(/usr/bin/vornik-enterprise gen-config --hosting marketplace --quiet 2>/tmp/gen2.err)"
+check "a re-run exits 0, prints no key and says so" "[ -z \"$again\" ] && grep -q \"already present; not regenerated\" /tmp/gen2.err"
+
+[ "$fail" = 0 ] && echo "rpm-install-check: OK (marketplace)" || { echo "rpm-install-check: FAILED (marketplace)"; exit 1; }
+'

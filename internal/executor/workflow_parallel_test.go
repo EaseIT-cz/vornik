@@ -26,7 +26,7 @@ func TestBuildParallelBranchSpecs(t *testing.T) {
 			{ID: "b", Role: "analyst", Prompt: "two", Workflow: "research"},
 		},
 	}
-	specs := buildParallelBranchSpecs(step, "fanout", 3)
+	specs := buildParallelBranchSpecs(step, "fanout", 3, "", "")
 	if len(specs) != 2 {
 		t.Fatalf("specs len = %d, want 2", len(specs))
 	}

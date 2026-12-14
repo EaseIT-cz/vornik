@@ -1,6 +1,7 @@
 package agentbench
 
 import (
+	"encoding/hex"
 	"fmt"
 	"math"
 	"math/rand/v2"
@@ -238,4 +239,28 @@ func daysBetween(a, b string) int {
 		return 0
 	}
 	return int(tb.Sub(ta).Hours() / 24)
+}
+
+// CheckDraw reports whether a draw's sample follows from its seed and task
+// ids, so a hand-edited sample cannot pass for a random one (GitHub #1022).
+func CheckDraw(d ReproductionDraw) error {
+	raw, err := hex.DecodeString(d.Seed)
+	if err != nil || len(raw) != 32 {
+		return fmt.Errorf("the draw's seed is not 32 bytes of hex")
+	}
+	if len(d.TaskIDs) == 0 {
+		return fmt.Errorf("the draw records no task ids to re-derive its sample from")
+	}
+	var seed [32]byte
+	copy(seed[:], raw)
+	want := DrawSample(d.TaskIDs, seed)
+	if len(want) != len(d.Sample) {
+		return fmt.Errorf("the draw's sample does not follow from its seed")
+	}
+	for i := range want {
+		if want[i] != d.Sample[i] {
+			return fmt.Errorf("the draw's sample does not follow from its seed")
+		}
+	}
+	return nil
 }

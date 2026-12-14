@@ -3,7 +3,7 @@ sources:
     - path: internal/featuredoctor/feature_instinct.go
       sha256: 00cbe484b24d980cb0e7ad9837584a5c318a82837c1c7ee35422dbd4636a436a
     - path: internal/enterprise/instinct/engine/confidence.go
-      sha256: 0570ac7a29c04c82b3539f1b5039aac038b6565a40213e74c29c610ae70f104e
+      sha256: 80725b3acc96f40e9b45c135d003a4ff27587a71fece88bef2c5ebaa4a8bfe3a
 ---
 # Instinct layer
 

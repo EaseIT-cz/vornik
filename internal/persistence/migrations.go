@@ -10276,4 +10276,140 @@ DROP TABLE IF EXISTS companion_oauth_codes;
 DROP TABLE IF EXISTS companion_oauth_clients;
 `,
 	},
+	{
+		Version: 271,
+		Name:    "companion_oauth_device_codes",
+		// GitHub #1024 (LLD 25 F4.1 A): device authorizations (RFC 8628) for
+		// vornikctl companion login. Device and user codes are stored as
+		// SHA-256 hashes only; key_id is NULL until the person approves.
+		// SQLite: the same table in schemaSQL.
+		Up: `
+CREATE TABLE IF NOT EXISTS companion_oauth_device_codes (
+    id               TEXT PRIMARY KEY,
+    device_code_hash TEXT NOT NULL UNIQUE,
+    user_code_hash   TEXT NOT NULL UNIQUE,
+    client_id        TEXT NOT NULL REFERENCES companion_oauth_clients(id) ON DELETE CASCADE,
+    resource         TEXT NOT NULL,
+    family_id        TEXT NOT NULL,
+    status           TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'denied')),
+    key_id           TEXT REFERENCES api_keys(id) ON DELETE CASCADE,
+    user_id          TEXT NOT NULL DEFAULT '',
+    interval_seconds INTEGER NOT NULL,
+    last_polled_at   TIMESTAMPTZ,
+    expires_at       TIMESTAMPTZ NOT NULL,
+    created_at       TIMESTAMPTZ NOT NULL,
+    decided_at       TIMESTAMPTZ,
+    consumed_at      TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_companion_oauth_device_codes_client ON companion_oauth_device_codes (client_id);
+CREATE INDEX IF NOT EXISTS idx_companion_oauth_device_codes_key ON companion_oauth_device_codes (key_id);
+`,
+		Down: `
+DROP TABLE IF EXISTS companion_oauth_device_codes;
+`,
+	},
+	{
+		Version: 272,
+		Name:    "companion_oauth_revoked_families",
+		// GitHub #1026 (LLD 25, amended 2026-12-05): a family revocation
+		// leaves a mark before its token UPDATE, which a mint reads after
+		// storing its tokens, so a reuse that loses the race to the winner's
+		// insert still ends the sign-in. SQLite: the same table in schemaSQL.
+		Up: `
+CREATE TABLE IF NOT EXISTS companion_oauth_revoked_families (
+    family_id  TEXT PRIMARY KEY,
+    revoked_at TIMESTAMPTZ NOT NULL
+);
+`,
+		Down: `
+DROP TABLE IF EXISTS companion_oauth_revoked_families;
+`,
+	},
+	{
+		Version: 273,
+		Name:    "companion_oauth_clients_fetched_at",
+		// GitHub #1033 (LLD 25 F6): when a metadata-document client's
+		// document was last fetched; NULL for a dynamically registered
+		// client. SQLite: the column in schemaSQL and sqliteAdditiveColumns.
+		Up: `
+ALTER TABLE companion_oauth_clients ADD COLUMN IF NOT EXISTS fetched_at TIMESTAMPTZ;
+`,
+		Down: `
+ALTER TABLE companion_oauth_clients DROP COLUMN IF EXISTS fetched_at;
+`,
+	},
+	{
+		Version: 274,
+		Name:    "instinct_tool_error_steps",
+		// GitHub #1062 B item 2 (instinct layer design, amendment 2026-12-09,
+		// item 2 data model): one row per step that hit a tool error, swapped
+		// or not, so the base-rate gate can compare a swap lesson with steps
+		// that did not swap. Keyed by (execution_id, step_id); inserts ignore
+		// conflicts; the worker deletes rows older than twice the window.
+		// SQLite: the same table in schemaSQL.
+		Up: `
+CREATE TABLE IF NOT EXISTS instinct_tool_error_steps (
+    execution_id TEXT NOT NULL,
+    step_id      TEXT NOT NULL,
+    project_id   TEXT NOT NULL,
+    role         TEXT NOT NULL,
+    swapped_tool TEXT NOT NULL DEFAULT '',
+    succeeded    BOOLEAN NOT NULL,
+    recorded_at  TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (execution_id, step_id)
+);
+CREATE INDEX IF NOT EXISTS idx_instinct_tool_error_steps_window
+    ON instinct_tool_error_steps (project_id, role, step_id, recorded_at);
+`,
+		Down: `
+DROP TABLE IF EXISTS instinct_tool_error_steps;
+`,
+	},
+	{
+		Version: 275,
+		Name:    "instinct_applications_pending_step_retry",
+		// GitHub #1062 A (instinct layer design, amendment 2026-12-09 #1062
+		// A, item 4): the resolver's pending scan also lists retry
+		// exploration's rows, shown (ignored) and withheld, so the partial
+		// index covers both surfaces and the withheld result.
+		Up: `
+DROP INDEX IF EXISTS idx_instinct_applications_pending;
+CREATE INDEX IF NOT EXISTS idx_instinct_applications_pending
+    ON instinct_applications (execution_id, step_id)
+    WHERE surface IN ('lead_recovery', 'step_retry') AND result IN ('ignored', 'auto_applied', 'withheld');
+`,
+		Down: `
+DROP INDEX IF EXISTS idx_instinct_applications_pending;
+CREATE INDEX IF NOT EXISTS idx_instinct_applications_pending
+    ON instinct_applications (execution_id, step_id)
+    WHERE surface = 'lead_recovery' AND result IN ('ignored', 'auto_applied');
+`,
+	},
+	{
+		Version: 276,
+		Name:    "project_page_count_indexes",
+		// GitHub #1088 (design 13, "The change (2026-12-12)"): the project
+		// page's counts read whole projects. The retention preview's
+		// COUNT(*) FROM project_memory_chunks WHERE project_id = $1 AND
+		// created_at < $2 scanned every entry of the project through
+		// idx_memory_chunks_project_scope (project_id, repo_scope, ...):
+		// 11,539 rows, 8,981 blocks, 0.97 to 15.9 s for companion-example.
+		// TaskRepository.CountByStatus scanned the whole tasks table (one
+		// project held 56% of it). Plain CREATE INDEX: applyMigration runs
+		// each migration in a transaction, which CONCURRENTLY cannot use.
+		// The build reads project_memory_chunks' 454 MB heap (production,
+		// 2026-12-12) and tasks' 10 MB, so the write lock lasts seconds, as
+		// for idx_memory_chunks_series (migration 190). SQLite: schemaSQL
+		// already has idx_chunks_project_time and gains idx_tasks_project_status.
+		Up: `
+CREATE INDEX IF NOT EXISTS idx_memory_chunks_project_created
+    ON project_memory_chunks (project_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_tasks_project_status
+    ON tasks (project_id, status);
+`,
+		Down: `
+DROP INDEX IF EXISTS idx_memory_chunks_project_created;
+DROP INDEX IF EXISTS idx_tasks_project_status;
+`,
+	},
 }

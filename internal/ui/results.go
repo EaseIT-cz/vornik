@@ -29,9 +29,6 @@ type ResultsData struct {
 	CurrentPage string
 	Days        int
 	Summary     string // empty when any query failed (§15.2)
-	Chart       barChart
-	ChartShown  bool
-	ChartTotal  string // the series sum, which equals the sentence's cost
 	Rows        []resultsRow
 	TableShown  bool
 }
@@ -59,18 +56,6 @@ func (s *Server) Results(w http.ResponseWriter, r *http.Request) {
 	rows, failed := s.resultsTable(ctx, since, now, scope)
 	failures += failed
 	data.TableShown = failed == 0 && s.llmUsageRepo != nil && s.execRepo != nil
-
-	if s.llmUsageRepo != nil {
-		daily, err := s.resultsDaily(ctx, since, now, scope)
-		if err != nil {
-			s.logger.Warn().Err(err).Msg("results: daily spend")
-			failures++
-		} else {
-			var total float64
-			data.Chart, total = resultsChart(daily, since)
-			data.ChartShown, data.ChartTotal = true, dollarUnit(total)
-		}
-	}
 
 	var jobs int64
 	var cost float64
@@ -150,48 +135,15 @@ func (s *Server) resultsTable(ctx context.Context, since, until time.Time, scope
 			rows = append(rows, *rw)
 		}
 	}
+	// Most jobs first: the table shows results; cost per assistant is on
+	// Spend (GitHub #1089 proposal 5).
 	sort.Slice(rows, func(i, j int) bool {
-		if rows[i].Cost != rows[j].Cost {
-			return rows[i].Cost > rows[j].Cost
+		if rows[i].Jobs != rows[j].Jobs {
+			return rows[i].Jobs > rows[j].Jobs
 		}
 		return rows[i].Name < rows[j].Name
 	})
 	return rows, failed
-}
-
-// resultsDaily sums the daily spend for what the session may see: one
-// global query for all access, one per project for a scoped session (the
-// buckets carry no project to filter on afterwards).
-func (s *Server) resultsDaily(ctx context.Context, since, until time.Time, scope resultsScope) (map[string]float64, error) {
-	ids := scope.scoped
-	if scope.allAccess {
-		ids = []string{""}
-	}
-	out := map[string]float64{}
-	for _, id := range ids {
-		days, err := s.llmUsageRepo.TimeSeriesByDay(ctx, since, until, id)
-		if err != nil {
-			return nil, err
-		}
-		for _, d := range days {
-			out[d.Day.UTC().Format("2006-01-02")] += d.CostUSD
-		}
-	}
-	return out, nil
-}
-
-// resultsChart lays out the 14 daily buckets, zero-filled, and returns the
-// series total the page prints under the chart.
-func resultsChart(daily map[string]float64, since time.Time) (barChart, float64) {
-	vals, dates, tips := make([]float64, resultsDays), make([]string, resultsDays), make([]string, resultsDays)
-	total := 0.0
-	for i := range resultsDays {
-		d := since.AddDate(0, 0, i).Format("2006-01-02")
-		vals[i], dates[i] = daily[d], d
-		tips[i] = fmt.Sprintf("%s: %s", d, dollarUnit(daily[d]))
-		total += daily[d]
-	}
-	return newBarChart(vals, dates, tips, dollarUnit), total
 }
 
 func resultsSentence(jobs int64, cost float64) string {

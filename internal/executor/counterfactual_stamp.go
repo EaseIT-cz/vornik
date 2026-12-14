@@ -3,7 +3,6 @@ package executor
 import (
 	"context"
 
-	"vornik.io/vornik/internal/counterfactual"
 	"vornik.io/vornik/internal/persistence"
 )
 
@@ -28,7 +27,7 @@ func (e *Executor) stampCounterfactual(ctx context.Context, task *persistence.Ta
 	if e.counterfactualStamper == nil || task == nil || execution == nil {
 		return
 	}
-	p := counterfactual.ExtractPayload(task.Payload).Provenance
+	p := e.counterfactualFor(task).Provenance
 	if !p.Known() {
 		return
 	}

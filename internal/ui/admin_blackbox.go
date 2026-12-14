@@ -453,7 +453,7 @@ func (s *Server) AdminBlackBoxTriggersBulkDismiss(w http.ResponseWriter, r *http
 				Source:    "ui",
 				Action:    "blackbox-trigger.dismissed",
 				Target:    id,
-				Before:    "bulk",
+				Before:    persistence.AuditDetail("bulk"),
 				IP:        clientIP(r),
 				UserAgent: r.UserAgent(),
 			})

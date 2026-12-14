@@ -55,24 +55,5 @@ fi
 podman manifest push --all "$list" "docker://$list" >&2
 podman manifest push --all "$list" "docker://$repo:sha-$commit" >&2
 
-raw="$(skopeo inspect --raw "docker://$list")"
-list_hex="$(printf '%s' "$raw" | sha256sum | cut -d' ' -f1)"
-
-lines=("$list_hex  vornik-scraper@$tag")
-for arch in "${platforms[@]}"; do
-  hex="$(printf '%s' "$raw" | python3 -c '
-import json, sys
-arch = sys.argv[1]
-for m in json.load(sys.stdin).get("manifests", []):
-    p = m.get("platform", {})
-    if p.get("os") == "linux" and p.get("architecture") == arch:
-        print(m["digest"].removeprefix("sha256:"))
-        break
-' "$arch")"
-  if [ -z "$hex" ]; then
-    echo "publish-scraper-image: the registry's list for $list has no linux/$arch image" >&2
-    exit 1
-  fi
-  lines+=("$hex  vornik-scraper@$tag/linux-$arch")
-done
-printf '%s\n' "${lines[@]}"
+# The read-back, shared with the agent image's digests (GitHub #1099).
+bash "$root/scripts/release-image-digests.sh" "$list" "$tag" vornik-scraper

@@ -197,10 +197,11 @@ func (r *InstinctRepository) RecomputeConfidence(ctx context.Context, instinctID
 	}
 
 	var lastSeen, createdAt sqlTime
-	var status, triggerKey, distillModel, action string
+	var status, triggerKey, distillModel, action, domain, projectID string
+	var triggerJSON []byte
 	if err := r.db.QueryRowContext(ctx, `
-		SELECT last_seen_at, created_at, status, trigger_key, distill_model, action FROM instincts WHERE id = ?
-	`, instinctID).Scan(&lastSeen, &createdAt, &status, &triggerKey, &distillModel, &action); err != nil {
+		SELECT last_seen_at, created_at, status, trigger_key, distill_model, action, domain, project_id, COALESCE(trigger_json, '') FROM instincts WHERE id = ?
+	`, instinctID).Scan(&lastSeen, &createdAt, &status, &triggerKey, &distillModel, &action, &domain, &projectID, &triggerJSON); err != nil {
 		return err
 	}
 
@@ -244,6 +245,25 @@ func (r *InstinctRepository) RecomputeConfidence(ctx context.Context, instinctID
 		return err
 	}
 
+	// Base-rate gate inputs for a swap lesson (GitHub #1062 B item 2).
+	var baseRate *persistence.BaseRateCounts
+	if role, stepID, tool, ok := persistence.SwapLessonKey(domain, triggerJSON, action); ok {
+		br, err := r.BaseRateCounts(ctx, projectID, role, stepID, tool, time.Now().UTC())
+		if err != nil {
+			return err
+		}
+		baseRate = &br
+	}
+	if baseRate == nil {
+		// Retry exploration (GitHub #1062 A item 5): a lesson with resolved
+		// step_retry rows is gated on its shown arm against its withheld arm,
+		// both in the last BaseRateWindow; the gate may demote it.
+		er, err := r.stepRetryArms(ctx, instinctID, time.Now().UTC())
+		if err != nil {
+			return err
+		}
+		baseRate = er
+	}
 	confidence, nextStatus := score.Score(persistence.InstinctScoreInput{
 		SupportCount:    support,
 		ContradictCount: contradict,
@@ -255,6 +275,8 @@ func (r *InstinctRepository) RecomputeConfidence(ctx context.Context, instinctID
 		AppSucceeded:    appSucceeded,
 		AppFailed:       appFailed,
 		AppIgnored:      appIgnored,
+		RetryResolved:   persistence.IsRetryResolvedAction(action),
+		BaseRate:        baseRate,
 	})
 
 	_, err = r.db.ExecContext(ctx, `
@@ -478,10 +500,11 @@ func (r *InstinctRepository) ListPendingRecoveryApplications(ctx context.Context
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT id, instinct_id, task_id, surface, result, applied_at, execution_id, step_id
 		FROM instinct_applications
-		WHERE surface = ? AND result IN (?, ?) AND execution_id != ''
+		WHERE surface IN (?, ?) AND result IN (?, ?, ?) AND execution_id != ''
 		ORDER BY applied_at ASC
 		LIMIT ?
-	`, persistence.InstinctSurfaceLeadRecovery, persistence.InstinctResultIgnored, persistence.InstinctResultAutoApplied, limit)
+	`, persistence.InstinctSurfaceLeadRecovery, persistence.InstinctSurfaceStepRetry,
+		persistence.InstinctResultIgnored, persistence.InstinctResultAutoApplied, persistence.InstinctResultWithheld, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -508,8 +531,8 @@ func (r *InstinctRepository) ListPendingRecoveryApplications(ctx context.Context
 func (r *InstinctRepository) ResolveApplication(ctx context.Context, id string, result string) error {
 	res, err := r.db.ExecContext(ctx, `
 		UPDATE instinct_applications SET result = ?
-		WHERE id = ? AND result IN (?, ?)
-	`, result, id, persistence.InstinctResultIgnored, persistence.InstinctResultAutoApplied)
+		WHERE id = ? AND result IN (?, ?, ?)
+	`, result, id, persistence.InstinctResultIgnored, persistence.InstinctResultAutoApplied, persistence.InstinctResultWithheld)
 	if err != nil {
 		return err
 	}
@@ -600,3 +623,94 @@ func scanInstinct(scanner interface {
 }
 
 var _ persistence.InstinctRepository = (*InstinctRepository)(nil)
+
+// Demote sets an active or promoted instinct to candidate (GitHub #1062 B:
+// the operator's explicit demotion of retry-resolved lessons). It matches
+// only an active or promoted row, so a retired or candidate one is left
+// alone; ErrNotFound when nothing matched.
+func (r *InstinctRepository) Demote(ctx context.Context, id string) error {
+	res, err := r.db.ExecContext(ctx, `UPDATE instincts SET status = ?, updated_at = ? WHERE id = ? AND status IN (?, ?)`, persistence.InstinctStatusCandidate, sqliteTime(time.Now().UTC()), id, persistence.InstinctStatusActive, persistence.InstinctStatusPromoted)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return persistence.ErrNotFound
+	}
+	return nil
+}
+
+// RecordToolErrorSteps stores tool-error steps for the base-rate gate (GitHub
+// #1062 B item 2). A step already stored is left alone, so overlapping ticks
+// write each step once.
+func (r *InstinctRepository) RecordToolErrorSteps(ctx context.Context, steps []persistence.ToolErrorStep) error {
+	for _, st := range steps {
+		ok := 0
+		if st.Succeeded {
+			ok = 1
+		}
+		if _, err := r.db.ExecContext(ctx, `
+			INSERT INTO instinct_tool_error_steps (execution_id, step_id, project_id, role, swapped_tool, succeeded, recorded_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT (execution_id, step_id) DO NOTHING
+		`, st.ExecutionID, st.StepID, st.ProjectID, st.Role, st.SwappedTool, ok, sqliteTime(st.RecordedAt)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// PruneToolErrorSteps deletes tool-error steps recorded before cutoff.
+func (r *InstinctRepository) PruneToolErrorSteps(ctx context.Context, cutoff time.Time) error {
+	_, err := r.db.ExecContext(ctx, `DELETE FROM instinct_tool_error_steps WHERE recorded_at < ?`, sqliteTime(cutoff))
+	return err
+}
+
+// BaseRateCounts counts a swap lesson's cases (steps that swapped off tool,
+// in [now-W, now)) and its base (steps of the same role and step that hit a
+// tool error and did not swap, in [now-2W, now-W)), W =
+// persistence.BaseRateWindow. An empty projectID (a global lesson) counts
+// every project. A step that swapped off another tool counts on neither side.
+func (r *InstinctRepository) BaseRateCounts(ctx context.Context, projectID, role, stepID, tool string, now time.Time) (persistence.BaseRateCounts, error) {
+	w := persistence.BaseRateWindow
+	end, mid, start := sqliteTime(now), sqliteTime(now.Add(-w)), sqliteTime(now.Add(-2*w))
+	var c persistence.BaseRateCounts
+	err := r.db.QueryRowContext(ctx, `
+		SELECT
+			COALESCE(SUM(CASE WHEN swapped_tool = ? AND recorded_at >= ? AND recorded_at < ? THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN swapped_tool = ? AND recorded_at >= ? AND recorded_at < ? AND succeeded = 1 THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN swapped_tool = '' AND recorded_at >= ? AND recorded_at < ? THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN swapped_tool = '' AND recorded_at >= ? AND recorded_at < ? AND succeeded = 1 THEN 1 ELSE 0 END), 0)
+		FROM instinct_tool_error_steps
+		WHERE role = ? AND step_id = ? AND (? = '' OR project_id = ?) AND recorded_at >= ?
+	`, tool, mid, end, tool, mid, end, start, mid, start, mid, role, stepID, projectID, projectID, start).Scan(&c.LessonN, &c.LessonOK, &c.BaseN, &c.BaseOK)
+	return c, err
+}
+
+// stepRetryArms counts a lesson's resolved retry-exploration rows in the
+// last BaseRateWindow: shown (succeeded/failed) against withheld (GitHub
+// #1062 A item 5). Nil when the lesson has none, so the gate does not apply.
+func (r *InstinctRepository) stepRetryArms(ctx context.Context, instinctID string, now time.Time) (*persistence.BaseRateCounts, error) {
+	var c persistence.BaseRateCounts
+	err := r.db.QueryRowContext(ctx, `
+		SELECT
+			COALESCE(SUM(CASE WHEN result = ? THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN result IN (?, ?) THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN result = ? THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN result IN (?, ?) THEN 1 ELSE 0 END), 0)
+		FROM instinct_applications
+		WHERE instinct_id = ? AND surface = ? AND applied_at >= ?
+	`, persistence.InstinctResultSucceeded,
+		persistence.InstinctResultSucceeded, persistence.InstinctResultFailed,
+		persistence.InstinctResultWithheldSucceeded,
+		persistence.InstinctResultWithheldSucceeded, persistence.InstinctResultWithheldFailed,
+		instinctID, persistence.InstinctSurfaceStepRetry, sqliteTime(now.Add(-persistence.BaseRateWindow))).Scan(&c.LessonOK, &c.LessonN, &c.BaseOK, &c.BaseN)
+	if err != nil {
+		return nil, err
+	}
+	if c.LessonN == 0 && c.BaseN == 0 {
+		return nil, nil
+	}
+	c.Demotes = true
+	return &c, nil
+}

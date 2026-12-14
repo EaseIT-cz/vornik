@@ -7,10 +7,10 @@
 
     <main id="main" tabindex="-1" class="flex-1 max-w-5xl mx-auto w-full py-6 px-4 sm:px-6 lg:px-8 shell-offset">
         <div class="space-y-6">
-            <div class="flex items-start justify-between gap-3">
-                <div>
+            <div class="flex items-start justify-between flex-wrap gap-3">
+                <div class="min-w-0">
                     <h1 class="text-xl font-semibold text-gray-100">{{if .ReadOnly}}View{{else}}Edit{{end}} swarm</h1>
-                    <p class="text-xs text-gray-500 font-mono mt-1">{{.SwarmID}}{{if .SwarmPath}} · {{.SwarmPath}}{{end}}</p>
+                    <p class="text-xs text-gray-500 font-mono mt-1 break-all">{{.SwarmID}}{{if .SwarmPath}} · {{.SwarmPath}}{{end}}</p>
                     {{if not .ReadOnly}}
                     <a href="/ui/swarms/{{.SwarmID}}/schema{{if .AssistProjectID}}?projectId={{.AssistProjectID}}{{end}}" class="text-xs text-brand-300 hover:text-brand-200 underline-offset-2 hover:underline">All parameters (roles + advanced) →</a>{{end}}
                 </div>
@@ -48,7 +48,7 @@
                 <!-- Identity -->
                 <section class="glass rounded-lg border border-dark-700 p-5 space-y-4">
                     <header>
-                        <h2 class="text-sm font-semibold text-gray-200 uppercase tracking-wide">Identity</h2>
+                        <h2 class="text-sm font-semibold text-gray-200">Identity</h2>
                     </header>
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div>
@@ -79,7 +79,7 @@
                 <!-- Roles -->
                 <section class="glass rounded-lg border border-dark-700 p-5 space-y-5">
                     <header>
-                        <h2 class="text-sm font-semibold text-gray-200 uppercase tracking-wide">Roles</h2>
+                        <h2 class="text-sm font-semibold text-gray-200">Roles</h2>
                         <p class="text-xs text-gray-500 mt-1">Each role's system prompt is editable here. Other per-role fields stay read-only for now.</p>
                     </header>
 
@@ -174,7 +174,7 @@
             {{if not .ReadOnly}}
             <section class="rounded-lg border border-red-500/30 bg-red-500/5 p-5 space-y-3" data-testid="swarm-delete-section">
                 <header>
-                    <h2 class="text-sm font-semibold text-red-700 dark:text-red-300 uppercase tracking-wide">Danger zone</h2>
+                    <h2 class="text-sm font-semibold text-red-700 dark:text-red-300">Danger zone</h2>
                     <p class="text-xs text-gray-500 mt-1">Removes <code class="text-gray-300">{{.SwarmID}}.md</code> from disk. Projects still pointing at this swarm will block the delete.</p>
                 </header>
                 <form method="POST" action="/ui/swarms/{{.SwarmID}}/delete" data-confirm="Delete swarm {{.SwarmID}}? This removes the .md from disk and cannot be undone.">

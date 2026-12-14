@@ -553,6 +553,13 @@ type GlobalCounts struct {
 	OAuthCodes   int
 	OAuthTokens  int
 	OAuthClients int
+	// OAuthDeviceCodes counts device authorizations expired over
+	// oauthCodeGraceDays (GitHub #1024, LLD 25 F4.1 A).
+	OAuthDeviceCodes int
+	// OAuthRevokedFamilies counts family revocation marks over
+	// oauthTokenGraceDays old (GitHub #1026, LLD 25): a mark guards only a
+	// mint already in flight when it was written.
+	OAuthRevokedFamilies int
 }
 
 // uiSessionGraceDays is the fixed window kept after a session
@@ -854,10 +861,14 @@ func (s *Sweeper) runGlobal(ctx context.Context, p GlobalPolicy, previewOnly boo
 	// sweep. Fixed grace periods, no config knob.
 	s.runGlobalPrune(ctx, "companion_oauth_codes", days(oauthCodeGraceDays, oauthCodeGraceDays), previewOnly,
 		s.pruneOAuthCodes, &counts.OAuthCodes, &firstErr)
+	s.runGlobalPrune(ctx, "companion_oauth_device_codes", days(oauthCodeGraceDays, oauthCodeGraceDays), previewOnly,
+		s.pruneOAuthDeviceCodes, &counts.OAuthDeviceCodes, &firstErr)
 	s.runGlobalPrune(ctx, "companion_oauth_tokens", days(oauthTokenGraceDays, oauthTokenGraceDays), previewOnly,
 		s.pruneOAuthTokens, &counts.OAuthTokens, &firstErr)
 	s.runGlobalPrune(ctx, "companion_oauth_clients", days(oauthClientIdleDays, oauthClientIdleDays), previewOnly,
 		s.pruneOAuthClients, &counts.OAuthClients, &firstErr)
+	s.runGlobalPrune(ctx, "companion_oauth_revoked_families", days(oauthTokenGraceDays, oauthTokenGraceDays), previewOnly,
+		s.pruneOAuthRevokedFamilies, &counts.OAuthRevokedFamilies, &firstErr)
 
 	return counts, firstErr
 }
@@ -1082,12 +1093,14 @@ var evidenceTables = map[string]bool{
 var globalCleanupTables = map[string]bool{
 	"ui_sessions": true,
 	// The companion OAuth tables (GitHub #673 slice 4a).
-	"companion_oauth_codes":   true,
-	"companion_oauth_tokens":  true,
-	"companion_oauth_clients": true,
-	"api_keys":                true,
-	"link_codes":              true,
-	"embedding_cache":         true,
+	"companion_oauth_codes":            true,
+	"companion_oauth_device_codes":     true,
+	"companion_oauth_tokens":           true,
+	"companion_oauth_clients":          true,
+	"companion_oauth_revoked_families": true,
+	"api_keys":                         true,
+	"link_codes":                       true,
+	"embedding_cache":                  true,
 }
 
 // pruneGlobalByThreshold hard-deletes rows from a global table whose rows match
@@ -1156,11 +1169,23 @@ func (s *Sweeper) pruneOAuthCodes(ctx context.Context, threshold time.Time, prev
 	return s.pruneGlobalByThreshold(ctx, "companion_oauth_codes", `expires_at < $1`, threshold, previewOnly)
 }
 
+// pruneOAuthDeviceCodes hard-deletes companion OAuth device authorizations
+// expired before the cutoff, whatever their status (GitHub #1024).
+func (s *Sweeper) pruneOAuthDeviceCodes(ctx context.Context, threshold time.Time, previewOnly bool) (int, error) {
+	return s.pruneGlobalByThreshold(ctx, "companion_oauth_device_codes", `expires_at < $1`, threshold, previewOnly)
+}
+
 // pruneOAuthTokens hard-deletes companion OAuth tokens expired or revoked
 // before the cutoff. A live token is never touched.
 func (s *Sweeper) pruneOAuthTokens(ctx context.Context, threshold time.Time, previewOnly bool) (int, error) {
 	return s.pruneGlobalByThreshold(ctx, "companion_oauth_tokens",
 		`expires_at < $1 OR (revoked_at IS NOT NULL AND revoked_at < $1)`, threshold, previewOnly)
+}
+
+// pruneOAuthRevokedFamilies hard-deletes family revocation marks written
+// before the cutoff (GitHub #1026).
+func (s *Sweeper) pruneOAuthRevokedFamilies(ctx context.Context, threshold time.Time, previewOnly bool) (int, error) {
+	return s.pruneGlobalByThreshold(ctx, "companion_oauth_revoked_families", `revoked_at < $1`, threshold, previewOnly)
 }
 
 // pruneOAuthClients hard-deletes companion OAuth clients idle before the

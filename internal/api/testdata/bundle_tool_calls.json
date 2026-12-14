@@ -270,7 +270,7 @@
     {
       "bundle": "claude-code",
       "file": "contrib/claude-code-companion/commands/memory-correct.md",
-      "line": 123,
+      "line": 143,
       "tool": "memory_correct",
       "arguments": {
         "chunk_ids": [
@@ -285,7 +285,7 @@
     {
       "bundle": "claude-code",
       "file": "contrib/claude-code-companion/commands/rag-ingest.md",
-      "line": 353,
+      "line": 373,
       "tool": "delegate",
       "arguments": {
         "workflow": "companion-rag-ingest",
@@ -304,7 +304,7 @@
     {
       "bundle": "claude-code",
       "file": "contrib/claude-code-companion/commands/remember.md",
-      "line": 90,
+      "line": 102,
       "tool": "remember",
       "arguments": {
         "content": "c",
@@ -316,7 +316,7 @@
     {
       "bundle": "claude-code",
       "file": "contrib/claude-code-companion/commands/upload.md",
-      "line": 271,
+      "line": 291,
       "tool": "delegate",
       "arguments": {
         "workflow": "companion-architectural-review",
@@ -334,7 +334,7 @@
     {
       "bundle": "claude-code",
       "file": "contrib/claude-code-companion/hooks/session-start.sh",
-      "line": 225,
+      "line": 258,
       "tool": "list",
       "arguments": {
         "limit": 20
@@ -343,7 +343,7 @@
     {
       "bundle": "claude-code",
       "file": "contrib/claude-code-companion/hooks/session-start.sh",
-      "line": 284,
+      "line": 317,
       "tool": "recent_memory",
       "arguments": {
         "limit": 5,

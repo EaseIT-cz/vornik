@@ -8,7 +8,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -70,6 +69,29 @@ type ProjectDetailData struct {
 	// the operator sees "the layer IS active" vs "nothing's
 	// happened yet".
 	Hallucination ProjectHallucinationSummary
+
+	// View is "overview" (/ui/projects/{id}) or "settings"
+	// (/ui/projects/{id}/settings) (GitHub #1089, proposal 1).
+	View string
+	// StatusLine is the overview's one-sentence state; empty when the task
+	// counts could not be read.
+	StatusLine string
+	// NeedsYou lists the tasks waiting on a person and recent failures.
+	NeedsYou NeedsYouPanel
+
+	// Deferred panels (GitHub #1088). PanelMode "page" renders each slow
+	// panel's placeholder; "fragment" renders its data, or PanelError's
+	// line, in the panel's own endpoint.
+	PanelMode  string
+	PanelError string
+	// SpendQS carries the page's spend sort into the spend fragment's URL.
+	SpendQS string
+	// The page shows a deferred panel's placeholder only where the panel
+	// can have data: a broker for trading, both repositories for drift, a
+	// previewer for the retention preview.
+	TradingWanted         bool
+	DriftWired            bool
+	RetentionPreviewWired bool
 	// Trading is populated only when the project has a `broker`
 	// MCP server configured. Always present on the struct (zero
 	// value when not enabled) so the template doesn't have to
@@ -85,9 +107,9 @@ type ProjectDetailData struct {
 	TaskTotal        int64
 	// Per-project homepage autonomy header (2026.6.0 SaaS-readiness,
 	// F4 → post-cleanup). Populated when the project has autonomy
-	// enabled AND an eval row exists. Rendered inside the Tasks
-	// panel's header bar so the operator question "when does
-	// something next happen" sits with the task list.
+	// enabled AND an eval row exists. Rendered in the goal section at
+	// the top of the page (design 13, "Update — 2026-12-12"), so "when
+	// does something next happen" is answered first.
 	NextAutonomyTickAt   time.Time
 	NextAutonomyTickETA  string // pre-rendered "in 1m 36s" / "due now"
 	NextAutonomyTickISO  string // RFC3339 for the client-side ticker
@@ -483,6 +505,10 @@ var roleSpendColumns = map[string]func(a, b RoleSpendRow) int{
 func (s *Server) ProjectDetail(w http.ResponseWriter, r *http.Request) {
 	// Extract project ID from path (remove "/projects/" prefix)
 	projectID := r.URL.Path[len("/projects/"):]
+	view := projectViewOverview
+	if id, ok := strings.CutSuffix(projectID, "/settings"); ok && id != "" {
+		projectID, view = id, projectViewSettings
+	}
 	s.logger.Debug().
 		Str("method", r.Method).
 		Str("path", r.URL.Path).
@@ -514,10 +540,27 @@ func (s *Server) ProjectDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	start := time.Now()
 	spendSort, spendDir := sortParams(r, []string{"role", "model", "cost", "last"}, "cost", "desc")
+
+	// CSV / JSON export of the per-role spend table (?format=csv|json on the
+	// project URL). A download, not a page view: it reads spend itself,
+	// before any page loader runs (GitHub #1088).
+	if format := exportFormat(r); format != "" {
+		ctx, cancel := context.WithTimeout(r.Context(), panelSpendTimeout)
+		spend, err := s.loadProjectSpend(ctx, project, spendSort, spendDir)
+		cancel()
+		if err != nil {
+			s.logger.Warn().Err(err).Str("project_id", projectID).Msg("spend export: read failed")
+		}
+		writeSpendExport(w, format, projectID, spend)
+		return
+	}
+
 	data := ProjectDetailData{
-		Title:           "Project: " + projectID,
+		Title:           projectPageTitle(view, projectID),
 		CurrentPage:     "projects",
+		View:            view,
 		Project:         project,
 		TaskCounts:      make(map[persistence.TaskStatus]int64),
 		SpendSort:       spendSort,
@@ -526,7 +569,21 @@ func (s *Server) ProjectDetail(w http.ResponseWriter, r *http.Request) {
 		Lifecycle:       s.projectLifecyclePanel(project),
 		FlashArchived:   r.URL.Query().Get("archived") == "1",
 		FlashUnarchived: r.URL.Query().Get("unarchived") == "1",
+		// The slow panels render as placeholders and load from their own
+		// fragment endpoints after the page (GitHub #1088).
+		PanelMode:             panelModePage,
+		SpendQS:               spendQuery(r),
+		Spend:                 projectBudgetCaps(project),
+		TradingWanted:         brokerURL(project) != "",
+		DriftWired:            s.llmUsageRepo != nil && s.outcomeRepo != nil,
+		RetentionPreviewWired: s.retentionPreviewer != nil,
 	}
+	defer func() {
+		if elapsed := time.Since(start); elapsed > projectRenderBudget {
+			s.logger.Warn().Str("project_id", projectID).Dur("elapsed", elapsed).
+				Msg("project page: render exceeded its budget (design 13, GitHub #1088)")
+		}
+	}()
 
 	// Fetch related swarm and workflow definitions
 	if s.projectReg != nil {
@@ -534,11 +591,6 @@ func (s *Server) ProjectDetail(w http.ResponseWriter, r *http.Request) {
 		data.Workflow = s.projectReg.GetWorkflow(project.DefaultWorkflowID)
 		data.WorkflowWiring = buildProjectWorkflowWiring(project, s.projectReg.GetWorkflow)
 	}
-
-	// Trading panel — populated when the project has a `broker`
-	// MCP server. Bounded by a 3s fetch timeout inside the
-	// builder so an unreachable broker doesn't slow the page.
-	data.Trading = s.buildTradingPanel(r.Context(), project)
 
 	// Upcoming reminders tile — pending rows scoped to this
 	// project, ordered by fire time. Best-effort; the page still
@@ -583,7 +635,8 @@ func (s *Server) ProjectDetail(w http.ResponseWriter, r *http.Request) {
 	// the audit page (the canonical source of the UX pattern).
 	data.TaskLimitOptions = PageSizeOptions
 	data.TaskLimit = parsePageSize(r.URL.Query().Get("limit"))
-	if s.taskRepo != nil {
+	countsRead := false
+	if s.taskRepo != nil && view == projectViewOverview {
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
 
@@ -610,6 +663,8 @@ func (s *Server) ProjectDetail(w http.ResponseWriter, r *http.Request) {
 		} else {
 			s.logger.Warn().Err(err).Str("project_id", projectID).Msg("failed to load project task counts for UI")
 		}
+		countsRead = err == nil
+		data.NeedsYou = s.loadNeedsYou(ctx, projectID, data.TaskCounts, time.Now())
 	}
 
 	// Per-project homepage autonomy header (2026.6.0 F4 → post-cleanup).
@@ -619,28 +674,14 @@ func (s *Server) ProjectDetail(w http.ResponseWriter, r *http.Request) {
 	// origin badges that distinguish autonomy / manual / delegated
 	// creates, which subsumes what the activity strip showed.
 	s.populateProjectHomepageAutonomy(r.Context(), project, projectID, &data)
+	if countsRead && !data.NeedsYou.FailedUnread {
+		data.StatusLine = projectStatusLine(data.statusInput(project.Autonomy.Enabled))
+	}
 
 	// Retention panel — applies the daemon defaults + project
 	// overrides so the operator can see what's kept and for how
 	// long. Pure-Go resolution; no DB / IO cost on the page.
 	data.Retention = buildRetentionPanel(project, s.retentionDefaults, s.toolAuditFloorDays)
-
-	// Retention preview — what the next sweep WOULD prune. Bound
-	// at a short timeout because the COUNT queries hit per-table
-	// indexes; on a very large DB the preview can take seconds.
-	// Best-effort: a failed probe surfaces the error inline but
-	// doesn't block the rest of the page.
-	if s.retentionPreviewer != nil {
-		previewCtx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
-		preview, err := s.retentionPreviewer.Preview(previewCtx, projectID)
-		cancel()
-		if err == nil {
-			data.RetentionPreview = preview
-			data.RetentionPreviewAvailable = true
-		} else {
-			data.RetentionPreviewError = err.Error()
-		}
-	}
 
 	// Rate-limit panel — surfaces the nominal throttle config
 	// per active API key for this project. Pairs with the
@@ -667,191 +708,6 @@ func (s *Server) ProjectDetail(w http.ResponseWriter, r *http.Request) {
 	// Forge-backed and auth-off states are detected here so the template
 	// stays purely declarative.
 	data.GitAccess = buildGitAccessPanel(project, projectID, s.publicBaseURL, r)
-
-	// Per-role quality stats over the last 30 days. Shown in the swarm
-	// section as success-rate / run-count / avg-duration badges on each
-	// role card. Best-effort — if the query fails or the repository isn't
-	// wired, the section degrades to "no data".
-	if s.execRepo != nil {
-		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-		defer cancel()
-		rq, err := s.execRepo.GetRoleQuality(ctx, projectID, 30*24*time.Hour)
-		if err == nil {
-			data.RoleQuality = rq
-		} else {
-			s.logger.Warn().Err(err).Str("project_id", projectID).Msg("failed to load per-role quality stats for UI")
-		}
-	}
-
-	// LLM spend summary: 24h / 7d / 30d rolling + month-to-date + per-role
-	// 24h breakdown. Budget fields come from project YAML; zero means "no
-	// cap". Best-effort — if the repo isn't wired, the panel shows zeros.
-	if s.llmUsageRepo != nil {
-		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-		defer cancel()
-		now := time.Now().UTC()
-		windows := []struct {
-			label string
-			since time.Time
-		}{
-			{"24h", now.Add(-24 * time.Hour)},
-			{"7d", now.Add(-7 * 24 * time.Hour)},
-			{"30d", now.Add(-30 * 24 * time.Hour)},
-		}
-		for _, w := range windows {
-			total, err := s.llmUsageRepo.SumCostByProject(ctx, projectID, w.since, time.Time{})
-			if err != nil {
-				s.logger.Warn().Err(err).Str("window", w.label).Msg("llm usage: sum failed")
-				continue
-			}
-			switch w.label {
-			case "24h":
-				data.Spend.Day24hUSD = total
-			case "7d":
-				data.Spend.Day7USD = total
-			case "30d":
-				data.Spend.Day30USD = total
-			}
-		}
-		monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
-		if mtd, err := s.llmUsageRepo.SumCostByProject(ctx, projectID, monthStart, time.Time{}); err == nil {
-			data.Spend.MonthToDateUSD = mtd
-		}
-
-		// Per-role breakdown over the 24h window. Aggregate rows grouped
-		// by (role, model). Keep the list bounded — the dispatcher's
-		// swarm catalogues rarely exceed a dozen role+model combos, so a
-		// cap is precautionary, not a real scaling concern.
-		rows, err := s.llmUsageRepo.List(ctx, persistence.TaskLLMUsageFilter{
-			ProjectID: &projectID,
-			Since:     &windows[0].since,
-			PageSize:  5000,
-		})
-		if err == nil {
-			agg := make(map[string]*RoleSpendRow)
-			for _, row := range rows {
-				key := row.Role + "\x00" + row.Model
-				if _, ok := agg[key]; !ok {
-					agg[key] = &RoleSpendRow{Role: displayRole(row.Role), Model: row.Model}
-				}
-				agg[key].CostUSD += row.CostUSD
-				if row.RecordedAt.After(agg[key].LastSeen) {
-					agg[key].LastSeen = row.RecordedAt
-				}
-				// Source attribution piggybacks on the same scan.
-				// "dispatcher" rows are chat overhead landing on
-				// this project; "workflow_step" rows are real
-				// task work. An empty source string is rare
-				// (legacy rows pre-2026.4.x) — bucket them
-				// alongside workflow_step since that's what they
-				// would have been tagged as today.
-				switch row.Source {
-				case persistence.TaskLLMUsageSourceDispatcher:
-					data.Spend.DispatcherUSD24h += row.CostUSD
-				default:
-					data.Spend.WorkflowUSD24h += row.CostUSD
-				}
-			}
-			if total := data.Spend.WorkflowUSD24h + data.Spend.DispatcherUSD24h; total > 0 {
-				data.Spend.DispatcherShareOfTotal = data.Spend.DispatcherUSD24h / total
-			}
-			out := make([]RoleSpendRow, 0, len(agg))
-			for _, v := range agg {
-				out = append(out, *v)
-			}
-			sortBy(out, roleSpendColumns, data.SpendSort, data.SpendDir, "cost")
-			data.Spend.ByRole24h = out
-		} else {
-			s.logger.Warn().Err(err).Msg("llm usage: per-role 24h list failed")
-		}
-	}
-	// Budget caps come from the YAML config regardless of repo wiring.
-	if project != nil {
-		data.Spend.BudgetDailySoftUSD = project.Budget.DailySoftUSD
-		data.Spend.BudgetDailyHardUSD = project.Budget.DailyHardUSD
-		data.Spend.BudgetMonthlySoftUSD = project.Budget.MonthlySoftUSD
-		data.Spend.BudgetMonthlyHardUSD = project.Budget.MonthlyHardUSD
-	}
-
-	// Effective-cost drift panel — replaces the Telegram alert that
-	// used to fire at >2× ratio. Surfaces a per-(role, model)
-	// regression/improvement table so operators can see at a glance
-	// which combos are getting worse.
-	if s.llmUsageRepo != nil && s.outcomeRepo != nil {
-		drift, derr := budget.ComputeDrift(r.Context(), s.llmUsageRepo, s.outcomeRepo, projectID, budget.DefaultDriftConfig(), time.Now().UTC())
-		if derr != nil {
-			s.logger.Warn().Err(derr).Str("project_id", projectID).Msg("project detail: drift compute failed")
-		} else {
-			data.Drift = make([]DriftPanelRow, 0, len(drift))
-			for _, d := range drift {
-				row := DriftPanelRow{
-					Role:             d.Role,
-					Model:            d.Model,
-					CurrentSpendUSD:  d.CurrentSpendUSD,
-					CurrentOks:       d.CurrentOks,
-					CurrentUSDPerOk:  d.CurrentUSDPerOk,
-					BaselineUSDPerOk: d.BaselineUSDPerOk,
-					Ratio:            d.Ratio,
-					HasBaseline:      d.HasBaseline,
-				}
-				if d.HasBaseline {
-					row.Insight = driftInsight(d)
-					if d.Ratio > 2.0 {
-						data.DriftRegressionCount++
-					} else if d.Ratio < 0.7 {
-						data.DriftImprovementCount++
-					}
-				}
-				data.Drift = append(data.Drift, row)
-			}
-			// Sort regressions first (descending ratio), then
-			// no-baseline rows by current spend desc.
-			sort.SliceStable(data.Drift, func(i, j int) bool {
-				if data.Drift[i].HasBaseline != data.Drift[j].HasBaseline {
-					return data.Drift[i].HasBaseline
-				}
-				if data.Drift[i].HasBaseline {
-					return data.Drift[i].Ratio > data.Drift[j].Ratio
-				}
-				return data.Drift[i].CurrentSpendUSD > data.Drift[j].CurrentSpendUSD
-			})
-		}
-	}
-
-	// Hallucination panel: configured layer state + rolling
-	// Phase 1 signal counts + Phase 3 verdict distribution.
-	// Always populated so the operator sees "judge model X is
-	// configured, no verdicts yet" rather than missing the panel
-	// entirely on a fresh project.
-	data.Hallucination = s.computeHallucinationSummary(r.Context(), projectID, project)
-
-	// CSV / JSON export of the per-role spend table. Triggered by
-	// ?format=csv|json on the project detail URL — operators can drop
-	// the breakdown into a spreadsheet without an extra API path.
-	switch exportFormat(r) {
-	case "csv":
-		header := []string{"role", "model", "cost_usd", "last_seen"}
-		out := [][]string{header}
-		for _, r := range data.Spend.ByRole24h {
-			out = append(out, []string{
-				r.Role, r.Model,
-				strconv.FormatFloat(r.CostUSD, 'f', 6, 64),
-				r.LastSeen.UTC().Format(time.RFC3339),
-			})
-		}
-		writeCSV(w, "spend-"+projectID+".csv", out)
-		return
-	case "json":
-		writeJSON(w, "spend-"+projectID+".json", map[string]any{
-			"project_id":    projectID,
-			"day_24h_usd":   data.Spend.Day24hUSD,
-			"day_7_usd":     data.Spend.Day7USD,
-			"day_30_usd":    data.Spend.Day30USD,
-			"month_to_date": data.Spend.MonthToDateUSD,
-			"by_role_24h":   data.Spend.ByRole24h,
-		})
-		return
-	}
 
 	s.render(w, "project_detail.html", data)
 }

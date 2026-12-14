@@ -1692,6 +1692,9 @@ type CallMCPToolRequest struct {
 type CallMCPToolResponse struct {
 	// Text is the concatenated text content from the MCP tool result.
 	Text string `json:"text"`
+	// Files are web_screenshot's images, for a bridge that sent
+	// X-Vornik-Bridge-Files (GitHub #1059); absent for every other tool.
+	Files []BridgeFile `json:"files,omitempty"`
 }
 
 // CallMCPTool handles POST /projects/{projectId}/mcp/tools/call
@@ -1714,7 +1717,10 @@ func (s *Server) CallMCPTool(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req CallMCPToolRequest
-	r.Body = http.MaxBytesReader(w, r.Body, maxMCPArgsBytes)
+	// The body limit is chosen by the X-Vornik-Tool header, before the body
+	// is read: only web_screenshot gets the larger one (GitHub #1059).
+	argsLimit := mcpArgsLimit(r)
+	r.Body = http.MaxBytesReader(w, r.Body, argsLimit)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		respondError(w, http.StatusBadRequest, "VALIDATION_ERROR", "Invalid request body")
 		return
@@ -1723,10 +1729,24 @@ func (s *Server) CallMCPTool(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusBadRequest, "VALIDATION_ERROR", "name is required")
 		return
 	}
+	if argsLimit > maxMCPArgsBytes && !isScreenshotTool(req.Name) {
+		respondError(w, http.StatusRequestEntityTooLarge, "VALIDATION_ERROR", "the X-Vornik-Tool header names another tool than the body")
+		return
+	}
 
 	args := string(req.Arguments)
 	if args == "" {
 		args = "{}"
+	}
+	var screenshotStem string
+	var screenshotSink *mcp.ImageSink
+	if isScreenshotTool(req.Name) {
+		prepared, stem, err := prepareScreenshotArgs(args, s.screenshotCeilings())
+		if err != nil {
+			respondError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
+			return
+		}
+		args, screenshotStem, screenshotSink = prepared, stem, &mcp.ImageSink{}
 	}
 
 	// Forward the agent's task / execution origin so the broker
@@ -1830,6 +1850,9 @@ func (s *Server) CallMCPTool(w http.ResponseWriter, r *http.Request) {
 		args = expanded
 	}
 
+	if screenshotSink != nil {
+		ctx = mcp.WithImageSink(ctx, screenshotSink)
+	}
 	text, err := s.mcpExecutor.Execute(ctx, projectID, req.Name, args)
 	// Record what the DAEMON observed, before the agent gets a chance to
 	// narrate it. The agent's audit row is stamped from this; where the two
@@ -1879,7 +1902,20 @@ func (s *Server) CallMCPTool(w http.ResponseWriter, r *http.Request) {
 	if s.mediaHandles != nil {
 		text = s.mediaHandles.ExtractSourceResult(taskID, req.Name, text)
 	}
-	respondJSON(w, http.StatusOK, CallMCPToolResponse{Text: text})
+	resp := CallMCPToolResponse{Text: text}
+	if screenshotSink != nil && len(screenshotSink.Images()) > 0 {
+		if r.Header.Get(bridgeFilesHeader) != "1" {
+			resp.Text += screenshotTooOldNote
+		} else {
+			files, ferr := screenshotFiles(text, screenshotSink.Images(), screenshotStem, s.screenshotCeilings())
+			if ferr != nil {
+				respondError(w, http.StatusBadGateway, "MCP_ERROR", ferr.Error())
+				return
+			}
+			resp.Files = files
+		}
+	}
+	respondJSON(w, http.StatusOK, resp)
 }
 
 // roleAllowsMCPTool reports whether the task's current role is permitted

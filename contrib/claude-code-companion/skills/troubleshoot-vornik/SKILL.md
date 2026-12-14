@@ -14,6 +14,14 @@ description: |
 
 # Troubleshooting Vornik
 
+Vornik's tools are named here by their bare name (`recall`, `delegate`,
+and so on). Call them on a Vornik server this session has, in this order:
+this plugin's (`mcp__plugin_vornik-companion_vornik__recall` and so on),
+then one you added directly, then a provider's connector, such as a
+claude.ai one, only when there is no direct one. A Vornik admin connection
+(one offering `describe_installation`) is only for setting Vornik up, never
+for memory or delegation.
+
 Vornik diagnoses itself better than you can guess. Almost every failure has a
 named check, a named error class, or a written remediation already. Your job
 is to run the right diagnostic, **read it out to the user**, and only then

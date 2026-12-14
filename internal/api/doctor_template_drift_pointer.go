@@ -43,6 +43,7 @@ var doctorCheckConfigPointer = map[string]string{
 	"checkAPISecurityPosture":      "",
 	"checkDBCredentialStrength":    "", // config.yaml / env secrets (#412)
 	"checkDBListenExposure":        "", // host sockets (#412)
+	"checkDBPoolHeadroom":          "", // server connection limits, not config content (#1042)
 	"checkCredentialReuse":         "", // config.yaml / env secrets (#412)
 	"checkAutonomyBudgetGuard":     "",
 	"checkBreachDeadlines":         "",
@@ -64,6 +65,7 @@ var doctorCheckConfigPointer = map[string]string{
 	"checkImageFreshness":          "",
 	"checkLegacyImageNames":        "",
 	"checkLeaderLocksHealth":       "",
+	"checkVerificationSources":     "", // #1062: measures stored verdicts, names no config
 	"checkModelCallsLive":          "",
 	"checkHealingJudgeFamily":      "",
 	"checkModelCircuits":           "",

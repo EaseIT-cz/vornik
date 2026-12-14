@@ -46,6 +46,8 @@ func (f fakeKeyRepo) UpdateAllowedWorkflows(_ context.Context, _ string, _ []str
 func (f fakeKeyRepo) UpdateAllowPush(_ context.Context, _ string, _ bool) error {
 	panic("fakeKeyRepo: UpdateAllowPush not implemented")
 }
+
+func (fakeKeyRepo) UpdateDefaultRepoScope(context.Context, string, string) error { return nil }
 func (f fakeKeyRepo) RevokeByName(_ context.Context, _ string) error {
 	panic("fakeKeyRepo: RevokeByName not implemented")
 }

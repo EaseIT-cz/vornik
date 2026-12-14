@@ -83,6 +83,10 @@ type executionPlan struct {
 
 // agentInputOpts carries optional context forwarded between workflow steps.
 type agentInputOpts struct {
+	// Decide is a decide step's spec (collaborative steps, #606): the
+	// entrypoint runs the no-model decider on it. Nil for every other step.
+	Decide map[string]any
+
 	// InputArtifacts lists files from the previous step's output.
 	InputArtifacts []map[string]string
 	// InputArtifactsSummary, when non-nil, is the deterministic
@@ -360,6 +364,20 @@ type delegatedTaskSpec struct {
 	// instead of mistaking the prior attempt's terminal legs for a resume.
 	parallelStepID string
 	parentAttempt  int
+	// model runs the child task on this model (an `attempts` branch,
+	// #606); stamped as context.task_model. Unexported, like the tags
+	// above, so an LLM-emitted spec can never set it.
+	model string
+	// noMergeBack, baseCommit and branchID mark an `attempts` child
+	// (collaborative-steps design §2.2a): its worktree starts at baseCommit
+	// and is discarded instead of merged; branchID names its branch for the
+	// decide join. Unexported for the same reason.
+	noMergeBack bool
+	baseCommit  string
+	branchID    string
+	// branchRole is the role a parallel branch without a workflow runs in
+	// (#1067); set only by buildParallelBranchSpecs.
+	branchRole string
 }
 
 // resolveExecutionPlan builds the execution plan from the workflow resolver or falls
@@ -419,7 +437,15 @@ func (e *Executor) resolveExecutionPlan(ctx context.Context, task *persistence.T
 	if task.WorkflowID != nil && *task.WorkflowID != "" && *task.WorkflowID != "-" {
 		workflowID = *task.WorkflowID
 	}
-	workflow := e.workflows.GetWorkflow(workflowID)
+	// A parallel branch that names no workflow runs one step in its role
+	// (#1067), built here, before the registry lookup, since it is never
+	// registered; the swarm check below applies to it as to any workflow.
+	var workflow *registry.Workflow
+	if role := branchRole(task); role != "" {
+		workflow = branchWorkflow(role)
+	} else {
+		workflow = e.workflows.GetWorkflow(workflowID)
+	}
 	if workflow == nil {
 		return nil, fmt.Errorf("workflow %s not found for project %s", workflowID, project.ID)
 	}
@@ -578,6 +604,10 @@ func buildAgentInput(task *persistence.Task, executionID, workflowID, swarmID, s
 	// image and every other payload are unchanged (LLD 09 §3).
 	if toolFree {
 		input["config"].(map[string]any)["toolFree"] = true
+	}
+	// Additive: absent on every step but a decide step (#606).
+	if opts != nil && opts.Decide != nil {
+		input["decide"] = opts.Decide
 	}
 	// responseSchema (deterministic-output-schema item 7): surface the role's
 	// JSON Schema so a runtime with provider-side schema enforcement can use it.
@@ -1286,6 +1316,7 @@ func (e *Executor) delegateSelectedWorkflow(ctx context.Context, parent *persist
 		CreatedAt:      time.Now(),
 		UpdatedAt:      time.Now(),
 	}
+	inheritReplay(parent, child) // #1076
 	if err := e.taskRepo.Create(ctx, child); err != nil {
 		return "", fmt.Errorf("create child task: %w", err)
 	}
@@ -1561,6 +1592,22 @@ func (e *Executor) createDelegatedTasks(ctx context.Context, parent *persistence
 			payloadMap["parallel_step_id"] = spec.parallelStepID
 			payloadMap["parent_attempt"] = spec.parentAttempt
 		}
+		ctxMap := payloadMap["context"].(map[string]any)
+		if spec.model != "" {
+			ctxMap[taskModelKey] = spec.model
+		}
+		if spec.noMergeBack {
+			ctxMap[noMergeBackKey] = true
+		}
+		if spec.baseCommit != "" {
+			ctxMap[baseCommitKey] = spec.baseCommit
+		}
+		if spec.branchID != "" {
+			payloadMap["branch_id"] = spec.branchID
+		}
+		if spec.branchRole != "" {
+			ctxMap[branchRoleKey] = spec.branchRole
+		}
 		payload, _ := json.Marshal(payloadMap)
 		var childWorkflowID *string
 		if wf := strings.TrimSpace(spec.Workflow); wf != "" {
@@ -1593,6 +1640,7 @@ func (e *Executor) createDelegatedTasks(ctx context.Context, parent *persistence
 		if childMode == persistence.DelegationModeSequential && prevChildID != "" {
 			child.Dependencies = []string{prevChildID}
 		}
+		inheritReplay(parent, child) // #1076
 		if err := e.taskRepo.Create(ctx, child); err != nil {
 			// Roll back already-created children so the parent is not left
 			// waiting for tasks that will never exist.

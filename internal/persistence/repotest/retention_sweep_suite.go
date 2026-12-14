@@ -404,7 +404,27 @@ func (f *retentionFixture) companionOAuth() {
 			id, uniqueID("ch"), clientID, key, f.seedTime(expires))
 	}
 
+	device := func(name, clientID string, expires time.Time, keep bool) {
+		id := uniqueID(name)
+		f.seed("companion_oauth_device_codes", "id", id, keep, `INSERT INTO companion_oauth_device_codes
+			(id, device_code_hash, user_code_hash, client_id, resource, family_id, status, interval_seconds, expires_at, created_at)
+			VALUES ($1, $2, $3, $4, 'https://v.example/api/v1/mcp/companion', 'fam', 'pending', 5, $5, $5)`,
+			id, uniqueID("dch"), uniqueID("uch"), clientID, f.seedTime(expires))
+	}
+
+	mark := func(name string, revoked time.Time, keep bool) {
+		id := uniqueID(name)
+		f.seed("companion_oauth_revoked_families", "family_id", id, keep, `INSERT INTO companion_oauth_revoked_families
+			(family_id, revoked_at) VALUES ($1, $2)`, id, f.seedTime(revoked))
+	}
+	// Revocation marks (GitHub #1026): over 7 days old go; younger stay.
+	mark("ofam-old", f.daysAgo(8), false)
+	mark("ofam-young", f.daysAgo(6), true)
+
 	active := client("oc-active", f.daysAgo(40), f.seedTime(f.daysAgo(1)), true)
+	// Device codes (GitHub #1024): expired over a day ago go; younger stay.
+	device("odev-old", active, f.daysAgo(2), false)
+	device("odev-young", active, f.now.Add(-time.Hour), true)
 	// Codes: expired over a day ago go; younger ones stay.
 	code("ocode-old", active, f.daysAgo(2), false)
 	code("ocode-young", active, f.now.Add(-time.Hour), true)
@@ -438,8 +458,12 @@ func (f *retentionFixture) companionOAuth() {
 	if err != nil {
 		t.Errorf("SweepGlobal: %v", err)
 	}
-	if counts.OAuthCodes != 1 || counts.OAuthTokens != 3 || counts.OAuthClients != 2 {
-		t.Errorf("counts codes=%d tokens=%d clients=%d, want 1, 3, 2", counts.OAuthCodes, counts.OAuthTokens, counts.OAuthClients)
+	if counts.OAuthRevokedFamilies != 1 {
+		t.Errorf("revocation marks removed = %d, want 1", counts.OAuthRevokedFamilies)
+	}
+	if counts.OAuthCodes != 1 || counts.OAuthTokens != 3 || counts.OAuthClients != 2 || counts.OAuthDeviceCodes != 1 {
+		t.Errorf("counts codes=%d tokens=%d clients=%d device codes=%d, want 1, 3, 2, 1",
+			counts.OAuthCodes, counts.OAuthTokens, counts.OAuthClients, counts.OAuthDeviceCodes)
 	}
 	f.verify()
 }

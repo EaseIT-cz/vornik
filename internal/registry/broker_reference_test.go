@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -103,5 +104,18 @@ func TestReferenceMailReplyBrokerProposesAWrite(t *testing.T) {
 		if !flagged[f] {
 			t.Errorf("mail-reply args %q must be x-untrusted so /inbox flags it", f)
 		}
+	}
+	// GitHub #1060 (broker write-actions amendment 2026-12-10): send_reply
+	// allows standing grants, each pinned to one recipient, so the phone can
+	// offer "send more replies to this address for a few days".
+	send := wf.Broker.Proposes[0]
+	if send.Standing == nil || strings.Join(send.Standing.Key, ",") != "to" {
+		t.Fatalf("send_reply standing %+v, want a declaration keyed on to", send.Standing)
+	}
+	if got := strings.Join(send.DestinationArgPaths(), ","); got != "to" {
+		t.Errorf("send_reply destinations %q, want to", got)
+	}
+	if send.Standing.EffectiveMaxDays() != StandingMaxDays || send.Standing.EffectiveMaxUses() != StandingMaxUses {
+		t.Errorf("send_reply limits %d days / %d uses, want the ceilings", send.Standing.EffectiveMaxDays(), send.Standing.EffectiveMaxUses())
 	}
 }

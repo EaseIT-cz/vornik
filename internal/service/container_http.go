@@ -258,6 +258,7 @@ func (c *Container) initHTTPServer() error {
 		// The learning study's bench routes (GitHub #809): nil gate, and so
 		// 404, on every daemon that is not a learning-study bench.
 		api.WithBenchLearning(c.benchLearningForAPI()),
+		api.WithBenchInstinctTicker(c.benchInstinctTick), // #1062 E
 		// Workflow-healing trigger admin endpoints (Phase B).
 		api.WithHealingTriggerRepository(c.repos.HealingTriggers),
 		api.WithHealingOverrideRepository(c.repos.HealingOverrides),
@@ -1250,6 +1251,8 @@ func (c *Container) initHTTPServer() error {
 			apiOpts = append(apiOpts, api.WithMediaHandles(store))
 		}
 	}
+	// web_screenshot ceilings (GitHub #1059).
+	apiOpts = append(apiOpts, api.WithScreenshotCeilings(c.Config.Scraper.Screenshot.Effective()))
 	if c.mcpRegistry != nil {
 		// Daemon-level discovery surface. Wires GET /api/v1/mcp/servers
 		// + the /ui/mcp inventory page off the same source. Separate
@@ -1429,28 +1432,8 @@ func (c *Container) initHTTPServer() error {
 			return nil
 		}))
 	}
-	if c.ChatClient != nil {
-		// Chat provider readiness: a quick reach test against whatever
-		// backend is configured. We do NOT call the LLM — that's
-		// expensive and flaky. Instead we invoke the provider's Pinger
-		// (chat.Pinger) when it implements one: HTTP clients GET
-		// /v1/models, CLI subprocesses exec `--version`, subscription
-		// clients parse the on-disk auth token. No tokens consumed; a
-		// nil error confirms the provider can serve real completions.
-		// Providers that don't implement Pinger fall back to a nil
-		// reference check — the historical behaviour.
-		chatRef := c.ChatClient
-		apiOpts = append(apiOpts, api.WithReadinessCheck("chat_provider", func(ctx context.Context) error {
-			if chatRef == nil {
-				return fmt.Errorf("chat provider reference is nil")
-			}
-			if pg, ok := chatRef.(chat.Pinger); ok {
-				probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-				defer cancel()
-				return pg.Ping(probeCtx)
-			}
-			return nil
-		}))
+	if check := chatReadinessCheck(c.Config.Chat.Enabled, c.ChatClient, c.chatInitErr); check != nil {
+		apiOpts = append(apiOpts, api.WithReadinessCheck("chat_provider", check))
 	}
 	if caps.RunWorkers && c.retentionDone != nil {
 		doneCh := c.retentionDone
@@ -2006,6 +1989,9 @@ func (c *Container) initHTTPServer() error {
 			return c.mcpManager.ReadHoldState()
 		})
 		dh.SetMCPNoGrantSource(c.mcpNoGrant)
+		if c.repos != nil && c.repos.VerificationEvidence != nil {
+			dh.SetVerificationEvidenceRepository(c.repos.VerificationEvidence) // GitHub #1062
+		}
 		if c.repos != nil && c.repos.LeaderLocks != nil {
 			dh.SetLeaderLockRepository(c.repos.LeaderLocks)
 			// Passed as a closure, evaluated per doctor run: the elector set
@@ -2101,6 +2087,9 @@ func (c *Container) initHTTPServer() error {
 		ui.WithToolAuditRepository(c.repos.ToolAudit),
 		ui.WithWebhookEventRepository(c.repos.Webhooks),
 		ui.WithAPIKeyRepository(c.repos.APIKeys),
+		// Connected apps (GitHub #673 slice 4b2): shown while the API's
+		// companion OAuth surface is live, read per request.
+		ui.WithCompanionOAuth(c.repos.CompanionOAuth, c.apiServer.CompanionOAuthOn),
 		ui.WithLLMUsageRepository(c.repos.LLMUsage),
 		ui.WithStepOutcomeRepository(c.repos.StepOutcomes),
 		ui.WithLLMExchangeRepository(c.repos.LLMExchanges),
@@ -2764,6 +2753,13 @@ func (c *Container) initHTTPServer() error {
 		// atomic.Pointer.Store (companion review 2026-07-10, IMPORTANT
 		// #1) — see the field's doc comment on Container.
 		c.uiServer.Store(uiServer)
+		// The companion OAuth consent and notice pages draw with the
+		// console's templates once the console exists (LLD 25 F5.3). The
+		// api server was built earlier in this same function, so it is
+		// set before either server serves a request.
+		if c.apiServer != nil {
+			c.apiServer.SetOAuthPageRenderer(uiServer.RenderOAuthPage)
+		}
 		// The dispatcher's status lines for web chat turns reach their page
 		// through the UI's turn registry (web-chat-design.md §2.3).
 		if c.turnStatus != nil {
@@ -2919,9 +2915,7 @@ func (c *Container) initHTTPServer() error {
 	if c.Config.DaemonSocketPath() != "" { // the managed default too (#786)
 		c.AgentSocketServer = newAgentSocketServer(mux, realIPMW, c.listenerGate(), readTimeout, writeTimeout)
 	}
-	if c.Config.Hosting.Managed() {
-		c.OperationsServer = newOperationsServer(c.Config.Hosting.OperationsAddress, mux, realIPMW, readTimeout, writeTimeout)
-	}
+	c.OperationsServer = c.operationsServerFor(mux, realIPMW, readTimeout, writeTimeout)
 	// The hold gate wraps the TCP root, the operations listener and the
 	// agent socket, outermost on each (GitHub #586, §13.2). While held, the
 	// first two serve only the allowlist and the agent socket serves
@@ -3661,4 +3655,32 @@ func (c *Container) managedModelCatalogue() func() []string {
 	}
 	ids := c.Config.AgentAdmin.ModelIDs()
 	return func() []string { return ids }
+}
+
+// chatReadinessCheck is the chat_provider readiness check, or nil when chat
+// is off. It is registered whenever chat is enabled, not only when a client
+// exists: a missing key leaves no client, and that daemon answered "ready"
+// for 28 hours in GitHub #1036 (design 16 §8). With no client it fails with
+// initChat's reason. With a client it is a reach test, never an LLM call: the
+// provider's Pinger when it has one (HTTP clients GET /v1/models, CLI
+// providers run --version, subscription clients read the auth token), else
+// the client's presence.
+func chatReadinessCheck(enabled bool, client chat.Provider, initErr error) func(context.Context) error {
+	if !enabled && client == nil {
+		return nil
+	}
+	return func(ctx context.Context) error {
+		if client == nil {
+			if initErr != nil {
+				return fmt.Errorf("chat is enabled but has no client: %w", initErr)
+			}
+			return fmt.Errorf("chat is enabled but has no client")
+		}
+		if pg, ok := client.(chat.Pinger); ok {
+			probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			return pg.Ping(probeCtx)
+		}
+		return nil
+	}
 }

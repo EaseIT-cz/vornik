@@ -55,6 +55,11 @@ type ProjectKeysData struct {
 	NewSecret   string
 	NewSecretID string
 
+	// OAuthEnabled shows the Connected apps section; OAuthGrants are the
+	// project's companion keys' OAuth grants (GitHub #673 slice 4b2).
+	OAuthEnabled bool
+	OAuthGrants  []api.CompanionOAuthGrantRow
+
 	Error   string
 	Success string
 }
@@ -75,6 +80,11 @@ type ProjectKeyRow struct {
 	// workspace endpoint. Operators enable it per-key via the
 	// enable-push / disable-push toggle actions.
 	AllowPush bool
+
+	// Companion marks a companion key (a client kind is set); RepoScope is
+	// the repo scope its calls fall back to, editable here (GitHub #1032).
+	Companion bool
+	RepoScope string
 
 	// Rate-limit headroom (P1 UI batch from the 7-day sweep). Each
 	// row carries the nominal cap from the api_keys row PLUS the
@@ -128,6 +138,10 @@ func (s *Server) ProjectKeys(w http.ResponseWriter, r *http.Request, projectID s
 		if !s.projectKeysMayMutate(w, r) {
 			return
 		}
+		if r.FormValue("action") == "oauth-revoke" && !s.companionOAuthEnabled() {
+			http.NotFound(w, r) // as the API answers while companion.oauth is off
+			return
+		}
 		if err := r.ParseForm(); err != nil {
 			data.Error = "failed to parse form: " + err.Error()
 		} else {
@@ -143,6 +157,14 @@ func (s *Server) ProjectKeys(w http.ResponseWriter, r *http.Request, projectID s
 	data.Status = status
 
 	rows, err := s.apiKeyRepo.ListByProject(r.Context(), projectID)
+	if err == nil && s.companionOAuthEnabled() {
+		data.OAuthEnabled = true
+		grants, gerr := api.CompanionOAuthGrantRows(r.Context(), s.companionOAuth, liveCompanionKeys(rows, time.Now().UTC()), time.Now().UTC())
+		if gerr != nil && data.Error == "" {
+			data.Error = "failed to load connected apps: " + gerr.Error()
+		}
+		data.OAuthGrants = grants
+	}
 	if err != nil {
 		// Surface the error inline but keep rendering — the operator
 		// still needs the create form. Half-broken page > total 500.
@@ -273,6 +295,10 @@ func (s *Server) handleProjectKeysAction(r *http.Request, data *ProjectKeysData,
 		if auditErr != nil || revokeAuditFailed {
 			data.Error = keysAuditNotRecorded
 		}
+	case "oauth-revoke":
+		s.revokeOAuthGrant(r, data, projectID)
+	case "repo-scope":
+		s.setKeyRepoScope(r, data, projectID)
 	case "revoke":
 		keyID := r.FormValue("key_id")
 		if keyID == "" {
@@ -405,6 +431,8 @@ func renderKeyRows(in []*persistence.APIKey, now time.Time) []ProjectKeyRow {
 			Status:    status,
 			CreatedBy: k.CreatedBy,
 			AllowPush: k.AllowPush,
+			Companion: k.ClientKind != "",
+			RepoScope: k.DefaultRepoScope,
 		}
 		row.LastUsed = "—"
 		if k.LastUsedAt != nil {
@@ -530,6 +558,64 @@ func (s *Server) projectKeysMayMutate(w http.ResponseWriter, r *http.Request) bo
 		http.Error(w, "admin scope required", http.StatusForbidden)
 	}
 	return allowed
+}
+
+// liveCompanionKeys keeps the live keys that carry a client kind: the keys an
+// OAuth grant can stand for.
+func liveCompanionKeys(in []*persistence.APIKey, now time.Time) []*persistence.APIKey {
+	var out []*persistence.APIKey
+	for _, k := range filterActiveKeys(in, now) {
+		if k.ClientKind != "" {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// revokeOAuthGrant revokes one client's OAuth tokens for one of the
+// project's keys (GitHub #673 slice 4b2). The gate is the page's own:
+// projectKeysMayMutate ran before the action, and the key must belong to the
+// URL's project, as rotate and revoke require (the IDOR guard).
+func (s *Server) revokeOAuthGrant(r *http.Request, data *ProjectKeysData, projectID string) {
+	keyID, clientID := r.FormValue("key_id"), r.FormValue("client_id")
+	if keyID == "" || clientID == "" {
+		data.Error = "key_id and client_id required"
+		return
+	}
+	key, err := s.apiKeyRepo.GetByID(r.Context(), keyID)
+	if err != nil || key.ProjectID != projectID {
+		data.Error = "key not found in this project"
+		return
+	}
+	revoked, err := api.RevokeCompanionOAuthGrant(r.Context(), s.companionOAuth, s.adminAuditRepo, key, clientID, keysActor(r), "ui", r, time.Now().UTC())
+	switch {
+	case err != nil:
+		s.logger.Warn().Err(err).Str("project_id", projectID).Msg("keys page: Connected apps revoke failed")
+		data.Error = "Could not revoke the app; try again."
+	case revoked:
+		data.Success = "Revoked the app's access through key " + key.KeyPrefix + "."
+	default:
+		data.Success = "Nothing to revoke: the app held no live access through key " + key.KeyPrefix + "."
+	}
+}
+
+// setKeyRepoScope changes a companion key's default repo scope from the
+// keys page, for a key of this project only (GitHub #1032, LLD 25 F5.4).
+func (s *Server) setKeyRepoScope(r *http.Request, data *ProjectKeysData, projectID string) {
+	key, err := s.apiKeyRepo.GetByID(r.Context(), r.FormValue("key_id"))
+	if err != nil || key.ProjectID != projectID || key.ClientKind == "" || key.RevokedAt != nil {
+		data.Error = "companion key not found in this project"
+		return
+	}
+	scope, err := api.SetCompanionKeyRepoScope(r.Context(), s.apiKeyRepo, s.adminAuditRepo, key, r.FormValue("repo_scope"), keysActor(r), "ui", r)
+	switch {
+	case err != nil:
+		data.Error = "Could not save the repo scope: " + err.Error()
+	case scope == "":
+		data.Success = "Cleared the repo scope of key " + key.KeyPrefix + "."
+	default:
+		data.Success = "Key " + key.KeyPrefix + " now uses the repo scope " + scope + "."
+	}
 }
 
 // keysActor names the console caller on a key row and its audit rows:

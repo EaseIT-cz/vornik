@@ -417,6 +417,9 @@ func (c *Container) newProposalApplier() *controlplane.ApplyEngine {
 	engine := &controlplane.ApplyEngine{
 		// One reload guard for every engine the daemon builds (#859).
 		ReloadGuard: c.controlPlaneReloadGuard(),
+		// Zero in production: the engine's DefaultReloadTimeout. Tests that
+		// apply through the real engine widen it (#1063).
+		ReloadTimeout: c.controlPlaneReloadTimeout,
 		// GitHub #881: an apply checks the role models it adds, before the lock.
 		ModelCheck: c.saveModelCheck(),
 		// Apply-time semantic re-validation of actionized proposals

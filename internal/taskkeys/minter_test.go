@@ -246,6 +246,8 @@ func (*inMemAPIKeyRepo) UpdateCapabilities(context.Context, string, persistence.
 	return nil
 }
 
+func (*inMemAPIKeyRepo) UpdateDefaultRepoScope(context.Context, string, string) error { return nil }
+
 // LookupActiveByHash is EXCLUDED from the miss contract — its sentinel is not
 // expressible in a two-behaviour vocabulary — so this asserts the sentinel
 // production actually returns rather than a contract row.

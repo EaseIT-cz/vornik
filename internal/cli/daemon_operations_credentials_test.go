@@ -79,3 +79,24 @@ func TestDaemonOperationsCredentials581_RefusesWhatItCannotUse(t *testing.T) {
 		t.Error("an absent file was not refused")
 	}
 }
+
+// GitHub #1099 (design 18 M4): a marketplace instance's managed-upgrade reads
+// its loopback operations URL and key through the same command; previous= is
+// always empty there (no rotation).
+func TestDaemonOperationsCredentials1099_Marketplace(t *testing.T) {
+	const marketplaceOpsConfig = `hosting:
+  mode: marketplace
+  operations_address: 127.0.0.1:8081
+api:
+  api_keys: [sk-admin]
+admin:
+  allowed_keys: [sk-admin]
+`
+	out, err := runOpsCreds(t, writeOpsConfig(t, marketplaceOpsConfig), false)
+	if err != nil {
+		t.Fatalf("err = %v", err)
+	}
+	if want := "url=http://127.0.0.1:8081\nkey=sk-admin\nprevious=\n"; out != want {
+		t.Errorf("output = %q; want %q", out, want)
+	}
+}

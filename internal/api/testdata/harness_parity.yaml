@@ -21,7 +21,7 @@ capabilities:
   - name: list-artifacts
     tools: [list_artifacts]
     bundles:
-      claude-code: {file: contrib/claude-code-companion/skills/delegate/SKILL.md, says: "mcp__plugin_vornik-companion_vornik__list_artifacts"}
+      claude-code: {file: contrib/claude-code-companion/skills/delegate/SKILL.md, says: "`list_artifacts(task_id"}
       codex:       {file: contrib/codex-companion/skills/delegate/SKILL.md, says: "mcp__vornik__list_artifacts"}
       hermes:      {file: contrib/hermes-companion/skills/vornik-broker/SKILL.md, says: "vornik_list_artifacts"}
 
@@ -29,7 +29,7 @@ capabilities:
   - name: read-artifact
     tools: [read_artifact]
     bundles:
-      claude-code: {file: contrib/claude-code-companion/skills/delegate/SKILL.md, says: "mcp__plugin_vornik-companion_vornik__read_artifact"}
+      claude-code: {file: contrib/claude-code-companion/skills/delegate/SKILL.md, says: "`read_artifact(task_id"}
       codex:       {file: contrib/codex-companion/skills/delegate/SKILL.md, says: "mcp__vornik__read_artifact"}
       hermes:      {file: contrib/hermes-companion/skills/vornik-broker/SKILL.md, says: "vornik_read_artifact"}
 

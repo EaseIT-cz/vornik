@@ -72,6 +72,11 @@ func ParseWorkflowMarkdown(content []byte, filename string) (*Workflow, error) {
 	if err := applyWorkflowPrompts(&wf, prompts, filename); err != nil {
 		return nil, err
 	}
+	// After the prompts, so an `attempts` block without its own prompt takes
+	// the step's (collaborative steps, #606).
+	if err := wf.expandAttempts(filename); err != nil {
+		return nil, err
+	}
 
 	return &wf, nil
 }
@@ -96,6 +101,11 @@ func applyWorkflowPrompts(wf *Workflow, prompts map[string]string, filename stri
 
 	updated := make(map[string]WorkflowStep, len(wf.Steps))
 	for stepID, step := range wf.Steps {
+		// A parallel step's `attempts` block may take its prompt from the
+		// section; its branches get it at expansion (#606).
+		if step.Type == "parallel" && step.Attempts != nil && step.Prompt == "" {
+			step.Prompt = prompts[stepID]
+		}
 		if step.Type != "agent" {
 			// Non-agent steps (gate, approval) don't carry prompts;
 			// leave them untouched.

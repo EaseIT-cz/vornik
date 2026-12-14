@@ -36,7 +36,7 @@ func stampExecutor(err error) (*Executor, *[]stampCall) {
 
 func TestStampCounterfactual_StampsAReplay_912(t *testing.T) {
 	e, calls := stampExecutor(nil)
-	task := &persistence.Task{ID: "task_cf", Payload: json.RawMessage(`{"context":{"counterfactual":{"provenance":{"original_task_id":"task_orig","variable":"model","label":"swap"}}}}`)}
+	task := &persistence.Task{ID: "task_cf", GoalOrigin: persistence.TaskGoalOriginCounterfactual, Payload: json.RawMessage(`{"context":{"counterfactual":{"provenance":{"original_task_id":"task_orig","variable":"model","label":"swap"}}}}`)}
 	e.stampCounterfactual(context.Background(), task, &persistence.Execution{ID: "exec_1", TaskID: "task_cf"})
 	if len(*calls) != 1 || (*calls)[0] != (stampCall{"exec_1", "task_orig", "model", "swap"}) {
 		t.Fatalf("stamp calls = %+v", *calls)
@@ -56,7 +56,7 @@ func TestStampCounterfactual_LeavesANativeTaskAlone_912(t *testing.T) {
 // (SQLite, which has no such columns) nothing happens.
 func TestStampCounterfactual_ErrorAndNoStamperAreHarmless_912(t *testing.T) {
 	e, calls := stampExecutor(errors.New("db down"))
-	task := &persistence.Task{ID: "task_cf", Payload: json.RawMessage(`{"context":{"counterfactual":{"provenance":{"original_task_id":"o","variable":"model"}}}}`)}
+	task := &persistence.Task{ID: "task_cf", GoalOrigin: persistence.TaskGoalOriginCounterfactual, Payload: json.RawMessage(`{"context":{"counterfactual":{"provenance":{"original_task_id":"o","variable":"model"}}}}`)}
 	e.stampCounterfactual(context.Background(), task, &persistence.Execution{ID: "exec_1"})
 	if len(*calls) != 1 {
 		t.Fatalf("the stamper was not tried: %+v", *calls)

@@ -127,6 +127,7 @@ func TestProjectDetailWiringRenders(t *testing.T) {
 	}
 	resolve := wfResolver("dev-pipeline", "issue-fix", "github-review") // ghost-wf unresolved
 	data := ProjectDetailData{
+		View:           projectViewSettings,
 		Title:          "Project: headmatch",
 		CurrentPage:    "projects",
 		Project:        proj,

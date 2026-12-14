@@ -68,6 +68,8 @@ func (f *failingAPIKeyRepo) UpdateAllowedWorkflows(context.Context, string, []st
 func (f *failingAPIKeyRepo) UpdateAllowPush(context.Context, string, bool) error {
 	return errors.New("update allow_push failed: secret detail")
 }
+
+func (*failingAPIKeyRepo) UpdateDefaultRepoScope(context.Context, string, string) error { return nil }
 func (f *failingAPIKeyRepo) RevokeByName(context.Context, string) error {
 	return errors.New("revoke by name failed: secret detail")
 }

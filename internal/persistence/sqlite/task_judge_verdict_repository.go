@@ -74,7 +74,8 @@ func (r *TaskJudgeVerdictRepository) ListRecentSince(ctx context.Context, projec
 		SELECT id, project_id, task_id, role, model, verdict,
 		       confidence, signals, summary, cost_usd, recorded_at, failure_class
 		FROM task_judge_verdicts
-		WHERE recorded_at >= ?`)
+		WHERE recorded_at >= ?
+		  AND ` + persistence.NotReplayTaskSQL("task_judge_verdicts.task_id"))
 	args := []any{sqliteTime(since)}
 	if projectID != "" {
 		b.WriteString(" AND project_id = ?")
@@ -113,6 +114,7 @@ func (r *TaskJudgeVerdictRepository) ListRecent(ctx context.Context, projectID s
 			       confidence, signals, summary, cost_usd, recorded_at, failure_class
 			FROM task_judge_verdicts
 			WHERE project_id = ?
+			  AND `+persistence.NotReplayTaskSQL("task_judge_verdicts.task_id")+`
 			ORDER BY recorded_at DESC
 			LIMIT ?`, projectID, limit)
 	} else {
@@ -120,6 +122,7 @@ func (r *TaskJudgeVerdictRepository) ListRecent(ctx context.Context, projectID s
 			SELECT id, project_id, task_id, role, model, verdict,
 			       confidence, signals, summary, cost_usd, recorded_at, failure_class
 			FROM task_judge_verdicts
+			WHERE `+persistence.NotReplayTaskSQL("task_judge_verdicts.task_id")+`
 			ORDER BY recorded_at DESC
 			LIMIT ?`, limit)
 	}

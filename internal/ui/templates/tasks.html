@@ -67,36 +67,36 @@
                      stays separate as the clear-filter target.
                      Buckets are purely visual; clicking any cell
                      still filters by its single status. */}}
-                <div class="px-3 py-3 space-y-3">
-                    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                <div data-status-block class="px-3 py-3 space-y-3 max-sm:space-y-0 max-sm:flex max-sm:flex-wrap max-sm:gap-2">
+                    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 max-sm:contents">
                         {{template "statusFilterCell" (dict "Label" "All" "Status" "" "Active" $active "Count" .TotalCount "CountColor" "text-gray-100" "ActiveBg" "bg-brand-600/30 ring-brand-500" "FlatQS" $flatQS "LimitQS" $limitQS)}}
                         {{/* The CLI's `task list --active` set
                              (persistence.CancellableTaskStatuses), #411. */}}
                         {{template "statusFilterCell" (dict "Label" "Active (unfinished)" "Status" "ACTIVE" "Href" .ActiveURL "Title" "Every unfinished status, the same set as vornikctl task list --active" "Active" $active "Count" .ActiveCount "CountColor" "text-gray-100" "ActiveBg" "bg-brand-600/30 ring-brand-500" "FlatQS" $flatQS "LimitQS" $limitQS)}}
                     </div>
-                    <div class="grid grid-cols-1 lg:grid-cols-3 gap-3">
-                        <div>
-                            <div class="text-xs uppercase tracking-wider text-accent-400 mb-1.5 px-1">In flight · running through the swarm</div>
-                            <div class="grid grid-cols-2 gap-2">
+                    <div class="grid grid-cols-1 lg:grid-cols-3 gap-3 max-sm:contents">
+                        <div class="max-sm:contents">
+                            <div data-status-group-heading class="text-xs uppercase tracking-wider text-accent-400 mb-1.5 px-1 max-sm:hidden">In flight · running through the swarm</div>
+                            <div class="grid grid-cols-2 gap-2 max-sm:contents">
                                 {{template "statusFilterCell" (dict "Label" "Queued"    "Status" "QUEUED"               "Active" $active "Count" (index .StatusCounts "QUEUED")               "CountColor" "text-amber-800 dark:text-amber-400"  "ActiveBg" "bg-amber-500/20 ring-amber-400" "FlatQS" $flatQS "LimitQS" $limitQS)}}
                                 {{template "statusFilterCell" (dict "Label" "Running"   "Status" "RUNNING"              "Active" $active "Count" (index .StatusCounts "RUNNING")              "CountColor" "text-accent-400" "ActiveBg" "bg-accent-500/20 ring-accent-400" "FlatQS" $flatQS "LimitQS" $limitQS)}}
-                                {{template "statusFilterCell" (dict "Label" "Leased"    "Status" "LEASED"               "Active" $active "Count" (index .StatusCounts "LEASED")               "CountColor" "text-blue-800 dark:text-blue-400"   "ActiveBg" "bg-blue-500/20 ring-blue-400" "FlatQS" $flatQS "LimitQS" $limitQS)}}
+                                {{template "statusFilterCell" (dict "Label" (taskStatusLabel "LEASED")    "Status" "LEASED"               "Active" $active "Count" (index .StatusCounts "LEASED")               "CountColor" "text-blue-800 dark:text-blue-400"   "ActiveBg" "bg-blue-500/20 ring-blue-400" "FlatQS" $flatQS "LimitQS" $limitQS)}}
                                 {{template "statusFilterCell" (dict "Label" "Pending"   "Status" "PENDING"              "Active" $active "Count" (index .StatusCounts "PENDING")              "CountColor" "text-gray-400"   "ActiveBg" "bg-gray-500/20 ring-gray-400" "FlatQS" $flatQS "LimitQS" $limitQS)}}
                             </div>
                         </div>
-                        <div>
-                            <div class="text-xs uppercase tracking-wider text-amber-700 dark:text-amber-300 mb-1.5 px-1">Blocked · needs you or a deadline</div>
-                            <div class="grid grid-cols-2 gap-2">
-                                {{template "statusFilterCell" (dict "Label" "Awaiting approval" "Status" "AWAITING_APPROVAL"    "Active" $active "Count" (index .StatusCounts "AWAITING_APPROVAL")    "CountColor" "text-sky-700 dark:text-sky-300"    "ActiveBg" "bg-sky-500/25 ring-sky-300" "FlatQS" $flatQS "LimitQS" $limitQS)}}
-                                {{template "statusFilterCell" (dict "Label" "Awaiting input"    "Status" "AWAITING_INPUT"       "Active" $active "Count" (index .StatusCounts "AWAITING_INPUT")       "CountColor" "text-amber-700 dark:text-amber-300"  "ActiveBg" "bg-amber-500/25 ring-amber-300" "FlatQS" $flatQS "LimitQS" $limitQS)}}
-                                {{template "statusFilterCell" (dict "Label" "Awaiting ext."     "Status" "AWAITING_EXTERNAL"    "Active" $active "Count" (index .StatusCounts "AWAITING_EXTERNAL")    "CountColor" "text-amber-700 dark:text-amber-300"  "ActiveBg" "bg-amber-500/25 ring-amber-300" "FlatQS" $flatQS "LimitQS" $limitQS)}}
-                                {{template "statusFilterCell" (dict "Label" "Waiting children"  "Status" "WAITING_FOR_CHILDREN" "Active" $active "Count" (index .StatusCounts "WAITING_FOR_CHILDREN") "CountColor" "text-purple-800 dark:text-purple-400" "ActiveBg" "bg-purple-500/20 ring-purple-400" "FlatQS" $flatQS "LimitQS" $limitQS)}}
+                        <div class="max-sm:contents">
+                            <div data-status-group-heading class="text-xs uppercase tracking-wider text-amber-700 dark:text-amber-300 mb-1.5 px-1 max-sm:hidden">Blocked · needs you or a deadline</div>
+                            <div class="grid grid-cols-2 gap-2 max-sm:contents">
+                                {{template "statusFilterCell" (dict "Label" (taskStatusLabel "AWAITING_APPROVAL") "Status" "AWAITING_APPROVAL"    "Active" $active "Count" (index .StatusCounts "AWAITING_APPROVAL")    "CountColor" "text-sky-700 dark:text-sky-300"    "ActiveBg" "bg-sky-500/25 ring-sky-300" "FlatQS" $flatQS "LimitQS" $limitQS)}}
+                                {{template "statusFilterCell" (dict "Label" (taskStatusLabel "AWAITING_INPUT")    "Status" "AWAITING_INPUT"       "Active" $active "Count" (index .StatusCounts "AWAITING_INPUT")       "CountColor" "text-amber-700 dark:text-amber-300"  "ActiveBg" "bg-amber-500/25 ring-amber-300" "FlatQS" $flatQS "LimitQS" $limitQS)}}
+                                {{template "statusFilterCell" (dict "Label" (taskStatusLabel "AWAITING_EXTERNAL")     "Status" "AWAITING_EXTERNAL"    "Active" $active "Count" (index .StatusCounts "AWAITING_EXTERNAL")    "CountColor" "text-amber-700 dark:text-amber-300"  "ActiveBg" "bg-amber-500/25 ring-amber-300" "FlatQS" $flatQS "LimitQS" $limitQS)}}
+                                {{template "statusFilterCell" (dict "Label" (taskStatusLabel "WAITING_FOR_CHILDREN")  "Status" "WAITING_FOR_CHILDREN" "Active" $active "Count" (index .StatusCounts "WAITING_FOR_CHILDREN") "CountColor" "text-purple-800 dark:text-purple-400" "ActiveBg" "bg-purple-500/20 ring-purple-400" "FlatQS" $flatQS "LimitQS" $limitQS)}}
                                 {{template "statusFilterCell" (dict "Label" "Paused"            "Status" "PAUSED"               "Active" $active "Count" (index .StatusCounts "PAUSED")               "CountColor" "text-purple-700 dark:text-purple-300" "ActiveBg" "bg-purple-500/25 ring-purple-300" "FlatQS" $flatQS "LimitQS" $limitQS)}}
                             </div>
                         </div>
-                        <div>
-                            <div class="text-xs uppercase tracking-wider text-gray-500 mb-1.5 px-1">Done · terminal — no more work</div>
-                            <div class="grid grid-cols-2 gap-2">
+                        <div class="max-sm:contents">
+                            <div data-status-group-heading class="text-xs uppercase tracking-wider text-gray-500 mb-1.5 px-1 max-sm:hidden">Done · terminal — no more work</div>
+                            <div class="grid grid-cols-2 gap-2 max-sm:contents">
                                 {{template "statusFilterCell" (dict "Label" "Completed" "Status" "COMPLETED" "Active" $active "Count" (index .StatusCounts "COMPLETED") "CountColor" "text-emerald-800 dark:text-emerald-400" "ActiveBg" "bg-emerald-500/20 ring-emerald-400" "FlatQS" $flatQS "LimitQS" $limitQS)}}
                                 {{template "statusFilterCell" (dict "Label" "Failed"    "Status" "FAILED"    "Active" $active "Count" (index .StatusCounts "FAILED")    "CountColor" "text-rose-800 dark:text-rose-400"    "ActiveBg" "bg-rose-500/20 ring-rose-400"    "FlatQS" $flatQS "LimitQS" $limitQS)}}
                                 {{template "statusFilterCell" (dict "Label" "Cancelled" "Status" "CANCELLED" "Active" $active "Count" (index .StatusCounts "CANCELLED") "CountColor" "text-gray-500"    "ActiveBg" "bg-gray-500/20 ring-gray-400"    "FlatQS" $flatQS "LimitQS" $limitQS)}}
@@ -305,7 +305,7 @@
          Picks the operator's most-used project (first in the list)
          as the target for new-task creation, or falls back to /ui/projects
          when no project is selected. */}}
-    <a href="{{if .ProjectID}}/ui/projects/{{.ProjectID}}#new-task{{else}}/ui/projects{{end}}"
+    <a href="{{if .ProjectID}}/ui/projects/{{.ProjectID}}/tasks/new{{else}}/ui/projects{{end}}"
        class="fab md:hidden" aria-label="Create new task">
         <svg class="h-6 w-6" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4"/></svg>
     </a>

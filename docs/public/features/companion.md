@@ -3,11 +3,11 @@ sources:
     - path: internal/api/companion_artifacts.go
       sha256: 3ad6022ea09f444eace44d417596dd259bd5a603307401b1309161255aa2110f
     - path: internal/api/companion_mcp.go
-      sha256: 4012de992ccc0a5856cc39f879ad5249230d44ddd48a2ed1daf5fbf1fa94cdb8
+      sha256: 00d155c35eb1c3f42d3efbb1105714abd3aaae27a5de02490967f124c7318ee1
     - path: contrib/claude-code-companion/.claude-plugin/plugin.json
-      sha256: 808715635381beb669251ae67ff8896644cf2b3deb936bf8caae9dfbab09c35c
+      sha256: b3c2700b5d107020ffe8a5ef874a014e3268b663cfd41bd0c9fa41b8f382eea2
     - path: contrib/codex-companion/.codex-plugin/plugin.json
-      sha256: d08ddce3f016d32f53d2a760e815425c5511119e35d3347a42ebc039ca655611
+      sha256: b367a1749940183412b08725bb88a702862cdac630b9bd6cfcc543e3dd913b2b
 ---
 # Companion plugin
 
@@ -252,9 +252,9 @@ The skill tells the assistant to:
 - ask which account to use when you have two at one provider, and give each its own connection label and credential name;
 - stay inside its namespace.
 
-Vornik also serves the same text to such a key directly: in the MCP `initialize` instructions and as `describe_installation`'s `how_to_work`. So an assistant without the bundle, such as Claude Desktop, still gets it. No other key ever sees it.
+Vornik also serves the same text to such a key directly: in the MCP `initialize` instructions (`server/discover`, for apps on MCP 2026-07-28) and as `describe_installation`'s `how_to_work`. So an assistant without the bundle, such as Claude Desktop, still gets it. No other key ever sees it.
 
-**Working alongside Vornik.** Every companion connection, except one bound to a broker project, also receives a short set of working rules in its MCP `initialize` instructions: delegate the user's work to Vornik first (unless doing it yourself is quicker, it depends on what only your session holds, or the user asked you not to), never wait idle and never delegate just to stay busy, never send a secret or personal data to a workflow, check what comes back, recall before delegating, and write side problems and the user's ideas down instead of chasing them. The `delegate` skill in the Claude Code and Codex bundles opens with the same text, and the Claude Code SessionStart hook plants it again after each compaction. A memory-only key skips the two delegation rules. A broker key gets none of it: a broker serves one request, and the `vornik-broker` skill already says how.
+**Working alongside Vornik.** Every companion connection, except one bound to a broker project, also receives a short set of working rules in its MCP `initialize` instructions (or `server/discover`, on MCP 2026-07-28): delegate the user's work to Vornik first (unless doing it yourself is quicker, it depends on what only your session holds, or the user asked you not to), never wait idle and never delegate just to stay busy, never send a secret or personal data to a workflow, check what comes back, recall before delegating, and write side problems and the user's ideas down instead of chasing them. The `delegate` skill in the Claude Code and Codex bundles opens with the same text, and the Claude Code SessionStart hook plants it again after each compaction. A memory-only key skips the two delegation rules. A broker key gets none of it: a broker serves one request, and the `vornik-broker` skill already says how.
 
 ## Project memory and repo scope
 

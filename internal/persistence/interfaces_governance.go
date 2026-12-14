@@ -114,6 +114,12 @@ type APIKeyRepository interface {
 	// when the key doesn't exist.
 	UpdateAllowPush(ctx context.Context, keyID string, allowed bool) error
 
+	// UpdateDefaultRepoScope sets the repo scope a key's calls fall back to
+	// when they name none; "" clears it (GitHub #1032, LLD 25 F5.4). The
+	// caller checks the value. Returns ErrAPIKeyNotFound when the key does
+	// not exist.
+	UpdateDefaultRepoScope(ctx context.Context, keyID, scope string) error
+
 	// UpdateCapabilities sets the companion + knowledge-skill capability
 	// flags on an existing key in one write — the operator surface for
 	// granting/revoking these "roles" from the UI without re-minting.

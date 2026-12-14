@@ -104,6 +104,7 @@ func (r *InstinctLiftRepository) RecoveryAppliedOutcomes(ctx context.Context, in
 		WHERE instinct_id = $1 AND surface = 'lead_recovery'
 		  AND result IN ('succeeded','failed')
 		  AND applied_at >= $2
+		  AND `+persistence.NotReplayTaskSQL("instinct_applications.task_id")+`
 	`, instinctID, since).Scan(&o.N, &o.Successes)
 	return o, mapDBError(err)
 }
@@ -121,6 +122,7 @@ func (r *InstinctLiftRepository) RecoveryComplementOutcomes(ctx context.Context,
 		    WHERE ($2 = '' OR o.project_id = $2)
 		      AND o.role = $3 AND o.error_class = $4
 		      AND o.outcome <> 'ok' AND o.recorded_at >= $5
+		      AND `+persistence.NotReplayTaskSQL("o.task_id")+`
 		    GROUP BY o.execution_id, o.step_id
 		),
 		eligible AS (
@@ -156,6 +158,7 @@ func (r *InstinctLiftRepository) BudgetAppliedOutcomes(ctx context.Context, inst
 		    FROM instinct_applications a
 		    WHERE a.instinct_id = $1 AND a.surface = 'tool_budget'
 		      AND a.applied_at >= $2 AND a.task_id <> ''
+		      AND `+persistence.NotReplayTaskSQL("a.task_id")+`
 		) x
 		JOIN tasks t ON t.id = x.task_id
 		WHERE t.status IN ('COMPLETED','FAILED','CANCELLED')
@@ -176,6 +179,7 @@ func (r *InstinctLiftRepository) BudgetComplementOutcomes(ctx context.Context, i
 		    FROM execution_step_outcomes o
 		    WHERE ($2 = '' OR o.project_id = $2)
 		      AND o.role = $3 AND o.recorded_at >= $4 AND o.task_id <> ''
+		      AND `+persistence.NotReplayTaskSQL("o.task_id")+`
 		) x
 		JOIN tasks t ON t.id = x.task_id
 		WHERE t.status IN ('COMPLETED','FAILED','CANCELLED')

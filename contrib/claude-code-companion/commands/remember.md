@@ -72,8 +72,20 @@ if not content:
 repo_scope = (scope_arg or os.environ.get("VORNIK_REPO_SCOPE", "")).strip()
 url_base = os.environ.get("VORNIK_URL", "").rstrip("/")
 token = os.environ.get("VORNIK_COMPANION_TOKEN", "")
+if not token:
+    # Sign-in method (LLD 25 F4.1 A): with VORNIK_COMPANION_AUTH=signin the
+    # plugin's one resolver returns the vornikctl sign-in's current token.
+    import subprocess
+    _root = "${CLAUDE_PLUGIN_ROOT}"
+    if _root.startswith("$"):
+        _root = os.environ.get("CLAUDE_PLUGIN_ROOT", "")
+    if _root:
+        try:
+            token = subprocess.run(["bash", _root + "/scripts/vornik-auth.sh", ""], capture_output=True, text=True, timeout=30).stdout.strip()
+        except Exception:
+            token = ""
 if not url_base or not token:
-    print("error: VORNIK_URL and VORNIK_COMPANION_TOKEN must be set in this shell")
+    print("error: VORNIK_URL must be set, and either VORNIK_COMPANION_TOKEN (a companion key) or a `vornikctl companion login` sign-in with the plugin option companion_auth or VORNIK_COMPANION_AUTH set to signin")
     print("(the same env the .mcp.json plugin config uses — see contrib/claude-code-companion/README.md)")
     sys.exit(1)
 url = url_base + "/api/v1/mcp/companion"
@@ -91,7 +103,7 @@ body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
 # The plugin names itself: Cloudflare (error 1010) refuses Python's default
 # "Python-urllib" signature, which blocked every call behind it (GitHub #628).
 # Keep the version equal to plugin.json; scripts/user_agent_test.sh checks it.
-VORNIK_UA = "vornik-companion/0.50.14 (claude-code)"
+VORNIK_UA = "vornik-companion/0.52.0 (claude-code)"
 req = urllib.request.Request(
     url, data=json.dumps(body).encode("utf-8"),
     headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json",

@@ -126,6 +126,7 @@ func (e *Executor) scheduleCheckpointFollowUp(ctx context.Context, parent *persi
 		UpdatedAt:      time.Now(),
 	}
 
+	inheritReplay(parent, child) // #1076
 	if err := e.taskRepo.Create(ctx, child); err != nil {
 		return "", fmt.Errorf("create checkpoint task: %w", err)
 	}

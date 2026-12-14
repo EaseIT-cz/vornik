@@ -1,0 +1,107 @@
+package executor
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"vornik.io/vornik/internal/counterfactual"
+	"vornik.io/vornik/internal/persistence"
+)
+
+// GitHub #1076 (autonomy black box design, amendment 2026-12-11): a
+// counterfactual replay never acts on the world. The MCP gate already holds
+// a replay's tool calls; this file holds everything else a running task
+// does outside its own record.
+
+// ClassReplaySideEffectRefused is the error class of a step a replay may not
+// run.
+const ClassReplaySideEffectRefused = "replay_side_effect_refused"
+
+// errReplayRefused marks a refusal, so the system step's classifier can name
+// its class.
+var errReplayRefused = errors.New(ClassReplaySideEffectRefused)
+
+// replaySafeHandlers are the system handlers that only read or compute
+// inside the execution; a replay may run them. Any other handler, including
+// one registered later, is refused in a replay.
+var replaySafeHandlers = map[string]bool{
+	"context.gather":   true,
+	"text.readability": true,
+	"forge.fetch_ci":   true,
+	"forge.fetch_diff": true,
+}
+
+// isReplayTask reports whether the task is a counterfactual replay. It reads
+// the raw block, so a block a submitter forged also restricts its own task
+// (fail-safe; #1073 decides only whether overrides apply).
+func isReplayTask(task *persistence.Task) bool {
+	return task != nil && counterfactual.ExtractPayload(task.Payload).IsReplay
+}
+
+// refuseInReplay returns the error a refused step fails with, and counts it.
+func (e *Executor) refuseInReplay(task *persistence.Task, kind, what string) error {
+	e.countReplayRefused(kind)
+	e.logger.Info().Str("task_id", task.ID).Str("kind", kind).Str("what", what).
+		Msg("replay: refused an action outside the replay")
+	return fmt.Errorf("%w: a counterfactual replay may not run %s %s", errReplayRefused, kind, what)
+}
+
+func (e *Executor) countReplayRefused(kind string) {
+	if e.metrics != nil && e.metrics.ReplaySideEffectRefusedTotal != nil {
+		e.metrics.ReplaySideEffectRefusedTotal.WithLabelValues(kind).Inc()
+	}
+}
+
+// refusingHandler stands in for a system handler a replay may not run.
+type refusingHandler struct {
+	e    *Executor
+	task *persistence.Task
+	name string
+}
+
+func (h refusingHandler) Name() string { return h.name }
+func (h refusingHandler) Execute(context.Context, SystemStepInput) (SystemStepResult, error) {
+	return SystemStepResult{}, h.e.refuseInReplay(h.task, "system", h.name)
+}
+
+// inheritReplay makes a child of a replay a replay too: it copies the
+// parent's counterfactual block into the child's payload, and the parent's
+// goal origin when the parent's block is trusted (#1073), so the child is
+// held by every replay guard and the replay's overrides apply to it. A child
+// of an ordinary task is left as it is.
+func inheritReplay(parent, child *persistence.Task) {
+	if !isReplayTask(parent) || child == nil {
+		return
+	}
+	// Fail closed (review 7b8b): a block that cannot be copied still makes
+	// the child a replay, with an empty block (no overrides, every guard).
+	block := json.RawMessage(`{}`)
+	var pm struct {
+		Context map[string]json.RawMessage `json:"context"`
+	}
+	if json.Unmarshal(parent.Payload, &pm) == nil && len(pm.Context["counterfactual"]) > 0 {
+		block = pm.Context["counterfactual"]
+	}
+	cm := map[string]json.RawMessage{}
+	if len(child.Payload) > 0 && json.Unmarshal(child.Payload, &cm) != nil {
+		orig, _ := json.Marshal(string(child.Payload))
+		cm = map[string]json.RawMessage{"original_payload": orig}
+	}
+	ctxm := map[string]json.RawMessage{}
+	if raw := cm["context"]; len(raw) > 0 && json.Unmarshal(raw, &ctxm) != nil {
+		orig, _ := json.Marshal(string(raw))
+		ctxm = map[string]json.RawMessage{"original_context": orig}
+	}
+	ctxm["counterfactual"] = block
+	if b, err := json.Marshal(ctxm); err == nil {
+		cm["context"] = b
+	}
+	if b, err := json.Marshal(cm); err == nil {
+		child.Payload = b
+	}
+	if !counterfactual.ForTask(parent.Payload, parent.GoalOrigin).Untrusted {
+		child.GoalOrigin = parent.GoalOrigin
+	}
+}

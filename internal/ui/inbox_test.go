@@ -405,7 +405,9 @@ func TestInbox_BroaderList_HasMoreWhenCapped(t *testing.T) {
 	rec := httptest.NewRecorder()
 	srv.Inbox(rec, httptest.NewRequest(http.MethodGet, "/ui/inbox", nil))
 	body := rec.Body.String()
-	if !strings.Contains(body, "…and more requests waiting") {
+	// Since #1089 proposal 3 the note is "Showing the 10 most recent. See
+	// all results", shown whenever more exist than the page renders.
+	if !strings.Contains(body, "See all results") {
 		t.Errorf("expected the non-silent HasMoreRecent note when the broader query hits its page-size cap:\n%s", body)
 	}
 }

@@ -66,6 +66,8 @@ func (s *adminKeysRepoStub) UpdateCapabilities(_ context.Context, id string, cap
 	return nil
 }
 
+func (*adminKeysRepoStub) UpdateDefaultRepoScope(context.Context, string, string) error { return nil }
+
 // TestAdminKeys_SetCaps covers the capability-grant form POST: skill
 // caps get set (skill_write normalises skill_read on too).
 func TestAdminKeys_SetCaps(t *testing.T) {

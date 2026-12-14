@@ -86,9 +86,7 @@ func responsesChatRequest(body []byte) (chat.ChatRequest, error) {
 		return out, refuse("STATELESS", "previous_response_id is not supported: Vornik stores no responses, send the whole input")
 	}
 	out.Model, out.MaxTokens, out.Stream = in.Model, in.MaxOutputTokens, in.Stream
-	if in.Temperature != nil {
-		out.Temperature = *in.Temperature
-	}
+	out.Temperature = in.Temperature
 	if in.Reasoning != nil {
 		out.ReasoningEffort = in.Reasoning.Effort
 	}
@@ -246,7 +244,7 @@ func functionCallItemID(tc chat.ToolCall) string { return "fc_" + tc.ID }
 
 func responsesMessageItem(id, text, status string) map[string]any {
 	content := []any{}
-	if status == "completed" {
+	if status != "in_progress" {
 		content = append(content, outputTextPart(text))
 	}
 	return map[string]any{"type": "message", "id": id, "status": status, "role": "assistant", "content": content}
@@ -333,14 +331,23 @@ func (rs *responsesStream) text(st *sseStream, delta string) {
 		"content_index": 0, "delta": delta})
 }
 
-func (rs *responsesStream) finish(st *sseStream, resp *chat.ChatResponse, finish string, mark *aiGenerated) {
-	if rs.textOpen {
-		i, text := rs.items-1, rs.sent.String()
-		rs.emit(st, "response.output_text.done", map[string]any{"item_id": rs.ids.msg, "output_index": i, "content_index": 0, "text": text})
-		rs.emit(st, "response.content_part.done", map[string]any{"item_id": rs.ids.msg, "output_index": i, "content_index": 0,
-			"part": outputTextPart(text)})
-		rs.emit(st, "response.output_item.done", map[string]any{"output_index": i, "item": responsesMessageItem(rs.ids.msg, text, "completed")})
+// closeText ends the open message item, if any, with status: "completed" when
+// the reply finished, "incomplete" when the stream was cut (GitHub #1023, as
+// the Anthropic stream closes its block before its error).
+func (rs *responsesStream) closeText(st *sseStream, status string) {
+	if !rs.textOpen {
+		return
 	}
+	rs.textOpen = false
+	i, text := rs.items-1, rs.sent.String()
+	rs.emit(st, "response.output_text.done", map[string]any{"item_id": rs.ids.msg, "output_index": i, "content_index": 0, "text": text})
+	rs.emit(st, "response.content_part.done", map[string]any{"item_id": rs.ids.msg, "output_index": i, "content_index": 0,
+		"part": outputTextPart(text)})
+	rs.emit(st, "response.output_item.done", map[string]any{"output_index": i, "item": responsesMessageItem(rs.ids.msg, text, status)})
+}
+
+func (rs *responsesStream) finish(st *sseStream, resp *chat.ChatResponse, finish string, mark *aiGenerated) {
+	rs.closeText(st, "completed")
 	for _, tc := range respMessage(resp).ToolCalls {
 		i := rs.items
 		rs.items++
@@ -358,6 +365,7 @@ func (rs *responsesStream) finish(st *sseStream, resp *chat.ChatResponse, finish
 }
 
 func (rs *responsesStream) fail(st *sseStream, code, msg string, mark *aiGenerated) {
+	rs.closeText(st, "incomplete")
 	failed := responsesObject(rs.ids, st.model, "failed", []any{})
 	failed["error"] = map[string]any{"code": code, "message": msg}
 	ev := map[string]any{"response": failed}

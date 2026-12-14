@@ -67,7 +67,18 @@ type instinctListResponse struct {
 }
 
 type instinctShowResponse struct {
-	Instinct instinctEntry `json:"instinct"`
+	Instinct instinctEntry         `json:"instinct"`
+	BaseRate *instinctBaseRateWire `json:"base_rate,omitempty"`
+}
+
+// instinctBaseRateWire is a swap lesson's base-rate gate view (GitHub #1062 B
+// item 2).
+type instinctBaseRateWire struct {
+	LessonOK int    `json:"lesson_ok"`
+	LessonN  int    `json:"lesson_n"`
+	BaseOK   int    `json:"base_ok"`
+	BaseN    int    `json:"base_n"`
+	Gate     string `json:"gate"`
 }
 
 // writeJSON pretty-prints v to the command's stdout. Small shared

@@ -6,6 +6,14 @@ argument-hint: <workflow-id> "<prompt>"
 
 # Delegate to vornik
 
+Vornik's tools are named here by their bare name (`recall`, `delegate`,
+and so on). Call them on a Vornik server this session has, in this order:
+this plugin's (`mcp__plugin_vornik-companion_vornik__recall` and so on),
+then one you added directly, then a provider's connector, such as a
+claude.ai one, only when there is no direct one. A Vornik admin connection
+(one offering `describe_installation`) is only for setting Vornik up, never
+for memory or delegation.
+
 You are about to offload work to a vornik companion workflow rather than
 doing it inline. This is the right move when:
 
@@ -38,9 +46,9 @@ The user's arguments are: `$ARGUMENTS`
 ## What to do
 
 1. If the user only gave a prompt (no workflow ID), call
-   `mcp__plugin_vornik-companion_vornik__catalog` to see what workflows their key permits, then
+   `catalog` to see what workflows their key permits, then
    ask the user which one to use (or pick the obvious match).
-2. Call `mcp__plugin_vornik-companion_vornik__delegate` with the chosen `workflow` and `prompt`.
+2. Call `delegate` with the chosen `workflow` and `prompt`.
 3. Report the `task_id` back with a one-line summary of what was queued
    and where the user will see the result (next session's digest or
    `/result <task_id>`).

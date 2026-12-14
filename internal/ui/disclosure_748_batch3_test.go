@@ -163,10 +163,15 @@ func TestBatch3_748_SkillCardsFoldTheirMetadata(t *testing.T) {
 			t.Errorf("%q: every card's line must sit inside a closed disclosure (body %d, hidden %d)", s, strings.Count(body, s), strings.Count(hidden, s))
 		}
 	}
-	for _, action := range []string{"✅ Approve", "Make global"} {
-		if !strings.Contains(body, action) || strings.Contains(hidden, action) {
-			t.Errorf("the %q action stays visible", action)
-		}
+	// Since GitHub #1089 proposal 3 a skill card is a closed row with its
+	// actions inside (the audit: no destructive button on every row); a
+	// draft renders open, so Approve stays in sight and Make global on a
+	// non-draft row is inside the closed row.
+	if !strings.Contains(body, ">Approve</button>") || strings.Contains(hidden, ">Approve</button>") { // no glyph since #1089 proposal 5
+		t.Error("the Approve action on a draft stays visible")
+	}
+	if !strings.Contains(hidden, "Make global") {
+		t.Error("Make global on a non-draft skill sits inside its closed row")
 	}
 	if !regexp.MustCompile(`vk-disc-meta">[^<]*low_lift`).MatchString(body) {
 		t.Error("a low_lift verdict stays in sight, in its card's summary")

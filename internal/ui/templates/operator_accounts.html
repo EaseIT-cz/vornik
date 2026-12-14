@@ -13,7 +13,7 @@
                 {{if gt .AwaitingCount 0}}
                 <span class="px-2 py-0.5 text-xs font-mono rounded-md bg-amber-900/60 text-amber-600 dark:text-amber-200" title="logins awaiting approval">{{.AwaitingCount}} awaiting</span>
                 {{end}}
-                <a href="/ui/" class="text-xs text-brand-400 hover:text-brand-300 ml-auto">← Dashboard</a>
+                <a href="/ui/manage" class="text-xs text-brand-400 hover:text-brand-300 ml-auto">← Manage</a>
             </div>
 
             <p class="text-xs text-gray-500">
@@ -116,9 +116,9 @@
                               for the one identifier nobody has.
                             -->
                             {{if $.AssignableKeys}}
-                            <form method="post" action="/ui/operator/accounts/{{$row.UserID}}/assign-key" class="flex items-center gap-2">
+                            <form method="post" action="/ui/operator/accounts/{{$row.UserID}}/assign-key" class="flex flex-wrap items-center gap-2">
                                 <select name="key_id" required
-                                        class="rounded bg-dark-800 border border-control px-2 py-1 text-xs text-gray-200 max-w-xs">
+                                        class="rounded bg-dark-800 border border-control px-2 py-1 text-xs text-gray-200 w-full min-w-0 sm:w-auto sm:max-w-xs">
                                     <option value="">choose a key…</option>
                                     {{range $.AssignableKeys}}
                                         {{/*

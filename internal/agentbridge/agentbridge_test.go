@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -358,5 +359,30 @@ func TestLoadKey_PermissionIsNotMissing(t *testing.T) {
 	_, err := LoadKey(p)
 	if err == nil || strings.Contains(err.Error(), "no key at") || !strings.Contains(err.Error(), "the user the harness runs as") {
 		t.Fatalf("an unreadable key: %v", err)
+	}
+}
+
+// LLD 25 F4.1 A (GitHub #1024): with a Token function the bridge asks for
+// the bearer on every request, so a refreshed access token is used at once.
+func TestBridge_TokenIsAskedPerRequest_1024(t *testing.T) {
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.Header.Get("Authorization"))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{}}`))
+	}))
+	t.Cleanup(srv.Close)
+	n := 0
+	cfg := Config{Endpoint: srv.URL, Token: func(context.Context) (string, error) {
+		n++
+		return fmt.Sprintf("vo_at_%d", n), nil
+	}, PollEvery: time.Hour}
+	in := `{"jsonrpc":"2.0","id":1,"method":"tools/list"}` + "\n" + `{"jsonrpc":"2.0","id":2,"method":"tools/list"}` + "\n"
+	var out, errw bytes.Buffer
+	if err := Run(context.Background(), strings.NewReader(in), &out, &errw, cfg); err != nil {
+		t.Fatalf("Run: %v (%s)", err, errw.String())
+	}
+	if len(seen) < 2 || seen[0] != "Bearer vo_at_1" || seen[1] != "Bearer vo_at_2" {
+		t.Fatalf("bearers %v, want a fresh token per request", seen)
 	}
 }

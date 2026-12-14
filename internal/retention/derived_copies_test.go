@@ -25,7 +25,7 @@ func expectDerivedCopiesAbsent(mock sqlmock.Sqlmock) {
 // three sweeps run last in runGlobal and always probe their tables (GitHub
 // #673 slice 4a); these sqlmock cases are not about them.
 func expectOAuthTablesAbsent(mock sqlmock.Sqlmock) {
-	for _, table := range []string{"companion_oauth_codes", "companion_oauth_tokens", "companion_oauth_clients"} {
+	for _, table := range []string{"companion_oauth_codes", "companion_oauth_device_codes", "companion_oauth_tokens", "companion_oauth_clients", "companion_oauth_revoked_families"} {
 		mock.ExpectQuery(regexp.QuoteMeta("SELECT to_regclass('public." + table + "')")).
 			WillReturnRows(sqlmock.NewRows([]string{"present"}).AddRow(false))
 	}

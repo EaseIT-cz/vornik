@@ -9,7 +9,7 @@ sources:
     - path: internal/email/channel.go
       sha256: e51ca70a6dd52acf7e044e155cc2ba92eec186c123e94f1bc940a87399959481
     - path: internal/slack/voice.go
-      sha256: dc7d0ec26ed38cf37d7cb39e7f65d444092747cf5939c58b311d9aebcb698d3e
+      sha256: b919424b5b3d25ba82c76f4c82fac4134f8e9ed323f3667ee570240e3115d36a
     - path: internal/reminders/completion_notifier.go
       sha256: 39f310edeed8d3f01613224f92615506bf85f755baee580fd44339d9c4b0381f
 ---

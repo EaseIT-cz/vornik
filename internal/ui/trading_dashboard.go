@@ -95,8 +95,11 @@ type TradingDashboardData struct {
 	VsBenchmark       []tradingpnl.VsRow
 	// EntrySignal is the entry funnel's forward outcomes per gate (GitHub
 	// #596); HasEntrySignal is false when no funnel store is wired.
-	EntrySignal     tradingpnl.FunnelSummary
-	HasEntrySignal  bool
+	EntrySignal    tradingpnl.FunnelSummary
+	HasEntrySignal bool
+	// EntrySignalDays is the block's own lookback in days: the page window
+	// or 30, whichever is longer (GitHub #1048).
+	EntrySignalDays int
 	EntrySignalRows []entrySignalRow
 	// Shadow is the rule engine's parity with the strategist (GitHub #598).
 	Shadow    tradingpnl.ShadowSummary
@@ -106,6 +109,16 @@ type TradingDashboardData struct {
 	// decimal value when ProfitFactor != nil, otherwise "—" (so the
 	// template can render it without dereferencing a *float64).
 	PerfProfitFactor string
+	// PerfTrades, PerfJudgeable, SoakJudgeable, JudgeMin: the small-sample
+	// rule (amendment 2026-12-06): ratios need judgeMin trades or sessions.
+	// EventSummary and Headline (amendment 2026-12-06): the security events
+	// collapsed, and the four-line answer the page leads with.
+	EventSummary  safetySummary
+	Headline      []headlineLine
+	PerfTrades    int
+	PerfJudgeable bool
+	SoakJudgeable bool
+	JudgeMin      int
 
 	// PerfChart holds the server-rendered SVG geometry for the daily
 	// P&L bar + equity-line chart in the Trading Performance section.
@@ -258,19 +271,41 @@ func (s *Server) Trading(w http.ResponseWriter, r *http.Request) {
 	data.Panel.RecentFills = annotateFills(data.Panel.RecentFills, triggerOrders, ordersLoaded, trades, project.Trading.EntryPolicy.LongOnly)
 	data.Panel.RecentOrders = groupOrders(data.Panel.RecentOrders)
 	data.VsBenchmarkSymbol, data.VsBenchmark = s.buildVsBenchmark(r.Context(), project, equityPts, since, now)
-	data.EntrySignal, data.HasEntrySignal = s.buildEntrySignal(r.Context(), project.ID, since)
+	// GitHub #1048: the entry signal looks back at least 30 days, whatever
+	// the page window, or a 5-session outcome can never be known inside it.
+	signalSince := since
+	if floor := now.Add(-entrySignalLookback); floor.Before(signalSince) {
+		signalSince = floor
+	}
+	data.EntrySignalDays = int(now.Sub(signalSince).Hours()/24 + 0.5)
+	data.EntrySignal, data.HasEntrySignal = s.buildEntrySignal(r.Context(), project.ID, signalSince)
 	data.EntrySignalRows = entrySignalRows(data.EntrySignal)
 	data.Shadow, data.HasShadow = s.buildShadow(r.Context(), project.ID, since)
 	for _, n := range data.PerfR.Unknown {
 		data.PerfRUnknown += n
 	}
 	data.PerfRProfitFactor, data.PerfRAvgWinLoss = formatRSummary(data.PerfR)
-	if data.Perf.ProfitFactor != nil {
-		data.PerfProfitFactor = fmt.Sprintf("%.2f", *data.Perf.ProfitFactor)
-	} else {
+	// Ratios on a handful of trades mislead (a 100% win rate on one trade);
+	// under judgeMin they show "—" with the count (trading dashboard design,
+	// amendment 2026-12-06). A profit factor with no losses is undefined,
+	// a different reason from too few trades.
+	data.PerfTrades = data.Perf.Wins + data.Perf.Losses
+	data.PerfJudgeable = data.PerfTrades >= judgeMin
+	data.SoakJudgeable = data.Panel.Soak.WindowDays >= judgeMin
+	data.JudgeMin = judgeMin
+	data.EventSummary = summarizeSafetyEvents(data.Panel.SafetyEvents)
+	switch {
+	case data.Perf.ProfitFactor == nil && data.Perf.GrossWonUSD > 0 && data.Perf.GrossLostUSD == 0:
+		data.PerfProfitFactor = "undefined (no losses)"
+	case data.Perf.ProfitFactor == nil:
 		data.PerfProfitFactor = "—"
+	case !data.PerfJudgeable:
+		data.PerfProfitFactor = "—"
+	default:
+		data.PerfProfitFactor = fmt.Sprintf("%.2f", *data.Perf.ProfitFactor)
 	}
 	data.PerfChartBaseline = perfChartTop + perfChartH/2
+	data.Headline = tradingHeadline(&data)
 
 	s.render(w, "trading_dashboard.html", data)
 }
@@ -486,18 +521,32 @@ type entrySignalRow struct {
 	Name    string
 	Title   string // plain words (#825, funnelGroupTitle)
 	N       int
-	Cells   [3]string
+	Cells   [3]entrySignalCell
 	Touched string
 }
+
+// entrySignalCell is one horizon's mean move and how many outcomes it rests
+// on (GitHub #1048: "known of total", or how many sessions it still needs).
+type entrySignalCell struct {
+	Mean  string
+	Known string
+}
+
+// entrySignalLookback is the entry signal's shortest lookback (#1048): 30
+// calendar days hold about 20 sessions, so the first ~15 have 5-session
+// outcomes.
+const entrySignalLookback = 30 * 24 * time.Hour
 
 func entrySignalRows(sum tradingpnl.FunnelSummary) []entrySignalRow {
 	rows := make([]entrySignalRow, 0, len(sum.Groups))
 	for _, g := range sum.Groups {
 		r := entrySignalRow{Name: g.Name, Title: funnelGroupTitle(g.Name), N: g.N, Touched: "pending"}
-		for i := range g.Known {
-			r.Cells[i] = "pending"
+		for i, h := range persistence.FunnelHorizons {
+			r.Cells[i] = entrySignalCell{Mean: "pending", Known: fmt.Sprintf("0 of %d", g.N)}
 			if g.Known[i] > 0 {
-				r.Cells[i] = fmt.Sprintf("%+.2f%%", 100*g.MeanRet[i])
+				r.Cells[i] = entrySignalCell{Mean: fmt.Sprintf("%+.2f%%", 100*g.MeanRet[i]), Known: fmt.Sprintf("%d of %d", g.Known[i], g.N)}
+			} else if need := h - (sum.Sessions - 1); need > 0 {
+				r.Cells[i].Known = "needs " + plural(need, "more session", "more sessions")
 			}
 		}
 		if g.Known[2] > 0 {

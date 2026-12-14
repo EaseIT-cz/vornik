@@ -181,6 +181,15 @@ func httpCall(ctx context.Context, apiURL, projectID, qualifiedName, argsJSON st
 		}
 		return fmt.Errorf("argsJSON is not valid JSON (likely a hallucinated/truncated tool call): %s", preview)
 	}
+	screenshot := isScreenshotTool(qualifiedName)
+	workspace := os.Getenv("WORKSPACE")
+	if screenshot {
+		prepared, err := prepareScreenshotArgs(argsJSON, workspace)
+		if err != nil {
+			return err
+		}
+		argsJSON = prepared
+	}
 	body, err := json.Marshal(map[string]any{
 		"name":      qualifiedName,
 		"arguments": json.RawMessage(argsJSON),
@@ -196,6 +205,11 @@ func httpCall(ctx context.Context, apiURL, projectID, qualifiedName, argsJSON st
 	if tok := daemonBearerToken(); tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
+	// The tool name lets the daemon choose the body limit before reading the
+	// body, and the capability header says this bridge writes screenshot
+	// files (GitHub #1059).
+	req.Header.Set("X-Vornik-Tool", qualifiedName)
+	req.Header.Set("X-Vornik-Bridge-Files", "1")
 	// Forward the agent container's task / execution origin so
 	// the daemon can plumb them through to broker audit rows
 	// (trading_orders.task_id / execution_id). Pre-2026-05-11
@@ -221,16 +235,33 @@ func httpCall(ctx context.Context, apiURL, projectID, qualifiedName, argsJSON st
 		return fmt.Errorf("daemon call: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 32*1024*1024))
+	respBody, err := readDaemonAnswer(resp.Body)
+	if err != nil {
+		return err
+	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("daemon returned %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+		msg := strings.TrimSpace(string(respBody))
+		if screenshot && len(body) > daemonOldBodyLimit && resp.StatusCode == http.StatusBadRequest &&
+			strings.Contains(msg, "Invalid request body") {
+			msg += " (the daemon refused a body this large; it may predate the 6 MiB web_screenshot limit)"
+		}
+		return fmt.Errorf("daemon returned %d: %s", resp.StatusCode, msg)
 	}
 	var wrap struct {
-		Text string `json:"text"`
+		Text  string            `json:"text"`
+		Files *[]screenshotFile `json:"files"`
 	}
 	if err := json.Unmarshal(respBody, &wrap); err != nil {
 		return fmt.Errorf("parse daemon response: %w", err)
 	}
-	fmt.Print(wrap.Text)
+	if !screenshot {
+		fmt.Print(wrap.Text)
+		return nil
+	}
+	out, err := screenshotText(wrap.Text, wrap.Files, workspace)
+	if err != nil {
+		return err
+	}
+	fmt.Print(out)
 	return nil
 }

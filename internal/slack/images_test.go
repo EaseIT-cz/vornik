@@ -227,3 +227,28 @@ func TestFileShared_ImageStillHonoursTheAllowlists(t *testing.T) {
 		t.Fatalf("dispatch count = %d, want 0", len(got))
 	}
 }
+
+// CodeQL go/request-forgery (CE alert #115, 2026-12-06): the doc comment
+// promised an https Slack-hosted URL, but any https host passed, and the
+// fetch carries the installation's bot token. A well-formed ref to a
+// non-Slack host must be refused before any request leaves.
+func TestFileShared_FetchAttachmentRefusesANonSlackHTTPSHost(t *testing.T) {
+	var reached int
+	var sawToken string
+	evil := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reached++
+		sawToken = r.Header.Get("Authorization")
+		_, _ = w.Write([]byte("x"))
+	}))
+	t.Cleanup(evil.Close)
+	cfg := validConfig()
+	cfg.HTTPClient = evil.Client() // trusts the test server, so a request would really arrive
+	ch := makeChannel(t, cfg, time.Now())
+	if _, err := ch.FetchAttachment(context.Background(),
+		conversation.Attachment{ChannelRef: "slack:T123:" + evil.URL + "/files-pri/x.png"}); err == nil {
+		t.Fatal("a non-Slack https host was fetched")
+	}
+	if reached != 0 || sawToken != "" {
+		t.Fatalf("the request reached a non-Slack host (%d times, Authorization %q)", reached, sawToken)
+	}
+}

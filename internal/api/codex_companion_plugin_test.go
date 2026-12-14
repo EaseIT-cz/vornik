@@ -305,8 +305,15 @@ func TestCodexCompanionPlugin_OperatorSkillsMirrorClaudeCode(t *testing.T) {
 			// Codex exposes mcp__vornik__<tool> (GitHub #362; companion
 			// hardening LLD §11.2). The tool name is the second allowed
 			// difference after the addressee.
-			normalized = strings.ReplaceAll(normalized, "mcp__plugin_vornik-companion_vornik__", "mcp__vornik__")
-			assert.Equalf(t, normalized, string(cx),
+			// Since GitHub #1040 (LLD 21) the Claude Code copy names tools bare
+			// and carries the naming note, while the Codex copy keeps
+			// mcp__vornik__<tool> (Codex has no note). So the note is dropped,
+			// with the blank line after it, and both sides are compared with
+			// their prefixes removed. Whether a Codex name is callable is the
+			// bundle name guard's job (TestCompanionBundles_MCPToolNamesResolveAsInstalled).
+			normalized = strings.Replace(normalized, companionNamingNoteMD+"\n", "", 1)
+			normalized = strings.ReplaceAll(normalized, "mcp__plugin_vornik-companion_vornik__", "")
+			assert.Equalf(t, normalized, strings.ReplaceAll(string(cx), "mcp__vornik__", ""),
 				"codex copy of %q diverges from the claude-code original beyond the addressee — "+
 					"mirror the fix into both bundles", sk)
 		})

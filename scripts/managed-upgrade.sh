@@ -36,7 +36,13 @@
 set -u
 
 : "${MU_STATE_DIR:=/var/lib/vornik/upgrade}"
-: "${MU_MARKER:=/etc/vornik/managed-image}"
+# The image marker (GitHub #1099): managed-image or marketplace-image in
+# MU_MARKER_DIR, trusted only when owned by MU_MARKER_UID, checked by the
+# library the post-install also uses. Like every MU_* override, these are set
+# only by a root caller (managed-upgrade_test.sh passes its own uid).
+: "${MU_MARKER_DIR:=/etc/vornik}"
+: "${MU_MARKER_UID:=0}"
+: "${MU_IMAGE_MARKER_LIB:=/usr/libexec/vornik-enterprise/image-marker.sh}"
 : "${MU_CONFIG:=/etc/vornik/vornik.yaml}"
 : "${MU_GATE:=/usr/libexec/vornik-enterprise/deploy-idle-gate}"
 : "${MU_UNIT:=vornik-enterprise}"
@@ -276,7 +282,14 @@ fi
 
 # 1. Checks, before anything changes.
 from='' to='' snapshot=''
-[ -f "$MU_MARKER" ] || fail check "not a managed image ($MU_MARKER is absent)"
+# A managed or a marketplace image (GitHub #1099). The library prints the
+# reason for an untrusted marker or both markers; the reason reaches the JSON
+# line through fail's one_line, like every other reason.
+[ -r "$MU_IMAGE_MARKER_LIB" ] || fail check "image marker library $MU_IMAGE_MARKER_LIB is missing"
+# shellcheck source=../packaging/scripts/image-marker.sh disable=SC1091
+. "$MU_IMAGE_MARKER_LIB"
+image=$(image_marker "$MU_MARKER_DIR" "$MU_MARKER_UID" 2>"$priv/marker.err") || fail check "$(head -n 1 "$priv/marker.err")"
+[ -n "$image" ] || fail check "not a managed or marketplace image (no image marker in $MU_MARKER_DIR)"
 to=$(signed_version "$package") || fail check "the package's signature does not verify"
 from=$(installed_version) || fail check "$MU_PACKAGE_NAME is not installed"
 [ "$(vercmp "$to" "$from")" = 1 ] || fail check "$to is not newer than the installed $from; a downgrade is --rollback or a restore"

@@ -159,11 +159,22 @@
         var scope = el.closest('[data-filter-scope]');
         if (!scope) { return; }
         var q = el.value.trim().toLowerCase();
-        scope.querySelectorAll('[data-filter-item]').forEach(function (item) {
+        var items = scope.querySelectorAll('[data-filter-item]'), shown = 0;
+        items.forEach(function (item) {
             var name = (item.getAttribute('data-filter-item') || '').toLowerCase();
+            var hide = q !== '' && name.indexOf(q) === -1;
             // style, not the hidden attribute: a row's display utility (flex) outranks [hidden].
-            item.style.display = q !== '' && name.indexOf(q) === -1 ? 'none' : '';
+            item.style.display = hide ? 'none' : '';
+            if (!hide) { shown++; }
         });
+        // The count, an aria-live region (#1089 proposal 3): "3 of 77 shown",
+        // its data-filter-none text at zero, and nothing when the box is empty.
+        var count = scope.querySelector('[data-filter-count]');
+        if (count) {
+            count.textContent = q === '' ? '' :
+                shown === 0 ? (count.getAttribute('data-filter-none') || 'No matches') :
+                shown + ' of ' + items.length + ' shown';
+        }
     });
 
     function args(el) {
@@ -215,6 +226,194 @@
             e.preventDefault();
         }
     });
+
+    // Deferred project-page panels (GitHub #1088, design 13): a fragment
+    // endpoint answers 200 with the panel's error line when its loader fails,
+    // but a 403/404 from the scope gate or a dropped connection has no panel
+    // to swap in. Then the placeholder says so and keeps its direct link,
+    // instead of reading "Loading…" forever. The CSP admits no hx-on, so the
+    // handler lives here.
+    function panelFailed(e) {
+        var el = e.detail && e.detail.elt;
+        var ph = el && el.closest ? el.closest('[data-panel-placeholder]') : null;
+        if (!ph || ph.hasAttribute('data-panel-failed')) { return; }
+        ph.setAttribute('data-panel-failed', '');
+        var link = ph.querySelector('a[href]');
+        var msg = document.createElement('span');
+        msg.textContent = 'Could not load this panel. ';
+        if (ph.tagName === 'DETAILS') {
+            var note = document.createElement('p');
+            note.className = 'px-5 pt-3 text-xs text-rose-700 dark:text-rose-300';
+            note.appendChild(msg);
+            if (link) { note.appendChild(link.cloneNode(true)); }
+            var stale = ph.querySelector('[data-panel-note]');
+            if (stale) { stale.remove(); }
+            var summary = ph.querySelector('summary');
+            if (summary) { summary.insertAdjacentElement('afterend', note); } else { ph.insertBefore(note, ph.firstChild); }
+            return;
+        }
+        ph.textContent = '';
+        ph.appendChild(msg);
+        if (link) { ph.appendChild(link); }
+    }
+    document.addEventListener('htmx:responseError', panelFailed);
+    document.addEventListener('htmx:sendError', panelFailed);
+
+    // Tables that do not fit a phone become cards (GitHub #1089 slice 3;
+    // ui-phone-first-design.md, "The change (2026-12-12, GitHub #1089,
+    // slice 3)"). A visible table with a header row that is wider than its
+    // box gets a label span per cell (from its column header), explicit ARIA
+    // roles and the vk-cards class; phone CSS stacks it. Tables with rowspan,
+    // a spanning header, a partial-span body cell, or nesting keep scrolling.
+    // A marked table stays marked until the viewport widens past 768 px.
+    var phoneQuery = window.matchMedia ? window.matchMedia('(max-width: 767px)') : null;
+    function onPhone() { return !!(phoneQuery && phoneQuery.matches); }
+    function scrollBoxOf(t) {
+        for (var p = t.parentElement; p; p = p.parentElement) {
+            var o = getComputedStyle(p).overflowX;
+            if (o === 'auto' || o === 'scroll') { return p; }
+        }
+        return null;
+    }
+    function cardable(t) {
+        if (t.classList.contains('vk-cards') || !t.tHead || t.tHead.rows.length !== 1 || !t.tBodies.length) { return false; }
+        if (t.parentElement.closest('table') || t.querySelector('table')) { return false; }
+        if (t.querySelector('[rowspan]:not([rowspan="1"])') || t.tHead.querySelector('[colspan]:not([colspan="1"])')) { return false; }
+        var cols = 0, hc = t.tHead.rows[0].cells;
+        for (var i = 0; i < hc.length; i++) { cols += hc[i].colSpan || 1; }
+        for (var b = 0; b < t.tBodies.length; b++) {
+            var rows = t.tBodies[b].rows;
+            for (var r = 0; r < rows.length; r++) {
+                var cs = rows[r].cells;
+                for (var c = 0; c < cs.length; c++) {
+                    var span = cs[c].colSpan || 1;
+                    if (span > 1 && span < cols) { return false; } // a cell spanning some but not all columns: one label cannot name them
+                }
+            }
+        }
+        return true;
+    }
+    function tooWide(t) {
+        var r = t.getBoundingClientRect();
+        if (r.width === 0 || r.height === 0) { return false; } // zero size: the table is hidden; the observer tests it once it shows
+        var box = scrollBoxOf(t);
+        if (box) { return box.scrollWidth > box.clientWidth + 1; }
+        return Math.max(r.width, t.scrollWidth) > t.parentElement.clientWidth + 1;
+    }
+    function headerTexts(t) {
+        var out = [], hc = t.tHead.rows[0].cells;
+        for (var i = 0; i < hc.length; i++) {
+            for (var k = 0; k < (hc[i].colSpan || 1); k++) { out.push(hc[i].textContent.trim()); }
+        }
+        return out;
+    }
+    function labelRow(row, heads) {
+        row.setAttribute('role', 'row');
+        var col = 0;
+        for (var c = 0; c < row.cells.length; c++) {
+            var cell = row.cells[c], span = cell.colSpan || 1;
+            cell.setAttribute('role', 'cell');
+            var head = span === 1 ? heads[col] : '';
+            var own = cell.querySelector(':scope > .vk-cell-label');
+            var text = (cell.textContent || '').replace(own ? own.textContent : '', '').trim();
+            if (c === 0 && text && !cell.querySelector('input, select, button')) {
+                cell.classList.add('vk-card-title');
+                if (own) { own.remove(); }
+                col += span;
+                continue;
+            }
+            cell.classList.remove('vk-card-title'); // a first cell that no longer qualifies
+            if (head && !own) {
+                var lab = document.createElement('span');
+                lab.className = 'vk-cell-label';
+                lab.setAttribute('aria-hidden', 'true');
+                lab.textContent = head;
+                cell.insertBefore(lab, cell.firstChild);
+            }
+            col += span;
+        }
+    }
+    function markHead(t) {
+        t.setAttribute('role', 'table');
+        t.tHead.setAttribute('role', 'rowgroup');
+        t.tHead.rows[0].setAttribute('role', 'row');
+        var hc = t.tHead.rows[0].cells;
+        for (var i = 0; i < hc.length; i++) { hc[i].setAttribute('role', 'columnheader'); }
+        var ctl = t.tHead.querySelectorAll('a[href], button, input, select');
+        for (var j = 0; j < ctl.length; j++) {
+            if (ctl[j].hasAttribute('tabindex') && !ctl[j].hasAttribute('data-vk-marked')) { ctl[j].setAttribute('data-vk-tabindex', ctl[j].getAttribute('tabindex')); }
+            if (ctl[j].getAttribute('tabindex') === '-1' && ctl[j].hasAttribute('data-vk-marked')) { continue; }
+            ctl[j].setAttribute('data-vk-marked', '');
+            ctl[j].setAttribute('tabindex', '-1');
+        }
+    }
+    function markTable(t) {
+        markHead(t);
+        relabel(t);
+        t.classList.add('vk-cards');
+        if (cardObserver) { cardObserver.unobserve(t); }
+    }
+    function relabel(t) { // body rows, and a header a swap replaced, of a carded table
+        if (t.classList.contains('vk-cards')) { markHead(t); }
+        var heads = headerTexts(t);
+        for (var b = 0; b < t.tBodies.length; b++) {
+            t.tBodies[b].setAttribute('role', 'rowgroup');
+            for (var r = 0; r < t.tBodies[b].rows.length; r++) { labelRow(t.tBodies[b].rows[r], heads); }
+        }
+    }
+    function unmarkTable(t) {
+        t.classList.remove('vk-cards');
+        var labs = t.querySelectorAll('.vk-cell-label');
+        for (var i = 0; i < labs.length; i++) { labs[i].remove(); }
+        var titles = t.querySelectorAll('.vk-card-title');
+        for (var k = 0; k < titles.length; k++) { titles[k].classList.remove('vk-card-title'); }
+        t.removeAttribute('role');
+        var roled = t.querySelectorAll('[role]');
+        for (var r = 0; r < roled.length; r++) {
+            if (roled[r].closest('table') === t && /^(rowgroup|row|columnheader|cell)$/.test(roled[r].getAttribute('role'))) { roled[r].removeAttribute('role'); }
+        }
+        var ctl = t.tHead ? t.tHead.querySelectorAll('[tabindex="-1"]') : [];
+        for (var j = 0; j < ctl.length; j++) {
+            var was = ctl[j].getAttribute('data-vk-tabindex');
+            if (!ctl[j].hasAttribute('data-vk-marked')) { continue; }
+            ctl[j].removeAttribute('data-vk-marked');
+            if (was === null) { ctl[j].removeAttribute('tabindex'); } else { ctl[j].setAttribute('tabindex', was); ctl[j].removeAttribute('data-vk-tabindex'); }
+        }
+        if (cardObserver) { cardObserver.unobserve(t); }
+    }
+    var cardObserver = window.ResizeObserver ? new ResizeObserver(function (entries) {
+        entries.forEach(function (e) {
+            var t = e.target;
+            if (!t.isConnected || !onPhone()) { cardObserver.unobserve(t); return; } // removed, or no longer a phone
+            if (cardable(t) && tooWide(t)) { markTable(t); }
+        });
+    }) : null;
+    function tablesIn(root) {
+        var list = root && root.querySelectorAll ? Array.prototype.slice.call(root.querySelectorAll('table')) : [];
+        if (root && root.tagName === 'TABLE') { list.unshift(root); }
+        var owner = root && root.closest ? root.closest('table') : null;
+        if (owner && list.indexOf(owner) < 0) { list.unshift(owner); }
+        return list;
+    }
+    function cardsRun(root) {
+        var tables = tablesIn(root || document);
+        tables.forEach(function (t) {
+            if (!onPhone()) { if (t.classList.contains('vk-cards')) { unmarkTable(t); } return; }
+            if (t.classList.contains('vk-cards')) { relabel(t); return; }
+            if (!cardable(t)) { return; }
+            if (tooWide(t)) { markTable(t); } else if (cardObserver) { cardObserver.observe(t); }
+        });
+    }
+    function cardsStart() {
+        cardsRun(document);
+        if (document.fonts && document.fonts.ready) { document.fonts.ready.then(function () { cardsRun(document); }); }
+    }
+    if (document.readyState === 'loading') { document.addEventListener('DOMContentLoaded', cardsStart); } else { cardsStart(); }
+    document.addEventListener('htmx:afterSettle', function (e) { cardsRun((e.detail && e.detail.elt) || e.target); });
+    if (phoneQuery) {
+        var onChange = function () { cardsRun(document); };
+        if (phoneQuery.addEventListener) { phoneQuery.addEventListener('change', onChange); } else if (phoneQuery.addListener) { phoneQuery.addListener(onChange); }
+    }
 
     ['click', 'change', 'input', 'submit', 'keydown'].forEach(function (type) {
         document.addEventListener(type, dispatch);

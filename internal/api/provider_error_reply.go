@@ -46,5 +46,14 @@ func providerErrorReply(err error) (status int, code, message string) {
 			chat.CodeTemplateRejected + ": the model server's chat template refused the request; " +
 				"if it names a thinking setting, set runtime.agent_llm.model_limits.<model>.reasoning_template_variable"
 	}
+	// A model the provider cannot serve here (GitHub #1037): not invocable on
+	// demand, not available to the account, or not found. After the
+	// rate-limit and template branches, so those keep their classes. The
+	// provider's own reason stays in the log.
+	if chat.IsModelNotAvailable(err) {
+		return http.StatusNotFound, "MODEL_NOT_AVAILABLE",
+			"the provider cannot serve this model here: it is not invocable on demand, " +
+				"not available to this account, or not found; the daemon log has the provider's reason"
+	}
 	return http.StatusBadGateway, "PROVIDER_ERROR", "upstream provider returned an error"
 }

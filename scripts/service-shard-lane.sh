@@ -139,11 +139,10 @@ done
 # --- fan out -------------------------------------------------------------------
 excl=""
 for pkg in "${pkgs[@]}"; do excl="${excl:+$excl|}/${pkg//\//\\/}\$"; done
-# shellcheck disable=SC2086  # word-splitting the package list is the point
 sweep_pkgs=$("$GO_BIN" list ./... | grep -vE "($excl)" || true)
 [ -n "$sweep_pkgs" ] || die "nothing left to sweep — are the sharded packages the whole tree?"
 
-# shellcheck disable=SC2086
+# shellcheck disable=SC2086 # word-splitting the package list is the point
 "$GO_BIN" test "${flags[@]}" $sweep_pkgs > "$TMPD/sweep.log" 2>&1 &
 sweep_pid=$!
 

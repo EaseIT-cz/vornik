@@ -42,6 +42,9 @@ type Payload struct {
 	// gate side-effect enforcement on replay tasks regardless of which variable
 	// triggered the counterfactual.
 	IsReplay bool
+	// Untrusted is set by ForTask on a task that carries a block it did not
+	// get from the engine (#1073): the overrides were dropped.
+	Untrusted bool
 	// RouterLevelModel applies to every chat call when no per-role override
 	// exists for the named role. Empty means no router-level override was set.
 	RouterLevelModel string
@@ -313,4 +316,24 @@ func toStringMap(m map[string]any) map[string]string {
 		return nil
 	}
 	return out
+}
+
+// GoalOriginCounterfactual is the goal origin the Black Box engine stamps on
+// a replay it creates (persistence.TaskGoalOriginCounterfactual; this
+// package may not import persistence, and a test pins the two equal).
+const GoalOriginCounterfactual = "counterfactual"
+
+// ForTask is the counterfactual block a task may act on (#1073). A replay
+// the engine created (goal origin counterfactual) gets its block as decoded.
+// Any other task that carries a block, which only its submitter can have put
+// there, keeps IsReplay alone, so the side-effect deny-list and the per-task
+// key still apply, and Untrusted is set; every override is dropped. Readers
+// that apply an override use ForTask; readers that only restrict may read
+// ExtractPayload.
+func ForTask(payload json.RawMessage, goalOrigin string) Payload {
+	p := ExtractPayload(payload)
+	if !p.IsReplay || goalOrigin == GoalOriginCounterfactual {
+		return p
+	}
+	return Payload{IsReplay: true, Untrusted: true}
 }

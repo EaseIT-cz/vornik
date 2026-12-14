@@ -276,11 +276,20 @@ type StreamOptions struct {
 }
 
 type ChatRequest struct {
-	Model       string    `json:"model"`
-	Messages    []Message `json:"messages"`
-	Tools       []Tool    `json:"tools,omitempty"`
-	Temperature float64   `json:"temperature,omitempty"`
-	MaxTokens   int       `json:"max_tokens,omitempty"`
+	Model     string    `json:"model"`
+	Messages  []Message `json:"messages"`
+	Tools     []Tool    `json:"tools,omitempty"`
+	MaxTokens int       `json:"max_tokens,omitempty"`
+	// Sampling: pointers, so an explicit 0 is sent and "absent" differs from
+	// 0. A caller's value is kept; an absent field is filled from the model's
+	// configured sampling before sending (GitHub #1041).
+	Temperature       *float64 `json:"temperature,omitempty"`
+	TopP              *float64 `json:"top_p,omitempty"`
+	TopK              *int     `json:"top_k,omitempty"`
+	MinP              *float64 `json:"min_p,omitempty"`
+	PresencePenalty   *float64 `json:"presence_penalty,omitempty"`
+	FrequencyPenalty  *float64 `json:"frequency_penalty,omitempty"`
+	RepetitionPenalty *float64 `json:"repetition_penalty,omitempty"`
 	// ReasoningEffort is the OpenAI-compatible reasoning field: none, low,
 	// medium or high (GitHub #869). The agent sends it through the proxy;
 	// the client writes it from the request context.
@@ -550,6 +559,7 @@ type Client struct {
 	// reasoning_effort (runtime.agent_llm.model_limits.<model>.
 	// reasoning_template_variable, GitHub #869). Shared by WithModel clones.
 	reasoningTemplateVars map[string]string
+	sampling              map[string]Sampling
 	endpoint              string
 	apiKey                string
 	model                 string
@@ -698,6 +708,70 @@ func WithLogger(logger zerolog.Logger) ClientOption {
 	return func(c *Client) {
 		c.logger = logger
 	}
+}
+
+// Sampling is one model's configured sampling settings; nil fields are not
+// sent (GitHub #1041).
+type Sampling struct {
+	Temperature, TopP, MinP, PresencePenalty, FrequencyPenalty, RepetitionPenalty *float64
+	TopK                                                                          *int
+}
+
+// WithSampling sets, per model, the sampling settings every OpenAI-compatible
+// request to that model carries unless it sets the field itself (#1041).
+func WithSampling(byModel map[string]Sampling) ClientOption {
+	return func(c *Client) {
+		c.sampling = byModel
+	}
+}
+
+// applySampling fills each sampling field the request leaves nil from the
+// model's settings. The key is the request's model (else the client's), so a
+// model the router maps or the proxy overrides gets its own settings
+// whichever client sends it (review 612d F2).
+func (c *Client) applySampling(req *ChatRequest) {
+	model := req.Model
+	if model == "" {
+		model = c.model
+	}
+	s, ok := c.sampling[model]
+	if !ok {
+		return
+	}
+	fill := func(dst **float64, src *float64) {
+		if *dst == nil && src != nil {
+			v := *src
+			*dst = &v
+		}
+	}
+	fill(&req.Temperature, s.Temperature)
+	fill(&req.TopP, s.TopP)
+	fill(&req.MinP, s.MinP)
+	fill(&req.PresencePenalty, s.PresencePenalty)
+	fill(&req.FrequencyPenalty, s.FrequencyPenalty)
+	fill(&req.RepetitionPenalty, s.RepetitionPenalty)
+	if req.TopK == nil && s.TopK != nil {
+		v := *s.TopK
+		req.TopK = &v
+	}
+}
+
+// samplingLogFields adds the request's effective sampling to a log event,
+// only the fields set, so a run has one record of what was sent (#1041).
+func samplingLogFields(ev *zerolog.Event, req *ChatRequest) *zerolog.Event {
+	for name, v := range map[string]*float64{
+		"temperature": req.Temperature, "top_p": req.TopP, "min_p": req.MinP,
+		"presence_penalty": req.PresencePenalty, "frequency_penalty": req.FrequencyPenalty,
+		"repetition_penalty": req.RepetitionPenalty,
+	} {
+		if v != nil {
+			ev = ev.Float64(name, *v)
+		}
+	}
+	if req.TopK != nil {
+		ev = ev.Int("top_k", *req.TopK)
+	}
+	return ev
 }
 
 // WithReasoningTemplateVariables sets, per model, the chat-template variable
@@ -1102,7 +1176,7 @@ func (c *Client) doComplete(ctx context.Context, req ChatRequest) (*ChatResponse
 		chatResp.Choices[i].Message.ToolCalls = splitConcatenatedToolCallArgs(chatResp.Choices[i].Message.ToolCalls)
 	}
 
-	c.logger.Info().
+	samplingLogFields(c.logger.Info(), &req).
 		Str("url", url).
 		Str("model", chatResp.Model).
 		Int("choice_count", len(chatResp.Choices)).
@@ -1114,7 +1188,13 @@ func (c *Client) doComplete(ctx context.Context, req ChatRequest) (*ChatResponse
 }
 
 func (c *Client) prepareRequestForProvider(req *ChatRequest) {
-	if req == nil || !c.isVertexOpenAICompat() {
+	if req == nil {
+		return
+	}
+	// Every OpenAI-compatible request gets the model's sampling (#1041);
+	// only the thought-signature step is Vertex's (review 612d F1).
+	c.applySampling(req)
+	if !c.isVertexOpenAICompat() {
 		return
 	}
 	addMissingVertexThoughtSignatures(req.Messages)

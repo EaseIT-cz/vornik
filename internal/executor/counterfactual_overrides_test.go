@@ -43,7 +43,8 @@ func TestEffectiveRoleModelForTask_RouterLevelOverride(t *testing.T) {
 	e := &Executor{}
 	role := &registry.SwarmRole{Name: "researcher", Model: "claude-sonnet-4-6"}
 	task := &persistence.Task{
-		Payload: json.RawMessage(`{"context":{"counterfactual":{"model_override_all_roles":"claude-opus-4"}}}`),
+		GoalOrigin: persistence.TaskGoalOriginCounterfactual, // #1073: a replay the engine created
+		Payload:    json.RawMessage(`{"context":{"counterfactual":{"model_override_all_roles":"claude-opus-4"}}}`),
 	}
 	got := e.effectiveRoleModelForTask(task, role)
 	if got != "claude-opus-4" {
@@ -59,7 +60,8 @@ func TestEffectiveRoleModelForTask_PerRoleOverride(t *testing.T) {
 	researcher := &registry.SwarmRole{Name: "researcher", Model: "claude-sonnet-4-6"}
 	lead := &registry.SwarmRole{Name: "lead", Model: "claude-sonnet-4-6"}
 	task := &persistence.Task{
-		Payload: json.RawMessage(`{"context":{"counterfactual":{"role_model_override":{"researcher":"gpt-4o"}}}}`),
+		GoalOrigin: persistence.TaskGoalOriginCounterfactual, // #1073: a replay the engine created
+		Payload:    json.RawMessage(`{"context":{"counterfactual":{"role_model_override":{"researcher":"gpt-4o"}}}}`),
 	}
 	if got := e.effectiveRoleModelForTask(task, researcher); got != "gpt-4o" {
 		t.Errorf("per-role override should apply to researcher: got %q", got)
@@ -77,6 +79,7 @@ func TestEffectiveRoleModelForTask_PerRoleBeatsRouterLevel(t *testing.T) {
 	researcher := &registry.SwarmRole{Name: "researcher", Model: "claude-sonnet-4-6"}
 	lead := &registry.SwarmRole{Name: "lead", Model: "claude-sonnet-4-6"}
 	task := &persistence.Task{
+		GoalOrigin: persistence.TaskGoalOriginCounterfactual, // #1073: a replay the engine created
 		Payload: json.RawMessage(`{"context":{"counterfactual":{
 			"model_override_all_roles": "haiku-4-5",
 			"role_model_override": {"researcher": "gpt-4o"}
@@ -105,7 +108,8 @@ func TestApplyCounterfactualPromptOverride_NoOverride(t *testing.T) {
 func TestApplyCounterfactualPromptOverride_HappyPath(t *testing.T) {
 	opts := &agentInputOpts{SystemPrompt: "original system prompt"}
 	task := &persistence.Task{
-		Payload: json.RawMessage(`{"context":{"counterfactual":{"role_prompt_override":{"lead":"counterfactual prompt"}}}}`),
+		GoalOrigin: persistence.TaskGoalOriginCounterfactual, // #1073: a replay the engine created
+		Payload:    json.RawMessage(`{"context":{"counterfactual":{"role_prompt_override":{"lead":"counterfactual prompt"}}}}`),
 	}
 	applyCounterfactualPromptOverride(opts, task, "lead")
 	if opts.SystemPrompt != "counterfactual prompt" {
@@ -118,7 +122,8 @@ func TestApplyCounterfactualPromptOverride_HappyPath(t *testing.T) {
 func TestApplyCounterfactualPromptOverride_RoleMismatch(t *testing.T) {
 	opts := &agentInputOpts{SystemPrompt: "original system prompt"}
 	task := &persistence.Task{
-		Payload: json.RawMessage(`{"context":{"counterfactual":{"role_prompt_override":{"researcher":"different prompt"}}}}`),
+		GoalOrigin: persistence.TaskGoalOriginCounterfactual, // #1073: a replay the engine created
+		Payload:    json.RawMessage(`{"context":{"counterfactual":{"role_prompt_override":{"researcher":"different prompt"}}}}`),
 	}
 	applyCounterfactualPromptOverride(opts, task, "lead")
 	if opts.SystemPrompt != "original system prompt" {

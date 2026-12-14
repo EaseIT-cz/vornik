@@ -128,6 +128,7 @@ func TestBuildRetentionPanel_NilProjectIsSafe(t *testing.T) {
 func TestProjectDetail_RenderRetentionPanelOverrideBadge(t *testing.T) {
 	s := NewServer()
 	data := ProjectDetailData{
+		View:        projectViewSettings,
 		Title:       "Project: demo",
 		CurrentPage: "projects",
 		Project:     &registry.Project{ID: "demo", SwarmID: "swarm-1"},

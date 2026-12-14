@@ -127,6 +127,13 @@ func (r *Renderer) addAPI(st *State, raw json.RawMessage) (Change, error) {
 	if why != "" {
 		return refuse(verb, ns, "%s", why), nil
 	}
+	if api.OAuth != nil {
+		// Rule C2 (design §22.2.3): an OAuth API holds a sign-in slot as an
+		// OAuth server does, so the two must not share one (GitHub #1023).
+		if why := oauthSlotTaken(p, in.Name); why != "" {
+			return refuse(verb, ns, "%s", why), nil
+		}
+	}
 	// The account (design §22.2.1, §22.2.3; GitHub #119 item 8).
 	label, account, why := checkAccount(in.Account)
 	if why != "" {

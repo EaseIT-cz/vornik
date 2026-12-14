@@ -90,6 +90,15 @@ func WorkflowSchema() AssetSchema {
 					"branches",    // []WorkflowBranch — parallel fan-out legs
 					"join",        // consumer step the parent resumes at
 					"join_policy", // all | any | quorum:<n>
+					// #606 attempts and the decide join (collaborative-steps
+					// design §2.1): raw-YAML-only like branches, which attempts
+					// expands into; the form has no editor for either yet.
+					"attempts.count", "attempts.models", "attempts.prompt",
+					"attempts.role", "attempts.workflow",
+					"decide.candidate", "decide.command", "decide.max_total",
+					"decide.protected", "decide.timeout", "decide.verifier_role",
+					// #606 cross_test (design §2.6): YAML only, like the rest of decide.
+					"decide.mode", "decide.tests",
 				},
 			},
 		},

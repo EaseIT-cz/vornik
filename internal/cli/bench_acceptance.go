@@ -193,11 +193,17 @@ func truncateAcceptance(s string) string {
 // exportHEAD writes the workspace's committed HEAD (never the working tree)
 // into dir. git and tar are harmless on the host; only the tests run sandboxed.
 func exportHEAD(ctx context.Context, workspace, dir string) error {
+	return exportRev(ctx, workspace, "HEAD", dir)
+}
+
+// exportRev writes the tree of one revision of workspace into dir, through
+// git archive, so the workspace itself is never touched.
+func exportRev(ctx context.Context, workspace, rev, dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
 	tar := dir + ".tar"
-	if out, err := exec.CommandContext(ctx, "git", "-C", workspace, "archive", "--format=tar", "-o", tar, "HEAD").CombinedOutput(); err != nil {
+	if out, err := exec.CommandContext(ctx, "git", "-C", workspace, "archive", "--format=tar", "-o", tar, rev).CombinedOutput(); err != nil {
 		return fmt.Errorf("git archive: %w: %s", err, out)
 	}
 	if out, err := exec.CommandContext(ctx, "tar", "-xf", tar, "-C", dir).CombinedOutput(); err != nil {

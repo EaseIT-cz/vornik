@@ -47,6 +47,9 @@ func WithHandOverFirer(f HandOverFirer) Option {
 // handOver runs a COMPLETED task's declared hand-over. It never changes the
 // source task.
 func (e *Executor) handOver(ctx context.Context, task *persistence.Task, execution *persistence.Execution) {
+	if isReplayTask(task) { // #1076: a replay hands over to no task
+		return
+	}
 	if e.workflows == nil || execution == nil || execution.WorkflowID == "" || task.Status != persistence.TaskStatusCompleted {
 		return
 	}

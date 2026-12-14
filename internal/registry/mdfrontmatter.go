@@ -228,3 +228,10 @@ func extractSections(body []byte, sectionHeading, kind, filename string, sibling
 
 	return sections, nil
 }
+
+// SplitFrontmatter is splitFrontmatter for callers outside the registry: the
+// owner export redacts a Markdown config file's front matter the way the
+// registry reads it (GitHub #1083), rather than with a second parser.
+func SplitFrontmatter(content []byte, kind, filename string) (frontmatter, body []byte, err error) {
+	return splitFrontmatter(content, kind, filename)
+}

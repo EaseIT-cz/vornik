@@ -112,6 +112,7 @@ echo "--- secret-shaped content is refused ---"
 for probe in \
   "AIzaSyA1234567890abcdefghijklmnopqrstuvw" \
   "ghp_012345678901234567890123456789012345" \
+  "ghs_eyJhbGciOi.cGF5bG9hZHBheWxvYWQx.c2lnbmF0dXJlc2ln" \
   "xoxb-123456789012-abcdefghijkl" \
   "postgresql://user:hunter2@db.internal:5432/app" ; do
   f="$(fixture "secret")"

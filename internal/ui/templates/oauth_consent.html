@@ -1,0 +1,80 @@
+{{define "oauth_consent.html"}}
+<!DOCTYPE html>
+<html lang="en">
+{{template "pageHead" .}}
+<body class="bg-dark-900 text-gray-100 min-h-screen flex flex-col">
+    {{/* The companion OAuth consent page (LLD 25 F2.4, F5.3). The api
+         handler builds the data after every check (same origin, the
+         double-submit token, the pinned sign-in); this template only
+         draws it, in the login page's layout. */}}
+    <main id="main" tabindex="-1" class="flex-1 flex items-center justify-center w-full py-16 px-4">
+        <div class="w-full max-w-sm">
+            <div class="flex flex-col items-center gap-1 mb-8">
+                <div class="flex items-center gap-2">
+                    {{template "navLogo" .}}
+                    <span class="font-display text-2xl font-bold tracking-tight text-gray-100">Vornik</span>
+                </div>
+            </div>
+            <div class="p-6 rounded-2xl glass border border-dark-700 shadow-lg">
+                {{if .DeviceEntry}}
+                <h1 class="text-xl font-bold text-gray-100 mb-1 text-center">Sign in a device to Vornik MCP</h1>
+                {{if .Problem}}<div class="mb-4 p-4 rounded-xl bg-amber-500/10 border border-amber-500/25 text-sm"><p class="text-amber-700 dark:text-amber-300">{{.Problem}}</p></div>{{end}}
+                <p class="text-gray-500 text-sm mb-4 text-center">Type the code your terminal shows.</p>
+                <form method="post" action="/oauth/device" class="space-y-2">
+                    <input type="hidden" name="{{.CSRFName}}" value="{{.CSRF}}">
+                    <label class="block text-sm text-gray-500">Code
+                        <input type="text" name="user_code" autocomplete="off" autocapitalize="characters" required class="w-full bg-dark-900 border border-control rounded-md px-3 py-1.5 font-mono text-sm">
+                    </label>
+                    <button type="submit" class="v-btn v-btn--primary w-full">Continue</button>
+                </form>
+                {{else}}
+                {{if not .Community}}<p class="text-gray-500 text-sm mb-4 text-center">Signed in as <strong class="text-gray-100">{{.User}}</strong></p>{{end}}
+                <h1 class="text-xl font-bold text-gray-100 mb-1 text-center">Connect {{.App}} to Vornik MCP</h1>
+                {{if .AppHost}}<p class="text-gray-500 text-xs mb-3 text-center">Described at <strong class="text-gray-200">{{.AppHost}}</strong></p>{{end}}
+                {{if .LocalApp}}<p class="text-gray-500 text-xs mb-3 text-center">This connects an app on the computer you are using.</p>{{end}}
+                {{if .DeviceCode}}<p class="text-gray-500 text-sm mb-3 text-center">Check that your terminal shows the code <strong class="font-mono text-gray-100">{{.DeviceCode}}</strong>.</p>{{end}}
+                {{if .Community}}
+                <p class="text-gray-500 text-sm mb-4 text-center">{{.App}} (as it names itself) asks to use Vornik with a companion key.</p>
+                <div class="mb-4 p-4 rounded-xl bg-amber-500/10 border border-amber-500/25 text-sm">
+                    <p class="text-amber-700 dark:text-amber-300">Approving lets this app act with this key until the key is revoked.</p>
+                </div>
+                <form method="post" action="/oauth/consent" class="space-y-2">
+                    <input type="hidden" name="{{.CSRFName}}" value="{{.CSRF}}">
+                    <input type="hidden" name="flow" value="{{.Flow}}">
+                    <label class="block text-sm text-gray-500">Companion key
+                        <input type="password" name="key" autocomplete="off" required class="w-full bg-dark-900 border border-control rounded-md px-3 py-1.5 font-mono text-sm">
+                    </label>
+                    <button type="submit" name="decision" value="approve" class="v-btn v-btn--primary w-full">Approve</button>
+                    <button type="submit" name="decision" value="deny" formnovalidate class="v-btn v-btn--secondary w-full">Cancel</button>
+                </form>
+                {{else}}
+                {{if .Projects}}<p class="text-sm text-gray-500 mb-2">Connect to: {{range .Projects}}{{if .Current}}<strong class="text-gray-100">{{.Project}}</strong>{{else}}<a href="{{.Link}}" class="underline">{{.Project}}</a>{{end}} {{end}}</p>{{end}}
+                <p class="text-gray-500 text-sm mb-2">Approving connects {{.App}} (as it names itself) to your Vornik access in the project <strong class="text-gray-100">{{.Project}}</strong>. It will be able to:</p>
+                <ul class="list-disc list-inside space-y-0.5 text-sm text-gray-200 mb-4">{{range .Rights}}<li>{{.}}</li>{{else}}<li>use the project's companion tools</li>{{end}}</ul>
+                <form method="post" action="/oauth/consent" class="space-y-2">
+                    <input type="hidden" name="{{.CSRFName}}" value="{{.CSRF}}">
+                    <input type="hidden" name="flow" value="{{.Flow}}">
+                    <input type="hidden" name="project" value="{{.Project}}">
+                    <input type="hidden" name="entry_hash" value="{{.EntryHash}}">
+                    {{/* The repo scope the app's memory uses when a call names none (GitHub #1032). */}}
+                    {{if .RepoScopeEditable}}
+                    <label class="block text-sm text-gray-500">Repo scope <span class="text-gray-600">(optional, for example github.com/your-org/your-repo)</span>
+                        <input type="text" name="repo_scope" value="{{.RepoScope}}" maxlength="512" class="w-full bg-dark-900 border border-control rounded-md px-3 py-1.5 font-mono text-sm">
+                    </label>
+                    {{else}}
+                    <p class="text-sm text-gray-500">Repo scope: <strong class="text-gray-100">{{if .RepoScope}}{{.RepoScope}}{{else}}none{{end}}</strong> &middot; change it on your <a href="/ui/account" class="underline">account page</a></p>
+                    {{end}}
+                    <button type="submit" name="decision" value="approve" class="v-btn v-btn--primary w-full">Approve</button>
+                    <button type="submit" name="decision" value="deny" class="v-btn v-btn--secondary w-full">Cancel</button>
+                </form>
+                {{end}}
+                {{end}}
+            </div>
+            <p class="mt-6 text-center text-xs text-gray-600">
+                vornik &middot; <a href="https://docs.vornik.io" class="hover:text-gray-400">docs</a>
+            </p>
+        </div>
+    </main>
+</body>
+</html>
+{{end}}

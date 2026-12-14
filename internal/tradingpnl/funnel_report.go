@@ -25,11 +25,14 @@ type FunnelGroup struct {
 
 // FunnelSummary is the report over a set of candidates.
 type FunnelSummary struct {
-	Candidates     int
-	Sessions       int
-	Pending        int // candidates with any horizon still unknown
-	OtherSpellings []string
-	Groups         []FunnelGroup // "proposed" first, then "rejected: <gate>" by size
+	Candidates int
+	Sessions   int
+	Pending    int // candidates with any horizon still unknown
+	// FirstSession and LastSession are the first and last session a
+	// candidate was recorded in (GitHub #1048: the block states its span).
+	FirstSession, LastSession time.Time
+	OtherSpellings            []string
+	Groups                    []FunnelGroup // "proposed" first, then "rejected: <gate>" by size
 }
 
 // FunnelReport groups candidates as proposed or by the gate that rejected
@@ -41,7 +44,14 @@ func FunnelReport(rows []persistence.FunnelCandidate) FunnelSummary {
 	groups := map[string]*funnelAcc{}
 	for _, c := range rows {
 		s.Candidates++
-		sessions[c.ObservedAt.UTC().Truncate(24*time.Hour)] = true
+		day := c.ObservedAt.UTC().Truncate(24 * time.Hour)
+		sessions[day] = true
+		if s.FirstSession.IsZero() || day.Before(s.FirstSession) {
+			s.FirstSession = day
+		}
+		if day.After(s.LastSession) {
+			s.LastSession = day
+		}
 		if c.Gate == "other" && c.GateRaw != "" {
 			others[c.GateRaw] = true
 		}

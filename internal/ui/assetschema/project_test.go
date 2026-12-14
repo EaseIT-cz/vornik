@@ -80,3 +80,20 @@ func TestProjectSchema_NoDuplicatePaths(t *testing.T) {
 		seen[p] = true
 	}
 }
+
+// Lint census 2026-12-07, item 5: the grooming per-run limits are form
+// fields; every switch that grants an issue write stays out of the form, so
+// turning one on remains a deliberate config edit.
+func TestProjectSchema_GroomingLimitsInFormSwitchesOut(t *testing.T) {
+	s := ProjectSchema()
+	for _, p := range []string{"forge.issues.max_reads_per_run", "forge.issues.max_label_writes_per_run", "forge.issues.max_comments_per_run", "forge.issues.max_close_proposals_per_run"} {
+		if _, ok := s.FieldByPath(p); !ok {
+			t.Errorf("%s: a grooming limit must be a form field", p)
+		}
+	}
+	for _, p := range []string{"forge.issues.comments_enabled", "forge.issues.close_batches_enabled", "forge.issues.removable_labels", "forge.issues.evidence_labels", "forge.issues.dry_run", "forge.issues.repos", "forge.issues.labels_enabled", "forge.issues.allowed_labels", "forge.issues.close_enabled", "forge.issues.writes_without_approval"} {
+		if _, ok := s.FieldByPath(p); ok {
+			t.Errorf("%s grants an issue write and must stay out of the form", p)
+		}
+	}
+}

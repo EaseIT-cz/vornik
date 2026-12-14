@@ -176,7 +176,19 @@ func runInstinctShow(_ *cobra.Command, args []string) error {
 		return enc.Encode(out.Instinct)
 	}
 	printInstinctRow(out.Instinct)
+	printBaseRate(out.BaseRate)
 	return nil
+}
+
+// printBaseRate prints a swap lesson's base-rate gate counts and verdict, or
+// that the gate does not apply (GitHub #1062 B item 2).
+func printBaseRate(br *instinctBaseRateWire) {
+	if br == nil {
+		fmt.Println("Base-rate gate:   not applicable")
+		return
+	}
+	fmt.Printf("Base-rate gate:   %s (lesson %d/%d ok, base %d/%d ok; needs 40 each side and +15 points)\n",
+		br.Gate, br.LessonOK, br.LessonN, br.BaseOK, br.BaseN)
 }
 
 func runInstinctRetire(_ *cobra.Command, args []string) error {

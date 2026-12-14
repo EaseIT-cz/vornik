@@ -213,7 +213,8 @@ from the plugin's options:
       "url": "${VORNIK_URL:-${user_config.vornik_url}}/api/v1/mcp/companion",
       "headers": {
         "Authorization": "Bearer ${VORNIK_COMPANION_TOKEN:-${user_config.companion_token}}"
-      }
+      },
+      "headersHelper": "${CLAUDE_PLUGIN_ROOT}/scripts/vornik-auth.sh ${user_config.companion_auth} --header-json"
     }
   }
 }
@@ -241,6 +242,27 @@ from the plugin's options:
   your shell.
 - **To rotate the token,** re-export it (or change the option), and start
   a fresh session.
+
+### Sign in without a key (`companion_auth: signin`)
+
+On Linux and macOS a machine can sign in through the browser instead of
+holding a companion key:
+
+1. Run `vornikctl companion login`. It prints an address and a short code;
+   open the address on any device, sign in and approve.
+2. Set the plugin's **Sign-in method** option (`companion_auth`) to
+   `signin`, or export `VORNIK_COMPANION_AUTH=signin` in the shell that
+   starts Claude Code.
+3. Start a new session.
+
+The MCP entry's `headersHelper`, the hooks and the slash commands then take
+a current token from `vornikctl companion token`, which refreshes itself;
+`vornikctl` must be on the `PATH`. With `key` (or the option empty and no
+`VORNIK_COMPANION_AUTH`) nothing changes: the key above is used and no
+helper output replaces it. If the sign-in cannot be used, the session's
+context says why and Vornik's tools report that the server needs
+authentication; run `vornikctl companion login` again. Sign-in uses the
+default key file only: run `vornikctl companion login` without `--name`.
 
 ### oh-my-pi (omp)
 

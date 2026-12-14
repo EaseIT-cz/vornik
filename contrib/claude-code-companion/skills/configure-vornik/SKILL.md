@@ -16,6 +16,14 @@ description: |
 
 # Configuring Vornik
 
+Vornik's tools are named here by their bare name (`recall`, `delegate`,
+and so on). Call them on a Vornik server this session has, in this order:
+this plugin's (`mcp__plugin_vornik-companion_vornik__recall` and so on),
+then one you added directly, then a provider's connector, such as a
+claude.ai one, only when there is no direct one. A Vornik admin connection
+(one offering `describe_installation`) is only for setting Vornik up, never
+for memory or delegation.
+
 Vornik's configuration lives in two places: a daemon config file, and a
 **registry tree** holding `projects/`, `swarms/`, and `workflows/`. Changing
 either is easy. Changing the *right copy* of either is where operators lose

@@ -330,6 +330,11 @@ type DoctorHandlers struct {
 	// or any deployment that hasn't migrated to 57).
 	leaderLockRepo persistence.DaemonLeaderLockRepository
 
+	// verificationRepo backs verification_sources (GitHub #1062). Nil →
+	// SKIPPED. verificationNow is the clock, swapped by tests.
+	verificationRepo persistence.VerificationEvidenceRepository
+	verificationNow  func() time.Time
+
 	// brokerActions backs stuck_broker_actions (broker write-actions design
 	// §5.4). Nil → the check reports SKIPPED.
 	brokerActions persistence.BrokerActionRepository
@@ -731,6 +736,7 @@ func (h *DoctorHandlers) RunReportReadOnly(ctx context.Context) DoctorReport {
 	report.Checks = append(report.Checks, h.checkAPISecurityPosture())
 	report.Checks = append(report.Checks, h.checkBudgetUtilisation(ctx))
 	report.Checks = append(report.Checks, h.checkLeaderLocksHealth())
+	report.Checks = append(report.Checks, h.checkVerificationSources(ctx))
 	report.Checks = append(report.Checks, h.checkModelHealth(ctx))
 	report.Checks = append(report.Checks, h.checkModelCallsLive())
 	report.Checks = append(report.Checks, h.checkHealingJudgeFamily())
@@ -844,6 +850,7 @@ func (h *DoctorHandlers) RunDoctor(w http.ResponseWriter, r *http.Request) {
 	report.Checks = append(report.Checks, h.checkAPIKeyStrength())
 	report.Checks = append(report.Checks, h.checkDBCredentialStrength())
 	report.Checks = append(report.Checks, h.checkDBListenExposure(ctx))
+	report.Checks = append(report.Checks, h.checkDBPoolHeadroom(ctx))
 	report.Checks = append(report.Checks, h.checkCredentialReuse())
 	report.Checks = append(report.Checks, h.checkPricingCoverage())
 	report.Checks = append(report.Checks, h.checkPricingDrift())
@@ -860,6 +867,7 @@ func (h *DoctorHandlers) RunDoctor(w http.ResponseWriter, r *http.Request) {
 	report.Checks = append(report.Checks, h.checkWorkspaceCanonical())
 	report.Checks = append(report.Checks, h.checkCostAttribution())
 	report.Checks = append(report.Checks, h.checkLeaderLocksHealth())
+	report.Checks = append(report.Checks, h.checkVerificationSources(ctx))
 	report.Checks = append(report.Checks, h.checkModelHealth(ctx))
 	report.Checks = append(report.Checks, h.checkModelCallsLive())
 	report.Checks = append(report.Checks, h.checkHealingJudgeFamily())

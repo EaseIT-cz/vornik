@@ -574,6 +574,13 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "direction": {
+                "enum": [
+                  "asc",
+                  "desc"
+                ],
+                "type": "string"
+              },
               "labels": {
                 "items": {
                   "type": "string"
@@ -591,6 +598,15 @@
               },
               "since": {
                 "format": "date-time",
+                "type": "string"
+              },
+              "sort": {
+                "description": "Order by; with direction. Omit for the forge's default (newest created first).",
+                "enum": [
+                  "created",
+                  "updated",
+                  "comments"
+                ],
                 "type": "string"
               },
               "state": {

@@ -119,6 +119,7 @@ func TestProjectDetailTiering_RateLimitWarningHasAmberTone(t *testing.T) {
 // collapsed by default.
 func TestProjectDetailTiering_MCPServersIsRefPanel(t *testing.T) {
 	data := ProjectDetailData{
+		View:        projectViewSettings,
 		Title:       "Project: demo",
 		CurrentPage: "projects",
 		Project: &registry.Project{
@@ -144,6 +145,7 @@ func TestProjectDetailTiering_MCPServersIsRefPanel(t *testing.T) {
 // statStrip emits text-ink-500 labels + text-ink-100 values.
 func TestProjectDetailTiering_ConfigurationStatStrip(t *testing.T) {
 	data := ProjectDetailData{
+		View:        projectViewSettings,
 		Title:       "Project: demo",
 		CurrentPage: "projects",
 		Project: &registry.Project{
@@ -229,6 +231,7 @@ func TestProjectDetailTiering_NoHtmxInClosedDetails(t *testing.T) {
 // a sectionHeader <summary>.
 func TestProjectDetailTiering_StackPanelRefHasOpenChevron(t *testing.T) {
 	data := ProjectDetailData{
+		View:        projectViewSettings,
 		Title:       "Project: demo",
 		CurrentPage: "projects",
 		Project: &registry.Project{
@@ -275,6 +278,7 @@ func TestProjectDetailWorkflowMetadataPreserved(t *testing.T) {
 		MaxIterations: 83,
 	}
 	data := ProjectDetailData{
+		View:        projectViewSettings,
 		Title:       "Project: demo",
 		CurrentPage: "projects",
 		Project:     proj,
@@ -325,6 +329,7 @@ func TestProjectDetailWorkflowMetadataPreserved(t *testing.T) {
 // through statStrip. We also verify the statStrip dl grid class appears.
 func TestProjectDetailAutonomyCapsStatStrip(t *testing.T) {
 	data := ProjectDetailData{
+		View:        projectViewSettings,
 		Title:       "Project: demo",
 		CurrentPage: "projects",
 		Project: &registry.Project{
@@ -379,6 +384,10 @@ func TestProjectDetailSoakMetricsDisclosure(t *testing.T) {
 		Title:       "Project: demo",
 		CurrentPage: "projects",
 		Project:     &registry.Project{ID: "demo"},
+		// A trading project (a broker); PanelMode is unset, so the
+		// trading panel renders its data inline, as its fragment
+		// does (GitHub #1088).
+		TradingWanted: true,
 		Trading: TradingPanel{
 			Enabled:         true,
 			BrokerReachable: true,

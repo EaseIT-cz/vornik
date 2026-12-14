@@ -96,6 +96,10 @@ type PreRegistration struct {
 	// keeps its bytes and its hash; lowercase only, because two spellings of
 	// one commit would hash differently.
 	RequiresScorer string `json:"requiresScorer,omitempty"`
+	// LearningGate is a learning study's floor on how often learning must
+	// act (GitHub #1062 D). omitempty, so a pre-registration written before
+	// it keeps its bytes and hash.
+	LearningGate *LearningGate `json:"learningGate,omitempty"`
 
 	// Repeats is the pre-registered number of runs per task (GitHub #1001,
 	// public agent benchmark design §8.5): verify-submission refuses a
@@ -145,6 +149,9 @@ func (p PreRegistration) BindArm(arm string) error {
 // Validate refuses a pre-registration that does not commit to anything.
 func (p PreRegistration) Validate() error {
 	if err := validateRequiresScorer(p.RequiresScorer); err != nil {
+		return err
+	}
+	if err := p.validateLearningGate(); err != nil {
 		return err
 	}
 	switch p.EffectiveKind() {
@@ -376,6 +383,10 @@ type RunManifest struct {
 	// the record: the runs' failure counts were not examined, which is not
 	// the same as none (AGENTS.md §4).
 	CallFailuresExamined bool `json:"callFailuresExamined,omitempty"`
+	// LearningActsExamined is true when every task run's learning acts were
+	// read (GitHub #1062 D); each TaskRun also says so for itself, since a
+	// merge ANDs this flag.
+	LearningActsExamined bool `json:"learningActsExamined,omitempty"`
 
 	// PricingChecked is true when the run looked its observed models up in
 	// the daemon's pricing table (bench agent run --pricing); UnpricedModels
@@ -676,6 +687,7 @@ func MergeJournals(journals ...Journal) (Journal, error) {
 		}
 		out.Manifest.StartedOn = earlierDate(out.Manifest.StartedOn, j.Manifest.StartedOn)
 		out.Manifest.CallFailuresExamined = out.Manifest.CallFailuresExamined && j.Manifest.CallFailuresExamined
+		out.Manifest.LearningActsExamined = out.Manifest.LearningActsExamined && j.Manifest.LearningActsExamined
 		out.Manifest.PricingChecked = out.Manifest.PricingChecked && j.Manifest.PricingChecked
 		out.Manifest.UnpricedModels = unionSorted(out.Manifest.UnpricedModels, j.Manifest.UnpricedModels)
 		if j.Manifest.Untrustworthy && !out.Manifest.Untrustworthy {

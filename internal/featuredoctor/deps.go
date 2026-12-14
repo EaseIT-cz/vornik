@@ -129,4 +129,7 @@ type Deps struct {
 	Durability DurabilityProber
 	// A2APeers lists configured a2a.peers keys for `architect-consult`.
 	A2APeers A2APeerLister
+	// OAuthSurface probes the public sign-in surface for `mcp-oauth`
+	// (LLD 25 F10); nil means not examined, never ok.
+	OAuthSurface OAuthSurfaceProber
 }

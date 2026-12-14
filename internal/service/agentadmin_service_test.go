@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"vornik.io/vornik/internal/chat"
 	"vornik.io/vornik/internal/configlock"
@@ -63,6 +64,10 @@ func newAgentAdminFixture(t *testing.T) *agentAdminFixture {
 }
 
 // newAgentAdminFixtureWith lets a test adjust the config before boot.
+// agentAdminReloadTimeout is the agent-admin fixture's reload bound: wide
+// enough for a host under parallel test lanes, still a bound (#1063).
+const agentAdminReloadTimeout = 60 * time.Second
+
 func newAgentAdminFixtureWith(t *testing.T, adjust func(*config.Config)) *agentAdminFixture {
 	t.Helper()
 	cfg := newComposerWiringTestConfig(t)
@@ -89,6 +94,9 @@ func newAgentAdminFixtureWith(t *testing.T, adjust func(*config.Config)) *agentA
 	// These tests exercise agent administration, not the #881 save-time
 	// model check: every model answers here.
 	c.modelCheckerV = &modelcheck.Checker{Provider: passingModelRouter{}}
+	// Applies go through the real engine; on a loaded host a reload can
+	// exceed the production 10 s bound without hanging (#1063).
+	c.controlPlaneReloadTimeout = agentAdminReloadTimeout
 	svc := c.agentAdmin()
 	if svc == nil {
 		t.Fatal("the agent admin service is not wired")

@@ -38,6 +38,11 @@ broker:
       tool: mcp__gmail-send__gmail_send
       output: reply-proposal.json
       approval_ttl: 24h
+      # Standing grants (GitHub #1060): approving one reply can also allow
+      # more replies to that same address, for at most 7 days and 20 sends,
+      # without showing each one. The grant pins `to` exactly.
+      standing:
+        key: [to]
       args_schema:
         type: object
         additionalProperties: false
@@ -45,7 +50,7 @@ broker:
         properties:
           # Read out of third-party mail: the field an injection most wants
           # to change, so /inbox flags it for the person approving.
-          to:          { type: string, format: email, maxLength: 254, x-untrusted: true }
+          to:          { type: string, format: email, maxLength: 254, x-untrusted: true, x-destination: true }
           subject:     { type: string, maxLength: 200, x-untrusted: true }
           in_reply_to: { type: string, maxLength: 200, pattern: "^[A-Za-z0-9._@<>=+-]+$" }
           body:        { type: string, maxLength: 4000, x-untrusted: true }

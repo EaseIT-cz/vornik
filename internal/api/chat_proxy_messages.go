@@ -173,9 +173,7 @@ func anthropicChatRequest(body []byte) (chat.ChatRequest, error) {
 		return out, refuse("EMPTY_MESSAGES", "messages must be a non-empty array")
 	}
 	out.Model, out.MaxTokens, out.Stream = in.Model, in.MaxTokens, in.Stream
-	if in.Temperature != nil {
-		out.Temperature = *in.Temperature
-	}
+	out.Temperature = in.Temperature
 	if t := in.Thinking; t != nil {
 		out.ReasoningEffort = thinkingEffort(t.Type, t.BudgetTokens)
 	}

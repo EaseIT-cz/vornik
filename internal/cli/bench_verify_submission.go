@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -103,12 +104,23 @@ func readJSONFile(p string, v any) error {
 	return nil
 }
 
-// overSize measures the submission before anything reads it.
+// maxSubmissionEntries bounds the entries a submission may hold, so millions of
+// empty files cannot make every later walk slow (GitHub #1022). A variable so
+// a test can reach it.
+var maxSubmissionEntries = 100000
+
+// overSize measures the submission before anything reads it: over when its
+// regular files hold more than limit bytes, or it holds more than
+// maxSubmissionEntries entries.
 func overSize(dir string, limit int64) (bool, int64, error) {
 	var total int64
+	entries := 0
 	err := filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
+		}
+		if entries++; entries > maxSubmissionEntries {
+			return errTooManyEntries
 		}
 		if d.Type().IsRegular() {
 			info, err := d.Info()
@@ -119,8 +131,13 @@ func overSize(dir string, limit int64) (bool, int64, error) {
 		}
 		return nil
 	})
+	if errors.Is(err, errTooManyEntries) {
+		return true, total, nil
+	}
 	return total > limit, total, err
 }
+
+var errTooManyEntries = errors.New("submission: too many entries")
 
 func runVerifySubmission(cmd *cobra.Command, args []string) error {
 	out := cmd.OutOrStdout()

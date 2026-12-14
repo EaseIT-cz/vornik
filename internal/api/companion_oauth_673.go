@@ -29,6 +29,7 @@ import (
 const (
 	oauthResourceMetadataPath = "/.well-known/oauth-protected-resource"
 	oauthServerMetadataPath   = "/.well-known/oauth-authorization-server"
+	wellKnownPrefix           = "/.well-known/"
 	oauthAuthorizePath        = "/oauth/authorize"
 	oauthTokenPath            = "/oauth/token"
 	oauthRegisterPath         = "/oauth/register"
@@ -53,8 +54,33 @@ func isOAuthPublicPath(path string) bool {
 	switch path {
 	case oauthResourceMetadataPath, oauthResourceMetadataPath + companionMCPPath,
 		oauthServerMetadataPath, oauthRegisterPath, oauthTokenPath, oauthRevokePath,
-		oauthAuthorizePath, oauthConsentPath:
+		oauthAuthorizePath, oauthConsentPath, oauthDeviceAuthorizationPath, oauthDevicePath:
 		return true
+	}
+	return false
+}
+
+// capRunes keeps at most n runes of s: a client's self-chosen name, from
+// registration or from its metadata document (LLD 25 F2.3, F6).
+func capRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) > n {
+		r = r[:n]
+	}
+	return string(r)
+}
+
+// isOAuthDiscoveryProbe reports whether path is one a spec MCP client may
+// probe for OAuth or OpenID discovery: the two OAuth documents with any
+// path inserted after them, and openid-configuration (LLD 25 F5.6). Only
+// the served documents answer; the rest reach the 404 catch-all. Every
+// path under these prefixes skips authentication, so register nothing
+// else under them; TestConnectorF5_NothingElseUnderDiscoveryProbes pins it.
+func isOAuthDiscoveryProbe(path string) bool {
+	for _, p := range []string{oauthResourceMetadataPath, oauthServerMetadataPath, "/.well-known/openid-configuration"} {
+		if path == p || strings.HasPrefix(path, p+"/") {
+			return true
+		}
 	}
 	return false
 }
@@ -74,6 +100,15 @@ func (s *Server) oauthState() (*config.CompanionOAuthConfig, string) {
 	return &o, base
 }
 
+// CompanionOAuthOn reports whether the companion OAuth surface is live, by the
+// same check every OAuth endpoint makes, against the live config. The console
+// calls it on every request to show or hide its Connected apps sections
+// (GitHub #673 slice 4b2).
+func (s *Server) CompanionOAuthOn() bool {
+	_, base := s.oauthState()
+	return base != ""
+}
+
 // registerCompanionOAuth mounts the endpoints.
 func (s *Server) registerCompanionOAuth(mux *http.ServeMux) {
 	mux.HandleFunc(oauthResourceMetadataPath, s.oauthResourceMetadata)
@@ -84,6 +119,14 @@ func (s *Server) registerCompanionOAuth(mux *http.ServeMux) {
 	mux.HandleFunc(oauthRevokePath, s.oauthRevoke)
 	mux.HandleFunc(oauthAuthorizePath, s.oauthAuthorize)
 	mux.HandleFunc(oauthConsentPath, s.oauthConsent)
+	mux.HandleFunc(oauthDeviceAuthorizationPath, s.oauthDeviceAuthorization)
+	mux.HandleFunc(oauthDevicePath, s.oauthDevice)
+	// Every other /.well-known/ path answers 404 before authentication:
+	// a spec client probes openid-configuration and path-inserted metadata,
+	// and a 401 there reads as "log in", not "not here" (LLD 25 F5.6).
+	// More specific registrations (the documents above, the A2A card, the
+	// AI-mark keys) still win.
+	mux.HandleFunc(wellKnownPrefix, http.NotFound)
 }
 
 // oauthLimiters are the surface's own per-address limiters and the global
@@ -131,6 +174,17 @@ func (l *oauthLimiters) registrationAllowed(now time.Time) bool {
 	return true
 }
 
+// registrationReleased gives back a slot reserved by registrationAllowed when
+// the client could not be stored, so store failures do not use up the cap
+// (GitHub #1021).
+func (l *oauthLimiters) registrationReleased() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.windowCount > 0 {
+		l.windowCount--
+	}
+}
+
 // oauthCORS: the metadata, register, token and revoke endpoints take no
 // cookies and no credential header, so any origin may call them (F2.2).
 // Preflight answers here. Content-Type is the only header granted: a grant of
@@ -169,6 +223,7 @@ func (s *Server) oauthResourceMetadata(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		respondJSON(w, http.StatusOK, map[string]any{
 			"resource":                 base + companionMCPPath,
+			"resource_name":            companionMCPServerTitle, // RFC 9728 §2 (LLD 25 F5.2)
 			"authorization_servers":    []string{base},
 			"bearer_methods_supported": []string{"header"},
 		})
@@ -176,7 +231,7 @@ func (s *Server) oauthResourceMetadata(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) oauthServerMetadata(w http.ResponseWriter, r *http.Request) {
-	if _, base := s.oauthState(); base == "" {
+	if o, base := s.oauthState(); base == "" {
 		http.NotFound(w, r)
 		return
 	} else if !oauthCORS(w, r) {
@@ -188,9 +243,14 @@ func (s *Server) oauthServerMetadata(w http.ResponseWriter, r *http.Request) {
 			"registration_endpoint":                 base + oauthRegisterPath,
 			"revocation_endpoint":                   base + oauthRevokePath,
 			"response_types_supported":              []string{"code"},
-			"grant_types_supported":                 []string{"authorization_code", "refresh_token"},
+			"grant_types_supported":                 []string{"authorization_code", "refresh_token", oauthDeviceGrantType},
+			"device_authorization_endpoint":         base + oauthDeviceAuthorizationPath,
 			"code_challenge_methods_supported":      []string{"S256"},
 			"token_endpoint_auth_methods_supported": []string{"none"},
+			// Client ID Metadata Documents (LLD 25 F6).
+			"client_id_metadata_document_supported": o.ClientMetadataDocumentsOn(),
+			// RFC 9207: every client redirect carries iss (LLD 25 F7).
+			"authorization_response_iss_parameter_supported": true,
 		})
 	}
 }
@@ -212,12 +272,24 @@ func (s *Server) oauthRegister(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ClientName   string   `json:"client_name"`
 		RedirectURIs []string `json:"redirect_uris"`
+		// GrantTypes is read at registration only and never stored: an empty
+		// redirect list is accepted only from a device client (F4.1 A).
+		GrantTypes []string `json:"grant_types"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, oauthBodyMax)).Decode(&req); err != nil {
 		oauthError(w, http.StatusBadRequest, "invalid_client_metadata", "the body is not a JSON client registration")
 		return
 	}
-	if len(req.RedirectURIs) == 0 || !allRedirectsAllowed(req.RedirectURIs, o.AllowedRedirectURIs) {
+	// Exactly the device grant and refresh_token, in either order.
+	deviceOnly := len(req.GrantTypes) == 2 && containsString(req.GrantTypes, oauthDeviceGrantType) && containsString(req.GrantTypes, "refresh_token")
+	allowed := len(req.RedirectURIs) > 0 || deviceOnly
+	if len(req.RedirectURIs) == 0 && len(req.GrantTypes) > 0 && !deviceOnly {
+		s.oauthAudit(r, "companion.oauth.refused", "", "grant_types without redirect_uris other than the device grant")
+	}
+	for _, u := range req.RedirectURIs {
+		allowed = allowed && redirectAllowed(u, o)
+	}
+	if !allowed {
 		s.oauthAudit(r, "companion.oauth.refused", "", "invalid_redirect_uri at registration")
 		oauthError(w, http.StatusBadRequest, "invalid_redirect_uri", "every redirect_uri must be one this server allows")
 		return
@@ -226,12 +298,10 @@ func (s *Server) oauthRegister(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, http.StatusTooManyRequests, "temporarily_unavailable", "too many registrations; try again later")
 		return
 	}
-	name := []rune(strings.TrimSpace(req.ClientName))
-	if len(name) > oauthClientNameMax {
-		name = name[:oauthClientNameMax]
-	}
-	c := persistence.OAuthClient{ID: "oac_" + randomToken(16), Name: string(name), RedirectURIs: req.RedirectURIs, CreatedAt: time.Now().UTC()}
+	name := capRunes(strings.TrimSpace(req.ClientName), oauthClientNameMax)
+	c := persistence.OAuthClient{ID: "oac_" + randomToken(16), Name: name, RedirectURIs: req.RedirectURIs, CreatedAt: time.Now().UTC()}
 	if err := s.companionOAuth.CreateOAuthClient(r.Context(), c); err != nil {
+		s.oauthLimits.registrationReleased()
 		oauthError(w, http.StatusInternalServerError, "server_error", "the client could not be stored")
 		return
 	}
@@ -245,22 +315,6 @@ func (s *Server) oauthRegister(w http.ResponseWriter, r *http.Request) {
 		"grant_types":                []string{"authorization_code", "refresh_token"},
 		"response_types":             []string{"code"},
 	})
-}
-
-func allRedirectsAllowed(got, allowed []string) bool {
-	for _, u := range got {
-		ok := false
-		for _, a := range allowed {
-			if u == a {
-				ok = true
-				break
-			}
-		}
-		if !ok {
-			return false
-		}
-	}
-	return true
 }
 
 // oauthToken is the token endpoint (F2.6): authorization_code and
@@ -289,8 +343,10 @@ func (s *Server) oauthToken(w http.ResponseWriter, r *http.Request) {
 		s.oauthExchangeCode(w, r, o, resource)
 	case "refresh_token":
 		s.oauthRefresh(w, r, o, resource)
+	case oauthDeviceGrantType:
+		s.oauthDeviceToken(w, r, resource)
 	default:
-		oauthError(w, http.StatusBadRequest, "unsupported_grant_type", "authorization_code or refresh_token")
+		oauthError(w, http.StatusBadRequest, "unsupported_grant_type", "authorization_code, refresh_token or device_code")
 	}
 }
 
@@ -325,6 +381,9 @@ func (s *Server) oauthExchangeCode(w http.ResponseWriter, r *http.Request, o *co
 	case !pkceS256Matches(f.Get("code_verifier"), code.CodeChallenge):
 		s.oauthRefuse(w, r, code.ClientID, "the code_verifier does not match")
 	default:
+		if s.oauthAfterClaim != nil {
+			s.oauthAfterClaim()
+		}
 		s.oauthIssue(w, r, o, code.ClientID, code.KeyID, code.UserID, resource, code.FamilyID, now, now, "companion.oauth.code_exchange")
 	}
 }
@@ -360,13 +419,27 @@ func (s *Server) oauthRefresh(w http.ResponseWriter, r *http.Request, o *config.
 	case old.Resource != resource || (f.Get("resource") != "" && f.Get("resource") != resource):
 		s.oauthRefuse(w, r, old.ClientID, "the refresh token was issued for another resource")
 	default:
+		if s.oauthAfterClaim != nil {
+			s.oauthAfterClaim()
+		}
 		s.oauthIssue(w, r, o, old.ClientID, old.KeyID, old.UserID, resource, old.FamilyID, old.FamilyStartedAt, now, "companion.oauth.refresh")
 	}
 }
 
 // oauthIssue mints an access and a refresh token in family and answers them.
+// Both the code exchange and the refresh mint here, so the key is checked
+// here: a missing, revoked or expired key revokes the family and mints
+// nothing (F2.8, GitHub #1021). A failed second insert revokes the family too,
+// so no stored token outlives an answer the client never got. After storing,
+// it reads the family's revocation mark, so a reuse that revoked before the
+// inserts still ends the sign-in (GitHub #1026).
 func (s *Server) oauthIssue(w http.ResponseWriter, r *http.Request, o *config.CompanionOAuthConfig,
 	clientID, keyID, userID, resource, family string, familyStarted, now time.Time, action string) {
+	if !s.oauthKeyLive(r.Context(), keyID, now) {
+		_ = s.companionOAuth.RevokeOAuthFamily(r.Context(), family, now)
+		s.oauthRefuse(w, r, clientID, "the key behind this sign-in is no longer valid")
+		return
+	}
 	access := auth.CompanionAccessTokenPrefix + randomToken(32)
 	refresh := auth.CompanionRefreshTokenPrefix + randomToken(32)
 	for _, t := range []persistence.OAuthToken{
@@ -376,9 +449,24 @@ func (s *Server) oauthIssue(w http.ResponseWriter, r *http.Request, o *config.Co
 		t.ID, t.ClientID, t.KeyID, t.UserID, t.Resource, t.FamilyID = "oat_"+randomToken(12), clientID, keyID, userID, resource, family
 		t.FamilyStartedAt, t.CreatedAt = familyStarted, now
 		if err := s.companionOAuth.CreateOAuthToken(r.Context(), t); err != nil {
+			_ = s.companionOAuth.RevokeOAuthFamily(r.Context(), family, now)
 			oauthError(w, http.StatusInternalServerError, "server_error", "the token could not be stored")
 			return
 		}
+	}
+	// A revocation that ran between this request's claim and its inserts
+	// matched none of the new rows; its mark, written before its UPDATE, is
+	// visible now. Revoking again catches the new rows (GitHub #1026).
+	revoked, err := s.companionOAuth.OAuthFamilyRevoked(r.Context(), family)
+	if err != nil {
+		_ = s.companionOAuth.RevokeOAuthFamily(r.Context(), family, now)
+		oauthError(w, http.StatusInternalServerError, "server_error", "the token could not be checked")
+		return
+	}
+	if revoked {
+		_ = s.companionOAuth.RevokeOAuthFamily(r.Context(), family, now)
+		s.oauthRefuse(w, r, clientID, "this sign-in was revoked while it was renewed")
+		return
 	}
 	_ = s.companionOAuth.TouchOAuthClient(r.Context(), clientID, now)
 	s.oauthAudit(r, action, clientID, "key "+keyID)
@@ -454,20 +542,33 @@ func randomToken(n int) string {
 }
 
 // oauthAudit writes one admin-audit row (F2.9): never a token, a code or a
-// verifier.
+// verifier. The detail goes in as a JSON object, which Postgres JSONB
+// accepts; a failed write is logged, never the detail (GitHub #1029, F5.1).
 func (s *Server) oauthAudit(r *http.Request, action, target, detail string) {
 	if s.adminAuditRepo == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_ = s.adminAuditRepo.Insert(ctx, &persistence.AdminAuditEntry{
+	if err := s.adminAuditRepo.Insert(ctx, &persistence.AdminAuditEntry{
 		Principal: "oauth-client:" + target,
 		Source:    "api",
 		Action:    action,
 		Target:    target,
-		After:     detail,
+		After:     persistence.AuditDetail(detail),
 		IP:        clientIPFromRequest(r),
 		UserAgent: r.UserAgent(),
-	})
+	}); err != nil {
+		s.logger.Warn().Err(err).Str("action", action).Msg("companion OAuth: audit row not written")
+	}
+}
+
+// oauthKeyLive reports whether the companion key a token would stand for
+// exists, is unrevoked and is unexpired.
+func (s *Server) oauthKeyLive(ctx context.Context, keyID string, now time.Time) bool {
+	if s.apiKeyRepo == nil || keyID == "" {
+		return false
+	}
+	k, err := s.apiKeyRepo.GetByID(ctx, keyID)
+	return err == nil && k != nil && k.RevokedAt == nil && (k.ExpiresAt == nil || now.Before(*k.ExpiresAt))
 }

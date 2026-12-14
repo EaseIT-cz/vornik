@@ -325,7 +325,7 @@ schedule_default: null
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	f.svc.renderer = r
+	f.svc.setRenderer(r)
 }
 
 // §19.9 F2, §19.10 F9, §19.11: tools only removed are a narrowing applied

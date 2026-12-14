@@ -5,13 +5,13 @@ sources:
     - path: internal/forge/github/github.go
       sha256: 466960e1c2eaeb34a2f9460c6b215fbae8cf095e5571099f751d78742c9088b8
     - path: internal/forge/issues.go
-      sha256: de4c4d3667e4a430903f5cf5d893d3216e492171ca1c1b50935d227351397bf7
+      sha256: cb9a50b1c7b0df556123367346b328a07faa8d898561b6c5e7a3cb308a5b4239
     - path: internal/forge/github/issues.go
-      sha256: 54753008a7ec643cc98669ae659de12e2a0943ee8c6d158c1036f2935445846f
+      sha256: de0e2d4a4c6af6903b95b32ade48f709cfca0789d6390f89a308f68c7f3ad285
     - path: internal/api/forge_issues.go
-      sha256: 9cdff71de050b5e43ce75c6f1ee36a71c12a2bd10d2985dcc4d21152919e57f1
+      sha256: ef375714642f013eb692ed3601c0ddde345dd9e04f13ef3add304aad1e0b9a12
     - path: internal/registry/project_forge_issues.go
-      sha256: a22c50e92ac8e7b3d68233e92c968f035aaa4af78a436cf6d59e6bec489ae4d7
+      sha256: dd58aa37c8738a4e82bf6fade83ecb2c4a64158b8f5a8d04dfa94031e7481a5a
 ---
 # Forge — GitHub automation
 

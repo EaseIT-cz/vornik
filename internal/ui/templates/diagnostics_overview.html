@@ -45,11 +45,8 @@
 
             <!-- LLM Spend (rolling windows, USD). Source: task_llm_usage.
                  The 24h card carries a sparkline of hourly spend. -->
-            <div class="grid grid-cols-2 gap-4 sm:grid-cols-4">
-                {{template "spendCard" (dict "Label" "Spend · 24h"    "USD" .Spend.Day24hUSD     "Color" "cyan"   "SparkLine" .Spend.Sparkline "SparkFilled" .Spend.SparklineFilled)}}
-                {{template "spendCard" (dict "Label" "Spend · 7 days" "USD" .Spend.Day7USD       "Color" "cyan")}}
-                {{template "spendCard" (dict "Label" "Spend · 30 days" "USD" .Spend.Day30USD     "Color" "cyan")}}
-                {{template "spendCard" (dict "Label" "Month-to-date"  "USD" .Spend.MonthToDateUSD "Color" "purple")}}
+            <div class="max-w-sm">
+                <a href="/ui/spend?window=24h" class="block hover:opacity-90" aria-label="Spend over the last 24 hours; open Spend">{{template "spendCard" (dict "Label" "Spend · 24h"    "USD" .Spend.Day24hUSD     "Color" "cyan"   "SparkLine" .Spend.Sparkline "SparkFilled" .Spend.SparklineFilled)}}</a>
             </div>
 
             {{/* Response-cache card — Vornik's own Phase E response cache
@@ -116,7 +113,7 @@
                                     {{if eq (printf "%s" .Status) "RUNNING"}}bg-accent-500/15 text-accent-300
                                     {{else if eq (printf "%s" .Status) "LEASED"}}bg-blue-500/15 text-blue-700 dark:text-blue-300
                                     {{else if eq (printf "%s" .Status) "QUEUED"}}bg-amber-500/15 text-amber-700 dark:text-amber-300
-                                    {{else}}bg-ink-500/15 text-ink-300{{end}}">{{.Status}}</span>
+                                    {{else}}bg-ink-500/15 text-ink-300{{end}}" title="{{.Status}}">{{taskStatusLabel .Status}}</span>
                             </a>
                         </li>
                         {{end}}

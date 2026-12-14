@@ -46,7 +46,7 @@ func (s *agentAdminService) ListRecipes(ctx context.Context, key *persistence.AP
 	if err != nil {
 		return nil, err
 	}
-	return s.renderer.ListRecipes(st), nil
+	return s.rend().ListRecipes(st), nil
 }
 
 // ListRecipesJSON adapts ListRecipes to the API's interface.
@@ -73,7 +73,7 @@ func (p agentAdminProxy) ListRecipesJSON(ctx context.Context, key *persistence.A
 // its tools are approved after it connects.
 func (s *agentAdminService) advertiseRecipeTargets(ctx context.Context, ns string, input json.RawMessage) map[string]toolListing {
 	out := map[string]toolListing{}
-	project, urls := s.renderer.RecipeListTargets(ns, input)
+	project, urls := s.rend().RecipeListTargets(ns, input)
 	for _, url := range urls {
 		if _, done := out[url]; done {
 			continue
@@ -112,7 +112,7 @@ func (s *agentAdminService) fileCredentialFollowUps(ctx context.Context, r persi
 		}
 		slug := strings.TrimPrefix(f.Project, ns+agentns.Separator)
 		raw, _ := json.Marshal(agentadmin.RequestCredentialInput{Project: slug, Name: f.Name, Purpose: f.Purpose, Kind: f.Kind})
-		ch, err := s.renderer.Render(st, agentadmin.VerbRequestCredential, raw)
+		ch, err := s.rend().Render(st, agentadmin.VerbRequestCredential, raw)
 		if err != nil || ch.Class == agentadmin.Refused || ch.Slot == nil {
 			log.Info().Err(err).Str("credential", f.Name).Str("reason", ch.Reason).Msg("agent admin: the credential request after an install was not filed")
 			continue

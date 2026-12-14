@@ -1,0 +1,23 @@
+{{define "oauth_message.html"}}
+<!DOCTYPE html>
+<html lang="en">
+{{template "pageHead" .}}
+<body class="bg-dark-900 text-gray-100 min-h-screen flex flex-col">
+    {{/* A companion OAuth notice or error (LLD 25 F5.3): a fixed,
+         daemon-built message, in the login page's layout. */}}
+    <main id="main" tabindex="-1" class="flex-1 flex items-center justify-center w-full py-16 px-4">
+        <div class="w-full max-w-sm">
+            <div class="flex flex-col items-center gap-1 mb-8">
+                <div class="flex items-center gap-2">
+                    {{template "navLogo" .}}
+                    <span class="font-display text-2xl font-bold tracking-tight text-gray-100">Vornik</span>
+                </div>
+            </div>
+            <div class="p-6 rounded-2xl glass border border-dark-700 shadow-lg">
+                <p class="text-sm text-gray-200 text-center">{{.Message}}</p>
+            </div>
+        </div>
+    </main>
+</body>
+</html>
+{{end}}

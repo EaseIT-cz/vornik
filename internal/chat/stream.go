@@ -372,7 +372,7 @@ func (c *Client) CompleteWithToolsStream(ctx context.Context, messages []Message
 		onText(content.String())
 	}
 
-	c.logger.Debug().
+	samplingLogFields(c.logger.Debug(), &req.ChatRequest).
 		Str("url", url).
 		Dur("duration", time.Since(start)).
 		Int("content_len", content.Len()).

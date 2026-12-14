@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -119,7 +120,7 @@ func TestReproductionDraw1002(t *testing.T) {
 	}
 	var d agentbench.ReproductionDraw
 	b, _ := os.ReadFile(filepath.Join(res, agentbench.ReproductionFile))
-	if err := json.Unmarshal(b, &d); err != nil || len(d.Sample) != 3 || len(d.Seed) != 64 || d.DrawnBy != "maint" || d.DrawnOn == "" {
+	if err := json.Unmarshal(b, &d); err != nil || len(d.Sample) != 3 || len(d.Seed) != 64 || agentbench.CheckDraw(d) != nil || d.DrawnBy != "maint" || d.DrawnOn == "" {
 		t.Fatalf("draw %+v (%v)", d, err)
 	}
 	if err := drawReproduction(dir, res, tasks, "set", "maint"); err == nil {
@@ -138,8 +139,10 @@ func TestReproductionCompareAndTable1002(t *testing.T) {
 	subRoot, resRoot := t.TempDir(), t.TempDir()
 	dir, res := sub1002(t, subRoot, "2026-12-01-m-swarm", 2), filepath.Join(resRoot, "2026-12-01-m-swarm")
 	verify1002(t, dir, res, agentbench.VerdictChecked)
+	var seed [32]byte
+	ids := []string{"a", "b", "c", "d", "e"}
 	writeJSON1001(t, filepath.Join(res, agentbench.ReproductionFile), agentbench.ReproductionDraw{
-		Sample: []string{"a", "b", "c", "d", "e"}, DrawnOn: "2026-11-30"})
+		Seed: hex.EncodeToString(seed[:]), TaskIDs: ids, Sample: agentbench.DrawSample(ids, seed), DrawnOn: "2026-11-30"})
 	repro := sub1002(t, t.TempDir(), "repro", 2)
 	rj := filepath.Join(repro, "journals", "r.json")
 	for _, bad := range []string{"../evil", "bob-", "-bob", "a--b", strings.Repeat("a", 40)} {

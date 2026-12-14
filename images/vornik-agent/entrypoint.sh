@@ -2166,6 +2166,15 @@ handle_forge_issue() {
         printf '{"error":"forge not available"}'
         return
     fi
+    # An argument outside the request's fields is refused by name, not
+    # dropped: a listing sent page and state at the top level instead of
+    # inside filter, and every page came back as page 1 (GitHub #1046).
+    local unknown
+    unknown=$(printf '%s' "$params" | jq -r '[keys[] | select(. as $k | ["repo","number","filter","labels","duplicate_of","explanation","body","from","to","sha"] | index($k) | not)] | join(", ")' 2>/dev/null) || unknown=""
+    if [ -n "$unknown" ]; then
+        jq -cn --arg u "$unknown" '{error: ("unknown forge argument(s): " + $u + "; a listing'"'"'s state, page, per_page, sort and direction go inside filter")}'
+        return
+    fi
     req=$(printf '%s' "$params" | jq -c --arg operation "$operation" '
         {operation:$operation, repo:.repo}
         + (with_entries(select(.key == "number" or .key == "filter" or
@@ -2175,7 +2184,7 @@ handle_forge_issue() {
     }
     vornik_resolve_url "${VORNIK_API_URL%/}/api/v1/projects/${project_id}/forge/issues"; url="$VORNIK_URL"
     # VORNIK_CURL_OPT is the resolver's optional --unix-socket option pair.
-    # shellcheck disable=SC2086
+    # shellcheck disable=SC2086 # VORNIK_CURL_OPT is empty or the resolver's two words (--unix-socket <path>)
     out=$(printf '%s' "$req" | curl -sS --max-time 30 $VORNIK_CURL_OPT -X POST \
         -w '\n%{http_code}' -H "Content-Type: application/json" \
         -H "X-API-Key: ${VORNIK_API_KEY:-}" -H "X-Execution-ID: ${execution_id}" \
@@ -2784,10 +2793,72 @@ preflight_contract_mounts() {
     return 0
 }
 
+# run_decide_mode runs a decide step (collaborative-steps design §2.2,
+# §2.2a, GitHub #606): the helper applies each candidate to the base commit,
+# runs the tests, and applies and commits the winner on this task's worktree
+# (mounted at $WORKSPACE/project). It writes decision.json; this maps its
+# result to result.json. No model is called and the environment carries no
+# credential.
+run_decide_mode() {
+    local spec="$WORKSPACE/.decide-spec.json"
+    mkdir -p "$WORKSPACE/artifacts/out"
+    if ! jq --arg ws "$WORKSPACE" '.decide + {
+            repo: ($ws + "/project"),
+            out_dir: ($ws + "/artifacts/out"),
+            candidates: [.decide.candidates[] | .path = (if (.path // "") == "" then "" else ($ws + "/" + .path) end)]
+        }' "$INPUT_FILE" > "$spec" 2>/dev/null; then
+        write_result "FAILED" "decide_failed: the decide spec could not be read" "" "$(get_duration)"
+        return 0
+    fi
+    local out rc
+    out=$("$AGENT_HELPER" decide "$spec" 2>&1)
+    rc=$?
+    local decision="$WORKSPACE/artifacts/out/decision.json"
+    if [ "$rc" -ne 0 ] || [ ! -f "$decision" ]; then
+        write_result "FAILED" "decide_failed: ${out:0:2000}" "" "$(get_duration)"
+        return 0
+    fi
+    local result winner
+    result=$(jq -r '.result // ""' "$decision")
+    winner=$(jq -r '.winner // ""' "$decision")
+    local mode reason
+    mode=$(jq -r '.mode // ""' "$decision")
+    reason=$(jq -r '(.no_winner_reason // "")[:500]' "$decision")
+    case "$result" in
+        winner)
+            if [ "$mode" = "cross_test" ]; then
+                write_result "COMPLETED" "decide: $winner passed the most of its peers' tests (cross_test); it is committed on this task's branch (decision.json has the matrix)." "" "$(get_duration)"
+            else
+                write_result "COMPLETED" "decide: $winner passed the tests with the smallest change; it is committed on this task's branch (decision.json has every candidate)." "" "$(get_duration)"
+            fi ;;
+        no_passing)
+            if [ "$mode" = "cross_test" ]; then
+                write_result "FAILED" "decide_no_passing_candidate: $reason (decision.json has the matrix)" "" "$(get_duration)"
+            else
+                write_result "FAILED" "decide_no_passing_candidate: no candidate passed the tests (decision.json says why each failed)" "" "$(get_duration)"
+            fi ;;
+        base_has_tests)
+            write_result "FAILED" "decide_cross_test_base_has_tests: $reason" "" "$(get_duration)" ;;
+        winner_not_applicable)
+            write_result "FAILED" "decide_winner_not_applicable: $winner passed but does not apply to this task's tree; its patch is in artifacts/out/" "" "$(get_duration)" ;;
+        commit_failed)
+            write_result "FAILED" "decide_commit_failed: $winner passed but could not be committed: $(jq -r '(.commit_error // "")[:1000]' "$decision"); its patch is in artifacts/out/" "" "$(get_duration)" ;;
+        *)
+            write_result "FAILED" "decide_failed: unknown result '$result'" "" "$(get_duration)" ;;
+    esac
+    return 0
+}
+
 main() {
     # FIRST, before credentials setup or any jq: an agent that cannot use its
     # mounts says so with its own exit code (design §11).
     preflight_contract_mounts || return $?
+    # A decide step calls no model (collaborative steps, #606): before any
+    # credential setup, run the decider and report its result.
+    if [ -f "$INPUT_FILE" ] && jq -e '.decide' "$INPUT_FILE" >/dev/null 2>&1; then
+        run_decide_mode
+        return $?
+    fi
     log "starting (model=$LLM_MODEL)"
     debug "env: LLM_ENDPOINT=$LLM_ENDPOINT LLM_MODEL=$LLM_MODEL API_KEY=${LLM_API_KEY:+set(${#LLM_API_KEY}chars)}"
     CANCELLED=0

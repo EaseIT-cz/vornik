@@ -106,6 +106,55 @@
                 {{end}}
             </section>
 
+            {{if .OAuthEnabled}}
+            <section class="space-y-2">
+                <h2 class="text-sm font-medium text-gray-200">Connected apps</h2>
+                <p class="text-xs text-gray-500 max-w-2xl">Apps you connected by signing in, such as Claude. Revoking one stops its access; your other apps keep working.</p>
+                {{if .ConnectedApps}}
+                <div class="overflow-x-auto rounded-lg border border-dark-700">
+                    <table class="min-w-full text-xs">
+                        <thead class="bg-dark-800 text-left text-gray-500">
+                            <tr>
+                                <th class="px-3 py-2">App</th>
+                                <th class="px-3 py-2">Last used</th>
+                                <th class="px-3 py-2"></th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-dark-700">
+                            {{range .ConnectedApps}}
+                            <tr>
+                                <td class="px-3 py-2 text-gray-300">{{.ClientName}}</td>
+                                <td class="px-3 py-2 text-gray-400">{{if .LastUsedAt}}{{.LastUsedAt.Format "2006-01-02 15:04"}}{{else}}—{{end}}</td>
+                                <td class="px-3 py-2 text-right">
+                                    <form method="POST" action="/ui/account/oauth-revoke" data-confirm="Revoke {{.ClientName}}'s access?">
+                                        <input type="hidden" name="key_id" value="{{.KeyID}}">
+                                        <input type="hidden" name="client_id" value="{{.ClientID}}">
+                                        <button type="submit" class="v-btn v-btn--danger">Revoke</button>
+                                    </form>
+                                </td>
+                            </tr>
+                            {{end}}
+                        </tbody>
+                    </table>
+                </div>
+                {{else}}
+                <div class="rounded-lg border border-dashed border-dark-700 px-3 py-4 text-xs text-gray-500">No app is connected to your account.</div>
+                {{end}}
+                {{if .ConnectorKeys}}
+                <h3 class="text-xs font-medium text-gray-300 pt-2">Repo scope</h3>
+                <p class="text-xs text-gray-500 max-w-2xl">The repository your connected apps' memory uses when a call names none, for example <code>github.com/your-org/your-repo</code>. Leave it empty for none. A call can always name another.</p>
+                {{range .ConnectorKeys}}
+                <form method="POST" action="/ui/account/connector-repo-scope" class="flex flex-wrap items-center gap-2 text-xs">
+                    <input type="hidden" name="key_id" value="{{.KeyID}}">
+                    <span class="text-gray-400">{{.Project}}</span>
+                    <input type="text" name="repo_scope" value="{{.RepoScope}}" maxlength="512" aria-label="Repo scope for {{.Project}}" class="w-full max-w-md bg-dark-900 border border-control rounded-md px-3 py-1.5 font-mono text-sm">
+                    <button type="submit" class="v-btn v-btn--secondary">Save</button>
+                </form>
+                {{end}}
+                {{end}}
+            </section>
+            {{end}}
+
             <section class="space-y-2">
                 <h2 class="text-sm font-medium text-gray-200">Claim an API key</h2>
                 <p class="text-xs text-gray-500 max-w-2xl">

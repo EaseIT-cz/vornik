@@ -128,49 +128,6 @@ func TestSampleProjection_HappyPath(t *testing.T) {
 	}
 }
 
-func TestAutoscale2D_Pure(t *testing.T) {
-	autoscale(nil) // no-op
-	pts := [][2]float32{{0, 0}, {10, 20}, {-5, 5}}
-	autoscale(pts)
-	for _, p := range pts {
-		if p[0] < -1 || p[0] > 1 || p[1] < -1 || p[1] > 1 {
-			t.Fatalf("out of range: %v", p)
-		}
-	}
-	// Degenerate (all same) → recover without NaN.
-	same := [][2]float32{{1, 1}, {1, 1}}
-	autoscale(same)
-	for _, p := range same {
-		if math.IsNaN(float64(p[0])) || math.IsInf(float64(p[0]), 0) {
-			t.Fatalf("nan/inf: %v", p)
-		}
-	}
-}
-
-func TestPCA2(t *testing.T) {
-	if got := pca2(nil); got != nil {
-		t.Fatal("nil input")
-	}
-	if got := pca2([][]float32{{1, 2}}); got != nil {
-		t.Fatal("single row")
-	}
-	if got := pca2([][]float32{{1}, {2}}); got != nil {
-		t.Fatal("dim<2")
-	}
-	if got := pca2([][]float32{{1, 2}, {3}}); got != nil {
-		t.Fatal("mismatched dim")
-	}
-	got := pca2([][]float32{
-		{1, 2, 3, 4},
-		{2, 3, 4, 5},
-		{4, 3, 2, 1},
-		{5, 4, 3, 2},
-	})
-	if len(got) != 4 {
-		t.Fatalf("got %d", len(got))
-	}
-}
-
 // errOnce is a sentinel for one-shot repo error injection.
 var errOnce = sqlErrSentinel("inject")
 

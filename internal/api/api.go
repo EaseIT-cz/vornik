@@ -1028,6 +1028,10 @@ type Server struct {
 	leaderLockWired          func() []string
 	leaderLockReleaseMetrics *LeaderLockReleaseMetrics
 	leaderLockNow            func() time.Time
+	// oauthDeviceNow is the device-grant clock (GitHub #1024); nil reads
+	// the wall clock. Tests pin it, so the poll-interval rule they check
+	// does not depend on how fast a loaded host runs them.
+	oauthDeviceNow func() time.Time
 	// operatorProfileRepo backs /api/v1/operators surface (list /
 	// show / set / forget) consumed by the `vornikctl operator` CLI
 	// + future external integrations. Nil → endpoints 503. The
@@ -1075,6 +1079,8 @@ type Server struct {
 	// bench_learning_809.go). A nil gate leaves its routes answering 404.
 	benchConfig config.BenchConfig
 	benchGate   *benchlearning.Gate
+	// benchInstinctTicker runs one driven instinct tick (GitHub #1062 E).
+	benchInstinctTicker benchlearning.Ticker
 	// instinctScorer is the Wilson+decay confidence model the
 	// /admin/instincts/recompute endpoint hands to RecomputeConfidence.
 	// Nil makes recompute 503 even when the repo is wired.
@@ -1124,6 +1130,17 @@ type Server struct {
 	// companionOAuth holds the companion endpoint's OAuth clients, codes and
 	// tokens (GitHub #673, LLD 25 F2).
 	companionOAuth persistence.CompanionOAuthRepository
+	// oauthAfterClaim, when set, runs between a token request's winning
+	// claim and the mint: a test seam that makes the reuse race of GitHub
+	// #1026 deterministic. Nil in production.
+	oauthAfterClaim func()
+	// oauthRenderer draws the OAuth consent and message pages with the
+	// console's templates (LLD 25 F5.3); set once the console exists.
+	oauthRenderer atomic.Pointer[OAuthPageRenderer]
+	// cimdHTTPClient, when set, replaces the guarded client for metadata
+	// document fetches: a test seam to reach a local TLS server (LLD 25
+	// F6). Nil in production.
+	cimdHTTPClient *http.Client
 	// oauthLimits are the OAuth surface's own limiters (public routes skip
 	// AuthMiddleware's; companion_oauth_673.go).
 	oauthLimits oauthLimiters
@@ -1482,6 +1499,9 @@ type Server struct {
 	// the agent's context and re-injects them into a sink tool's call. Nil =
 	// disabled (pass-through). See internal/mediahandles.
 	mediaHandles *mediahandles.Store
+	// screenshotLimits are the operator's web_screenshot ceilings (GitHub
+	// #1059); zero means the built-in ones.
+	screenshotLimits config.ScreenshotCeilings
 	// mcpRegistry powers GET /api/v1/mcp/servers — the daemon-level
 	// MCP discovery surface. Distinct from mcpExecutor (per-project
 	// tool routing): this is read-only, never participates in tool
@@ -1649,6 +1669,9 @@ type Server struct {
 	// eviction is wired because there is no codebase precedent for a
 	// bounded LRU here and the footprint is negligible.
 	cfGateCache sync.Map // map[string]cfGateEntry
+	// cfUntrustedLogged holds the tasks whose ignored counterfactual block
+	// recall has logged (#1073), so each is logged once.
+	cfUntrustedLogged sync.Map
 
 	// clusterNodeRepo backs GET /api/v1/cluster — fleet heartbeat
 	// registry. nil → endpoint returns 503 CLUSTER_NOT_CONFIGURED.

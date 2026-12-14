@@ -7,9 +7,9 @@ sources:
     - path: internal/forge/github/github.go
       sha256: 466960e1c2eaeb34a2f9460c6b215fbae8cf095e5571099f751d78742c9088b8
     - path: internal/api/middleware.go
-      sha256: f3d64d27492cab1b3db17ad8ee2a41b7342a417fb59d8d7d879ac4857ba59789
+      sha256: 1db25e4b769b828772d9f1e432fe038873fc2de9ed33c8b4c674717b8bef04e4
     - path: internal/api/admin_class_auth.go
-      sha256: 8f952ecfcc872c4f41b6541e48fa1c80ce79728d9eb95d14c7c27b96a8ab8c9b
+      sha256: 36e173ba9a7493648425f87fd474154343694f8f0ab5e2c772ad81dfa3b5f455
     - path: internal/spawn/spawn.go
       sha256: 26a18215a6aa9163de7886d2664068d6a3baf526e43ac6ec1ee92c6450776737
     - path: internal/sandboxtool/sandboxtool.go
@@ -17,7 +17,7 @@ sources:
     - path: internal/runtime/manager.go
       sha256: 123dc3a415cf16cb60b254832612cb1709b7672993cfd42cfbbfd29affba2aeb
     - path: internal/secrets/secrets.go
-      sha256: fbfba932278463c3455ca9832bdbac634d355b3137b3225ba64cb5eac78d230e
+      sha256: 246c2bd3f1287f5a988ff9a39a655c518e1ea19cda62bf8431733a5596d2e503
     - path: internal/netguard/netguard.go
       sha256: 55862b02e7ad36c377cb0aaa2fec04133341e72d3b936d0af0e5072dff8865c0
     - path: internal/outputguard/outputguard.go
@@ -188,13 +188,23 @@ flowchart TB
 - **Authentication on every route except a short public list:** liveness
   and readiness probes, `/metrics` (hidden on a managed instance's public
   listener), the login page, static console assets, the A2A agent cards, the
-  EU AI Act Art 50(2) detection routes, and, while `companion.oauth` is on,
-  the companion OAuth endpoints. Of those, discovery, registration, token and
+  EU AI Act Art 50(2) detection routes, the OAuth and OpenID discovery
+  addresses under `/.well-known/` (an address Vornik does not serve answers
+  404, so a client probing for discovery is not told to log in), and, while
+  `companion.oauth` is on, the companion OAuth endpoints. Of those, discovery, registration, token and
   revocation take no credential and each has its own per-address limit; the
   authorize and consent pages authenticate the person themselves (the
   console session in Enterprise, a companion key in Community), pin each
   sign-in to the browser that started it, and accept an approval only from
-  their own page (same origin and the double-submit token). The quickstart configuration
+  their own page (same origin and the double-submit token). A sign-in in
+  progress lasts 30 minutes and is held in memory, so a restart ends it;
+  the code it produces lasts 60 seconds and is used once. A finished
+  sign-in asked again says it finished and issues nothing. A connected app
+  is revoked in the console from a person's own account page, for apps on
+  connector keys only they hold (any other key gets the same "not found",
+  and the attempt is audited), or from the project's keys page behind that
+  page's existing admin gate and project check; the instance key inventory
+  lists every connected app read-only. The quickstart configuration
   requires an API key. Credentials are checked by one ordered chain
   (session, signed webhook, companion OAuth access token, database keys,
   static keys) that stops at the first refusal. Key comparison is constant-time, and so are the other
@@ -344,6 +354,22 @@ flowchart TB
     the listed model gateway names, which may resolve to private addresses
     but never to loopback or metadata addresses. Every MCP server it dials
     must be a public address, with same-host redirects only.
+- **The Marketplace image** (`hosting.mode: marketplace`, the self-hosted
+  AWS Marketplace image, run in the customer's own account) is self hosting
+  plus an operations listener on a loopback address only. The customer is
+  the operator, so administrator keys stay valid on the public listener and
+  none of managed hosting's rules apply: no listener gate, no owner
+  restrictions, no outbound limits, no rotation, export or OAuth router.
+  The loopback listener lets the instance's own upgrade drain, verify and
+  release the daemon. It serves the same routes and the same authentication
+  as the public listener. The mode refuses to start with authentication
+  off, without an administrator key, or with any control-plane setting.
+- **Image markers.** An image build marks the image (managed or
+  Marketplace) before it installs the package, so the package generates no
+  configuration and no key into the image, and the upgrade knows what it
+  upgrades. A marker counts only when it is a regular file owned by root and
+  writable by no one else; one the service account could have planted is
+  refused, and nothing is generated.
 - **Binding a managed instance to its customer.** A managed instance gets
   its owner and models from one setup operation on the operations listener,
   never from the public one.
@@ -981,4 +1007,4 @@ flowchart TB
 See [Security policy](security.md) for how to report a vulnerability and
 which versions are supported.
 
-<!-- summary-reviewed-through: 2026.12.2 -->
+<!-- summary-reviewed-through: 2026.12.3 -->

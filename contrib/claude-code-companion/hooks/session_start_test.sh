@@ -238,4 +238,29 @@ run_opts "$ENVDIR/d" CLAUDE_PLUGIN_OPTION_VORNIK_URL="http://127.0.0.1:1" CLAUDE
 ( set +u; . "$ENVDIR/a"; [[ "$VORNIK_URL" == "http://127.0.0.1:1" && "$VORNIK_COMPANION_TOKEN" == "$GOODTOK" ]] ) || { rm -rf "$ENVDIR"; fail "sourcing the env file does not set the two values"; }
 rm -rf "$ENVDIR"
 
+
+# --- Sign-in method (LLD 25 F4.1 A, the plugin half; GitHub #1024) ----------
+# signin mode takes the token from a stubbed vornikctl, exports the mode and
+# no token to the session's shell, and says why when the sign-in is unusable.
+SI="$(mktemp -d)"; trap 'rm -rf "$SI"' EXIT
+mkdir -p "$SI/bin"
+cat > "$SI/bin/vornikctl" <<'STUB'
+#!/usr/bin/env bash
+[ -n "${STUB_FAIL:-}" ] && exit 1
+[ "$1 $2" = "companion token" ] && { [ "${3:-}" = --header-json ] && echo '{"Authorization":"Bearer vo_at_stub"}' || echo vo_at_stub; exit 0; }
+exit 2
+STUB
+chmod +x "$SI/bin/vornikctl"
+: > "$SI/env"
+OUT="$(env -i HOME="$SI" PATH="$SI/bin:/usr/bin:/bin" CLAUDE_ENV_FILE="$SI/env" CLAUDE_PLUGIN_OPTION_COMPANION_AUTH=signin \
+  CLAUDE_PLUGIN_OPTION_COMPANION_TOKEN=sk-vornik-optionkey VORNIK_URL="http://127.0.0.1:1" bash "$HOOK" </dev/null 2>/dev/null)"
+CTX="$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.additionalContext')"
+grep -q "Developing with project memory" <<<"$CTX" || fail "signin with a usable sign-in did not emit the normal digest"
+grep -q "export VORNIK_COMPANION_AUTH='signin'" "$SI/env" || fail "signin did not export the mode"
+if grep -q "VORNIK_COMPANION_TOKEN" "$SI/env"; then fail "signin exported a token: $(cat "$SI/env")"; fi
+OUT="$(env -i HOME="$SI" PATH="$SI/bin:/usr/bin:/bin" STUB_FAIL=1 CLAUDE_PLUGIN_OPTION_COMPANION_AUTH=signin VORNIK_URL="http://127.0.0.1:1" bash "$HOOK" </dev/null 2>/dev/null)"
+grep -q "Vornik sign-in not usable" <<<"$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.additionalContext')" || fail "an unusable sign-in was silent: $OUT"
+OUT="$(env -i HOME="$SI" PATH="/usr/bin:/bin" VORNIK_COMPANION_AUTH=signin VORNIK_URL="http://127.0.0.1:1" bash "$HOOK" </dev/null 2>/dev/null)"
+grep -q "not on the PATH" <<<"$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.additionalContext')" || fail "a missing vornikctl was not named: $OUT"
+
 echo "PASS: session-start.sh emits every standing directive on both paths, skips the digest on --refresh, and degrades cleanly without a token"

@@ -407,6 +407,26 @@ func (r *APIKeyRepository) UpdateAllowPush(ctx context.Context, keyID string, al
 	return nil
 }
 
+// UpdateDefaultRepoScope implements the interface (GitHub #1032). An empty
+// scope is stored as NULL, as Create stores it.
+func (r *APIKeyRepository) UpdateDefaultRepoScope(ctx context.Context, keyID, scope string) error {
+	if keyID == "" {
+		return fmt.Errorf("UpdateDefaultRepoScope: keyID is required")
+	}
+	res, err := r.db.ExecContext(ctx, `UPDATE api_keys SET default_repo_scope = NULLIF($2, '') WHERE id = $1`, keyID, scope)
+	if err != nil {
+		return mapDBError(err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return mapDBError(err)
+	}
+	if n == 0 {
+		return persistence.ErrAPIKeyNotFound
+	}
+	return nil
+}
+
 // UpdateCapabilities sets the memory + skill capability flags on a key.
 func (r *APIKeyRepository) UpdateCapabilities(ctx context.Context, keyID string, caps persistence.APIKeyCapabilities) error {
 	if keyID == "" {

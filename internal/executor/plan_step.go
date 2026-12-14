@@ -1236,8 +1236,15 @@ func (e *Executor) attachLearnedRemediations(ctx context.Context, task *persiste
 	// one is "auto_applied" (surfaced as a directive). Both are PENDING —
 	// the RecoveryResolver later flips them to succeeded/failed from the
 	// step outcome. Auto-apply still goes through the operator's recovery
-	// approval gate; it changes emphasis, not authority.
-	for _, r := range rems {
+	// approval gate; it changes emphasis, not authority. A replay's lead
+	// sees the same remediations (rc.LearnedRemediations is set above), so
+	// the replay stays faithful; this loop only records and counts, and
+	// records nothing for a replay: a replay teaches nothing (GitHub #1077).
+	recorded := rems
+	if isReplayTask(task) {
+		recorded = nil
+	}
+	for _, r := range recorded {
 		result := persistence.InstinctResultIgnored
 		if r.AutoApplied {
 			result = persistence.InstinctResultAutoApplied

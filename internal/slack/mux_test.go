@@ -205,12 +205,14 @@ func TestMuxHandler_OversizedBody(t *testing.T) {
 // the first registered. (Production wiring's buildSlackChannels
 // rejects duplicates earlier, but the mux layer's posture is
 // "log + take first" rather than panic.)
-func TestMuxHandler_DuplicateTeamID_KeepsFirst(t *testing.T) {
+// GitHub #1084: two channels on one team are both kept; which one handles a
+// delivery is decided by its signature (mux_1084_test.go).
+func TestMuxHandler_SharedTeamKeepsBothChannels(t *testing.T) {
 	chA, _ := New(Config{SigningSecret: "s-a", TeamID: "T_DUP", TeamAllowlist: []string{"T_DUP"}})
 	chB, _ := New(Config{SigningSecret: "s-b", TeamID: "T_DUP", TeamAllowlist: []string{"T_DUP"}})
 	mux := NewMuxHandler([]*Channel{chA, chB}, zerolog.Nop())
-	if mux.byTeam["T_DUP"] != chA {
-		t.Error("duplicate team_id resolution: second channel won, want first")
+	if got := mux.byTeam["T_DUP"]; len(got) != 2 || got[0] != chA || got[1] != chB {
+		t.Errorf("team T_DUP holds %d channel(s), want both, in order", len(got))
 	}
 }
 

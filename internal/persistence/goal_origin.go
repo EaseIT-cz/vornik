@@ -82,3 +82,15 @@ func GoalOriginIsFirstParty(origin string) bool {
 	}
 	return false
 }
+
+// NotReplayTaskSQL returns a SQL condition that is true unless taskIDColumn
+// names a counterfactual replay task (GitHub #1077, autonomy black box
+// design, amendment 2026-12-11): a replay teaches nothing. Pass a qualified
+// column ("execution_step_outcomes.task_id", "a.task_id"), so the subquery
+// cannot bind it to its own table. NOT EXISTS keeps a row whose task id is
+// empty or NULL, or whose task was deleted; NOT IN would drop the NULLs.
+// The same text runs on both drivers.
+func NotReplayTaskSQL(taskIDColumn string) string {
+	return "NOT EXISTS (SELECT 1 FROM tasks rt WHERE rt.id = " + taskIDColumn +
+		" AND rt.goal_origin = '" + TaskGoalOriginCounterfactual + "')"
+}

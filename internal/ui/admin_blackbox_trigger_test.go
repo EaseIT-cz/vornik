@@ -449,7 +449,7 @@ func TestAdminBlackBoxTriggersBulkDismiss_HappyPath(t *testing.T) {
 		t.Fatalf("audit rows: %d, want 3", len(audit.rows))
 	}
 	for i, row := range audit.rows {
-		if row.Action != "blackbox-trigger.dismissed" || row.Before != "bulk" {
+		if row.Action != "blackbox-trigger.dismissed" || row.Before != persistence.AuditDetail("bulk") {
 			t.Errorf("audit row %d: action=%q before=%q", i, row.Action, row.Before)
 		}
 	}

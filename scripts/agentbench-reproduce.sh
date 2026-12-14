@@ -29,6 +29,9 @@
 # --task-batch 0), --autopilot-every N runs
 # `bench agent autopilot` after every N warm-up task batches (the blackbox
 # arms' auto mode; VORNIK_API_KEY must be the bench daemon's admin key).
+# --learn-every N runs `bench agent learn` after every warm-up task batch: on
+# a bench arm with bench.learning.instinct_every N, the instinct worker ticks
+# every N completed warm-up runs instead of on the clock (GitHub #1062 E).
 #   (default)   score an arm against pinned gold and journal the verdicts
 #
 # ALWAYS SMOKE FIRST. The preflight below checks configuration; only a real run
@@ -85,7 +88,7 @@ TBATCH=""
 # run` records which calibration and policy an arm was produced under. Optional:
 # a plain scoring arm needs neither, and omitting them leaves the run byte-
 # identical to before this was plumbed.
-GATE_POLICY=""; CALIBRATION=""; PHASE=""; AUTOPILOT_EVERY=0
+GATE_POLICY=""; CALIBRATION=""; PHASE=""; AUTOPILOT_EVERY=0; LEARN_EVERY=0
 OUTDIR="./agentbench-runs"; MODE="run"
 # `bench agent` is in every edition since 2026.11 (#609); an older CE-built
 # vornikctl did not have it, and the first thing that told us so was a topup
@@ -120,6 +123,7 @@ while [ $# -gt 0 ]; do
         --context-policy)  POLICY="$2"; shift 2 ;;
         --phase)           PHASE="$2"; shift 2 ;;
         --autopilot-every) AUTOPILOT_EVERY="$2"; shift 2 ;;
+        --learn-every)     LEARN_EVERY="$2"; shift 2 ;;
         --gold-manifest)   GOLD="$2"; shift 2 ;;
         --tasks)           TASKS="$2"; shift 2 ;;
         --runs)            RUNS="$2"; shift 2 ;;
@@ -273,7 +277,7 @@ if [ -n "$CMP_A" ]; then
     echo ">> compare: $CMP_A vs $CMP_B on $(basename "$TASKS"), results in $OUTDIR"
     for m in "$CMP_A" "$CMP_B"; do
         "$VORNIKCTL" bench agent probe-model --endpoint "$VORNIK_BENCH_MODEL_ENDPOINT" --model "$m" \
-            || fail "the endpoint cannot serve $m; nothing has run"
+            || fail "the endpoint did not pass the probe for $m (see above); nothing has run"
     done
     if [ -z "$PREREG" ]; then
         PREREG="$OUTDIR/prereg.json"
@@ -525,7 +529,10 @@ _promoted=$(mktemp)
 "$VORNIKCTL" bench agent learned-state --promoted-files > "$_promoted" 2>/dev/null || : > "$_promoted"
 # shellcheck source=scripts/bench-config-drift-guard.sh
 . "$_cfgguard"
-_cfgsum=$(bench_assert_config_matches_build "$CFGDIR" "$_repo/configs" "$SWARM" "$TASKS" "${VORNIK_BENCH_MODEL:-}" "$_promoted") \
+# A --compare-models arm runs pin-swarm's file: the guard accepts it at the
+# pinned hash, with modelTier removed and caps at --role-max-tokens (#1054).
+_cfgsum=$(bench_assert_config_matches_build "$CFGDIR" "$_repo/configs" "$SWARM" "$TASKS" "${VORNIK_BENCH_MODEL:-}" "$_promoted" \
+    "$PINNED_SHA" "$ROLE_MAX_TOKENS") \
     || { rm -f "$_promoted"; fail "the bench configs tree differs from this commit's templates (see above)"; }
 rm -f "$_promoted"
 note "configuration: $_cfgsum"
@@ -1040,12 +1047,22 @@ print('   task batch $tb:', ', '.join(x['id'] for x in t[$tb*$TBATCH:($tb+1)*$TB
                     --project "$PROJECT" --daemon-config "$DAEMON_CONFIG" \
                     || fail "the autopilot failed after task batch $tb (see autopilot.json in $OUTDIR)"
             fi
+            # Task-based instinct learning (GitHub #1062 E): after every warm-up
+            # task batch; the command ticks only when N runs completed since its
+            # last tick, so a restarted pass neither skips nor repeats one.
+            if [ "$LEARN_EVERY" -gt 0 ] && [ "$PHASE" = warmup ]; then
+                "$VORNIKCTL" bench agent learn --run-dir "$OUTDIR" --every "$LEARN_EVERY" \
+                    || fail "bench agent learn failed after task batch $tb (see learn.json in $OUTDIR)"
+            fi
         done
     else
         # The autopilot runs only between task batches (GitHub #809): refuse
         # rather than run a blackbox arm that never calls it.
         if [ "$AUTOPILOT_EVERY" -gt 0 ]; then
             fail "--autopilot-every needs task batches (--task-batch N, smaller than the $NTASK tasks): the autopilot runs between them"
+        fi
+        if [ "$LEARN_EVERY" -gt 0 ]; then
+            fail "--learn-every needs task batches (--task-batch N, smaller than the $NTASK tasks): learning ticks run between them"
         fi
     "$VORNIKCTL" bench agent run \
         --workspace "$WORKSPACE" \

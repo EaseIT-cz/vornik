@@ -1,7 +1,7 @@
 {{define "connectors.html"}}{{template "head" (page "Connectors" 0)}}
 {{template "nav" "connectors"}}
 <h1>Connectors</h1>
-<p class="mut">Read-only connections Vornik ships, each reviewed before release. Pick one to let an assistant read that service; you choose where, which account, and enter its key here. Nothing it reads is changed or sent anywhere else.</p>
+<p class="mut">Read-only connections the operator of this Vornik has reviewed. Pick one to let an assistant read that service; you choose where, which account, and enter its key here. Nothing it reads is changed or sent anywhere else.</p>
 {{range .Connectors}}<div class="card">
 <p><strong>{{.Title}}</strong></p>
 {{range .Reads}}<p>Reads {{.Reads}} through {{.Host}}, with exactly: {{range $i, $t := .Tools}}{{if $i}}, {{end}}<code>{{$t}}</code>{{end}}.</p>{{end}}
@@ -10,7 +10,7 @@
 {{with .Installed}}<p class="mut">Installed: {{range $i, $x := .}}{{if $i}}; {{end}}{{$x}}{{end}}.</p>{{end}}
 <a class="act" href="/ui/approve/connectors/{{.Name}}">Set up {{.Title}}</a>
 </div>
-{{else}}<div class="card"><p class="mut">No connectors are offered on this daemon yet. Your assistant can still connect a service for you; you approve each step here.</p></div>{{end}}
+{{else}}<div class="card"><p class="mut">No connector has been reviewed on this Vornik yet. Vornik ships none: the operator offers one by reviewing the server it reads and writing <code>connector.yaml</code> beside its recipe, then reloading the config. Your assistant can still connect a service for you; you approve each step here.</p></div>{{end}}
 {{template "foot"}}{{end}}
 
 {{define "connector.html"}}{{template "head" (page .Connector.Title 0)}}

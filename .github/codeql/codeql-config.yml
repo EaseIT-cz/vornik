@@ -19,6 +19,15 @@ name: "Vornik CE CodeQL"
 queries:
   - uses: security-and-quality
 
+paths-ignore:
+  # The agent benchmark's task sets: third-party exercise code (seeds,
+  # reference solutions and test suites, the seeds deliberately broken),
+  # graded by the benchmark, never run by Vornik. 27 open alerts on
+  # 2026-12-06, all in this tree (Python style and correctness rules on
+  # exercise code). CodeQL applies paths-ignore to interpreted languages,
+  # which is all this tree holds.
+  - internal/agentbench/tasksets/testdata
+
 query-filters:
   # go/path-injection — 62 open alerts, all sanitised by internal/safepath:
   # JoinUnder / JoinUnderRel / CleanPathComponent reject absolute and escaping

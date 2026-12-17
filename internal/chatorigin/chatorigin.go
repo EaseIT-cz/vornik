@@ -177,7 +177,7 @@ func ResolveForTurn(ctx context.Context, turnID string, audit ChatAuditLookup, r
 	if channelName == "" || sessionID == "" {
 		return Result{Reason: ReasonOriginRecordMalformed, AuditRow: row}, false
 	}
-	ch := resolver.ResolveChannel(channelName)
+	ch := conversation.ResolveForSession(resolver, channelName, sessionID)
 	if ch == nil {
 		// web-chat / a2a / an un-wired channel — nothing to send to. Carry
 		// the name anyway so a caller can say WHICH channel is unavailable.

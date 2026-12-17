@@ -268,6 +268,21 @@ func addPhrase(p *ProjectState, name, rawURL string, g *AccountGrant) string {
 func credentialUsersInNamespace(st *State, p *ProjectState, ns, name string) []string {
 	out := credentialUsers(p, ns, name)
 	ref := "secret://" + ns + "/" + name
+	// A schedule's push token is a use too (#1114 part 3).
+	ids := make([]string, 0, len(st.Workflows))
+	for id := range st.Workflows {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		w := st.Workflows[id]
+		if w == nil || w.Loaded == nil || w.Loaded.Broker == nil || w.Loaded.Broker.Schedule == nil || w.Loaded.Broker.Schedule.Notify == nil {
+			continue
+		}
+		if strings.TrimSpace(w.Loaded.Broker.Schedule.Notify.TokenFrom) == ref {
+			out = append(out, "the push token of workflow "+id)
+		}
+	}
 	for _, q := range sortedProjects(st) {
 		if q.ID == p.ID {
 			continue

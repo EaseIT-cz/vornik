@@ -3,7 +3,10 @@ package executor
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"sort"
+	"strings"
 	"time"
 
 	"vornik.io/vornik/internal/persistence"
@@ -58,7 +61,7 @@ If the work appears already done, verify against the original acceptance criteri
 // Workspace state from the parent is assumed to already be merged to
 // the project's main branch — the caller (executor.go terminal-
 // failure path) calls cleanupWorktree(true) before invoking this.
-func (e *Executor) scheduleCheckpointFollowUp(ctx context.Context, parent *persistence.Task, failedStepID, errorMsg string) (string, error) {
+func (e *Executor) scheduleCheckpointFollowUp(ctx context.Context, parent *persistence.Task, executionID, failedStepID, errorMsg string) (string, error) {
 	if parent == nil {
 		return "", fmt.Errorf("nil parent task")
 	}
@@ -82,11 +85,17 @@ func (e *Executor) scheduleCheckpointFollowUp(ctx context.Context, parent *persi
 	}
 
 	prompt := fmt.Sprintf(checkpointPromptTemplate, parent.ID, failedStepID, prevPrompt)
+	// GitHub #1122: the failed execution's output files, staged into the
+	// continuation's artifacts/in/ through the ordinary input staging.
+	ids, names := e.continuationInputs(ctx, parent.ProjectID, executionID)
+	pctx := map[string]any{"prompt": prompt}
+	if len(ids) > 0 {
+		pctx["prompt"] = prompt + "\n\nFiles the previous run wrote, if they were staged, are in artifacts/in/: " + strings.Join(names, ", ") + "."
+		pctx["inputArtifactIDs"] = ids
+	}
 	payload, err := json.Marshal(map[string]any{
 		"taskType": "continuation",
-		"context": map[string]any{
-			"prompt": prompt,
-		},
+		"context":  pctx,
 	})
 	if err != nil {
 		return "", fmt.Errorf("marshal checkpoint payload: %w", err)
@@ -98,7 +107,11 @@ func (e *Executor) scheduleCheckpointFollowUp(ctx context.Context, parent *persi
 	}
 
 	parentID := parent.ID
+	// One continuation per parent (GitHub #1122): the key lands on the
+	// partial unique index (project_id, idempotency_key).
+	idemKey := continuationKeyPrefix + parent.ID
 	child := &persistence.Task{
+		IdempotencyKey: &idemKey,
 		ID:             persistence.GenerateID("task"),
 		ProjectID:      parent.ProjectID,
 		WorkflowID:     parent.WorkflowID,
@@ -126,8 +139,13 @@ func (e *Executor) scheduleCheckpointFollowUp(ctx context.Context, parent *persi
 		UpdatedAt:      time.Now(),
 	}
 
-	inheritReplay(parent, child) // #1076
+	if err := inheritReplay(parent, child); err != nil { // #1076, #1108 item 10
+		return "", err
+	}
 	if err := e.taskRepo.Create(ctx, child); err != nil {
+		if errors.Is(err, persistence.ErrDuplicateKey) {
+			return e.existingContinuation(ctx, parent.ProjectID, idemKey), errContinuationExists
+		}
 		return "", fmt.Errorf("create checkpoint task: %w", err)
 	}
 
@@ -142,14 +160,21 @@ func (e *Executor) scheduleCheckpointFollowUp(ctx context.Context, parent *persi
 	return child.ID, nil
 }
 
-// countCheckpointDepth walks task.ParentTaskID upward and returns the
-// number of consecutive CHECKPOINT-source ancestors. The walk stops
+// countCheckpointDepth returns the number of continuations in the line
+// ending at task: task itself when it is a CHECKPOINT task, then its
+// consecutive CHECKPOINT-source ancestors. The walk stops
 // at the first non-checkpoint task (typically the original USER /
 // AUTONOMOUS / DELEGATION task) and at any chain longer than
-// maxCheckpointDepth*2 to bound a malformed loop. A nil ParentTaskID
+// maxCheckpointDepth*2 + 1 steps to bound a malformed loop. A nil ParentTaskID
 // terminates cleanly with depth=0.
 func (e *Executor) countCheckpointDepth(ctx context.Context, t *persistence.Task) (int, error) {
 	depth := 0
+	// The task itself counts when it is a continuation (GitHub #1124): the
+	// result is the number of continuations in the line ending at t, so a
+	// cap of 3 refuses a fourth. Counting ancestors only let four through.
+	if t != nil && t.CreationSource == persistence.TaskCreationSourceCheckpoint {
+		depth = 1
+	}
 	cursor := t
 	guard := maxCheckpointDepth*2 + 1
 	for cursor != nil && cursor.ParentTaskID != nil && guard > 0 {
@@ -188,4 +213,113 @@ func extractPromptFromTask(t *persistence.Task) string {
 		return ""
 	}
 	return typed.Context.Prompt
+}
+
+// continuationKeyPrefix keys a continuation to its parent (GitHub #1122).
+const continuationKeyPrefix = "checkpoint-of:"
+
+// errContinuationExists reports that the parent already has its
+// continuation (the idempotency index refused a second).
+var errContinuationExists = errors.New("checkpoint: continuation already scheduled")
+
+// Bounds on the files a continuation receives (GitHub #1122): the same
+// per-file figure as requireInputStageMaxBytes, applied here because the
+// inputArtifactIDs staging path has no byte check of its own.
+const (
+	continuationMaxFiles     = 20
+	continuationMaxFileBytes = 8 << 20
+	continuationMaxBytes     = 32 << 20
+)
+
+// continuationInputs selects the failed execution's OUTPUT rows: the
+// newest per file name (CreatedAt), skipping a row over 8 MiB or with no
+// size, stopping at 20 rows or 32 MiB. It returns their ids and names,
+// both sorted by name. A listing error hands nothing on (logged).
+func (e *Executor) continuationInputs(ctx context.Context, projectID, executionID string) ([]string, []string) {
+	if e.artifactRepo == nil || executionID == "" {
+		return nil, nil
+	}
+	ex := executionID
+	rows, err := e.artifactRepo.List(ctx, persistence.ArtifactFilter{ProjectID: &projectID, ExecutionID: &ex, PageSize: 1000})
+	if err != nil {
+		e.logger.Warn().Err(err).Str("execution_id", executionID).Msg("checkpoint: could not list the failed run's files; the continuation gets none")
+		return nil, nil
+	}
+	newest := map[string]*persistence.Artifact{}
+	for _, a := range rows {
+		if a == nil || a.ArtifactClass != persistence.ArtifactClassOutput {
+			continue
+		}
+		if cur, ok := newest[a.Name]; !ok || a.CreatedAt.After(cur.CreatedAt) {
+			newest[a.Name] = a
+		}
+	}
+	names := make([]string, 0, len(newest))
+	for n := range newest {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	var ids, kept []string
+	var total int64
+	for _, n := range names {
+		a := newest[n]
+		if a.SizeBytes == nil || *a.SizeBytes > continuationMaxFileBytes {
+			continue
+		}
+		if len(ids) == continuationMaxFiles || total+*a.SizeBytes > continuationMaxBytes {
+			break
+		}
+		total += *a.SizeBytes
+		ids = append(ids, a.ID)
+		kept = append(kept, n)
+	}
+	return ids, kept
+}
+
+// existingContinuation is the id of the parent's continuation, when the
+// task repository can look it up by key; "" otherwise.
+func (e *Executor) existingContinuation(ctx context.Context, projectID, key string) string {
+	g, ok := e.taskRepo.(interface {
+		GetByIdempotencyKey(ctx context.Context, projectID, key string) (*persistence.Task, error)
+	})
+	if !ok {
+		return ""
+	}
+	t, err := g.GetByIdempotencyKey(ctx, projectID, key)
+	if err != nil || t == nil {
+		return ""
+	}
+	return t.ID
+}
+
+// scheduleContinuationIfDone is the executor's failure tail for an
+// iteration-limit failure whose partial work merged (GitHub #1122). It
+// re-reads the task and schedules a continuation only when the stored
+// status is FAILED: an attempt the scheduler will retry stays LEASED, and
+// a row another writer settled is CANCELLED or CLOSED. The tail runs in
+// the failed execution's goroutine, holding its lease, so no other
+// execution of the parent can start between handleFailure and this read.
+func (e *Executor) scheduleContinuationIfDone(ctx context.Context, task *persistence.Task, executionID, stepID, errMsg string) {
+	fresh, err := e.taskRepo.Get(ctx, task.ID)
+	if err != nil || fresh == nil {
+		e.logger.Warn().Err(err).Str("task_id", task.ID).Msg("checkpoint: could not re-read the task; no continuation scheduled")
+		return
+	}
+	if fresh.Status != persistence.TaskStatusFailed {
+		e.logger.Debug().Str("task_id", task.ID).Str("status", string(fresh.Status)).
+			Msg("checkpoint: the task is not terminally failed; no continuation")
+		return
+	}
+	childID, err := e.scheduleCheckpointFollowUp(ctx, fresh, executionID, stepID, errMsg)
+	switch {
+	case errors.Is(err, errContinuationExists):
+		e.logger.Info().Str("task_id", task.ID).Str("checkpoint_task_id", childID).
+			Msg("checkpoint: continuation already scheduled")
+	case err != nil:
+		e.logger.Warn().Err(err).Str("task_id", task.ID).
+			Msg("checkpoint: follow-up task creation skipped — partial work is merged but the operator will need to reschedule manually")
+	default:
+		e.logger.Info().Str("task_id", task.ID).Str("checkpoint_task_id", childID).
+			Msg("checkpoint: continuation task scheduled — partial work merged to project")
+	}
 }

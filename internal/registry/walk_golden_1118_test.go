@@ -1,0 +1,30 @@
+package registry
+
+// #1118: config.WalkLeaves moved onto the shared walker (walkFields) with a
+// new path guard. registry.Project is the second type its callers walk
+// (config_skew, key_provenance); the golden file was written by WalkLeaves
+// before the refactor, and the keys and their order must not change.
+
+import (
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"vornik.io/vornik/internal/config"
+)
+
+func TestWalkLeaves_ProjectGoldenKeysUnchanged_1118(t *testing.T) {
+	raw, err := os.ReadFile("testdata/walkleaves-project.txt")
+	require.NoError(t, err)
+	want := strings.Fields(string(raw))
+	var got []string
+	config.WalkLeaves(reflect.ValueOf(Project{}), func(k string, _ reflect.StructField, _ reflect.Value) {
+		got = append(got, k)
+	})
+	assert.Equal(t, want, got)
+	assert.Len(t, got, 233)
+}

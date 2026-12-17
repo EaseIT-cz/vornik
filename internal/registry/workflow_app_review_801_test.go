@@ -35,3 +35,32 @@ func TestWorkflowAppReview801_Loads(t *testing.T) {
 		t.Fatal("the shared hunter prompt did not resolve")
 	}
 }
+
+// GitHub #1078: the triager's and adjudicator's prompts name the finding
+// fields, detail among them, and keep counts out of the summary. Found at:
+// production (PR #1056's title-only findings).
+func TestWorkflowGithubAppReview1078_PromptsNameDetail(t *testing.T) {
+	b, err := os.ReadFile("../../configs/workflows/github-app-review.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wf, err := ParseWorkflowMarkdown(b, "workflows/github-app-review.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"triage", "adjudicate"} {
+		p := strings.Join(strings.Fields(wf.Steps[s].Prompt), " ")
+		if !strings.Contains(p, `"detail":"..."`) || !strings.Contains(p, "detail: the concrete failure, in at least one sentence") {
+			t.Fatalf("the %s prompt does not name and define the detail field:\n%s", s, p)
+		}
+	}
+	if p := strings.Join(strings.Fields(wf.Steps["triage"].Prompt), " "); !strings.Contains(p, "Keep each finding's detail") {
+		t.Fatalf("the triager is not told to keep the detail:\n%s", p)
+	}
+	if p := strings.Join(strings.Fields(wf.Steps["adjudicate"].Prompt), " "); !strings.Contains(p, "Each kept finding carries detail") {
+		t.Fatalf("the adjudicator is not told each kept finding carries detail:\n%s", p)
+	}
+	if p := strings.Join(strings.Fields(wf.Steps["adjudicate"].Prompt), " "); !strings.Contains(p, "do not count or list the findings") {
+		t.Fatalf("the adjudicator's summary is not kept free of counts:\n%s", p)
+	}
+}

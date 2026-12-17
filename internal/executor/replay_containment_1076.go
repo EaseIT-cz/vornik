@@ -71,9 +71,13 @@ func (h refusingHandler) Execute(context.Context, SystemStepInput) (SystemStepRe
 // goal origin when the parent's block is trusted (#1073), so the child is
 // held by every replay guard and the replay's overrides apply to it. A child
 // of an ordinary task is left as it is.
-func inheritReplay(parent, child *persistence.Task) {
+//
+// A child whose payload, or whose payload's context, is not a JSON object is
+// refused (GitHub #1108 item 10): no reader could parse a wrapped copy, and
+// refusing creates nothing, so it still fails closed.
+func inheritReplay(parent, child *persistence.Task) error {
 	if !isReplayTask(parent) || child == nil {
-		return
+		return nil
 	}
 	// Fail closed (review 7b8b): a block that cannot be copied still makes
 	// the child a replay, with an empty block (no overrides, every guard).
@@ -86,22 +90,25 @@ func inheritReplay(parent, child *persistence.Task) {
 	}
 	cm := map[string]json.RawMessage{}
 	if len(child.Payload) > 0 && json.Unmarshal(child.Payload, &cm) != nil {
-		orig, _ := json.Marshal(string(child.Payload))
-		cm = map[string]json.RawMessage{"original_payload": orig}
+		return fmt.Errorf("%w: a child of a counterfactual replay has a payload that is not a JSON object", errReplayRefused)
 	}
 	ctxm := map[string]json.RawMessage{}
 	if raw := cm["context"]; len(raw) > 0 && json.Unmarshal(raw, &ctxm) != nil {
-		orig, _ := json.Marshal(string(raw))
-		ctxm = map[string]json.RawMessage{"original_context": orig}
+		return fmt.Errorf("%w: a child of a counterfactual replay has a payload context that is not a JSON object", errReplayRefused)
 	}
 	ctxm["counterfactual"] = block
-	if b, err := json.Marshal(ctxm); err == nil {
-		cm["context"] = b
+	b, err := json.Marshal(ctxm)
+	if err != nil {
+		return fmt.Errorf("%w: encode the child's context: %v", errReplayRefused, err)
 	}
-	if b, err := json.Marshal(cm); err == nil {
-		child.Payload = b
+	cm["context"] = b
+	payload, err := json.Marshal(cm)
+	if err != nil {
+		return fmt.Errorf("%w: encode the child's payload: %v", errReplayRefused, err)
 	}
+	child.Payload = payload
 	if !counterfactual.ForTask(parent.Payload, parent.GoalOrigin).Untrusted {
 		child.GoalOrigin = parent.GoalOrigin
 	}
+	return nil
 }

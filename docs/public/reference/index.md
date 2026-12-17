@@ -6,6 +6,11 @@ command syntax.
 
 - **[Configuration](configuration.md)** — the customer-relevant `config.yaml`
   keys and feature flags, organised by section, with types and defaults.
+- **[Project file](project-file.md)**, **[swarm file](swarm-file.md)** and
+  **[workflow file](workflow-file.md)** — the keys of the files under
+  `configs/` that declare projects, swarms and workflows, with types.
+- **[Environment variables](environment.md)** — the `VORNIK_*` variables the
+  daemon reads: overrides of configuration keys, and the others.
 - **[vornikctl CLI](vornikctl.md)** — the `vornikctl` commands you use day to day
   to inspect and control a running daemon: tasks, projects, keys, memory,
   diagnostics, and more.

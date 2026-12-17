@@ -181,8 +181,9 @@ func (c *Container) newCompanionPusher() *companionpush.Pusher {
 			}
 			return c.Registry.GetProject(projectID).CompanionPushAllowed()
 		},
-		OnResult: metrics.Record,
-		Logger:   c.Logger.With().Str("component", "companion-push").Logger(),
+		OnResult:      metrics.Record,
+		Subscriptions: c.subscriptionPhase(metrics), // GitHub #1115 stage 3
+		Logger:        c.Logger.With().Str("component", "companion-push").Logger(),
 	})
 }
 

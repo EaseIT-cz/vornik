@@ -34,6 +34,10 @@ func TestValidateConfigSet1084_SharedSlackTeam(t *testing.T) {
 		{"different teams may overlap", slackSet(slackProject("a", "T1", true, "C1"), slackProject("b", "T2", true, "C1")), ""},
 		{"one channel on both is refused", slackSet(slackProject("a", "T1", false, "C1"), slackProject("b", "T1", false, "C1", "C2")), "channel 'C1' is in both"},
 		{"allow_unlisted_senders on a shared team is refused", slackSet(slackProject("a", "T1", true), slackProject("b", "T1", false)), "allow_unlisted_senders"},
+		// GitHub #1108 item 8: a blank team_id leaves Slack disabled
+		// (ProjectSlack.Enabled), so two such projects are never grouped as
+		// team '' and never get the confusing "team '' is shared" error.
+		{"blank team_id on both is not a shared team (#1108 item 8)", slackSet(slackProject("a", " ", true, "C1"), slackProject("b", "", true, "C1")), ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := validateConfigSet(tc.set)

@@ -657,10 +657,7 @@ func (c *Container) initChatRouter(cfg config.ChatConfig) error {
 		// "maximum context length exceeded" on legitimate prompts.
 		// Per-subprovider override via chat.router.http.max_tokens
 		// wins over the chat-level default.
-		httpMaxTokens := rcfg.HTTP.MaxTokens
-		if httpMaxTokens == 0 {
-			httpMaxTokens = cfg.MaxTokens
-		}
+		httpMaxTokens := cfg.RouteMaxTokens("http")
 		if httpMaxTokens > 0 {
 			opts = append(opts, chat.WithMaxTokens(httpMaxTokens))
 		}
@@ -735,10 +732,7 @@ func (c *Container) initChatRouter(cfg config.ChatConfig) error {
 		if timeout > 0 {
 			opts = append(opts, chat.WithTimeout(timeout))
 		}
-		orMaxTokens := rcfg.OpenRouter.MaxTokens
-		if orMaxTokens == 0 {
-			orMaxTokens = cfg.MaxTokens
-		}
+		orMaxTokens := cfg.RouteMaxTokens("openrouter")
 		if orMaxTokens > 0 {
 			opts = append(opts, chat.WithMaxTokens(orMaxTokens))
 		}
@@ -768,10 +762,7 @@ func (c *Container) initChatRouter(cfg config.ChatConfig) error {
 		if timeout > 0 {
 			opts = append(opts, chat.WithTimeout(timeout))
 		}
-		maxTokens := rcfg.OllamaCloud.MaxTokens
-		if maxTokens == 0 {
-			maxTokens = cfg.MaxTokens
-		}
+		maxTokens := cfg.RouteMaxTokens("ollama_cloud")
 		if maxTokens > 0 {
 			opts = append(opts, chat.WithMaxTokens(maxTokens))
 		}
@@ -810,10 +801,7 @@ func (c *Container) initChatRouter(cfg config.ChatConfig) error {
 		// (often 128k+) which collapses the input budget on
 		// long-context models. chat.router.bedrock.max_tokens wins
 		// over the chat-level default.
-		bedrockMaxTokens := rcfg.Bedrock.MaxTokens
-		if bedrockMaxTokens == 0 {
-			bedrockMaxTokens = cfg.MaxTokens
-		}
+		bedrockMaxTokens := cfg.RouteMaxTokens("bedrock")
 		if bedrockMaxTokens > 0 {
 			bedrockOpts = append(bedrockOpts, chat.WithBedrockMaxTokens(bedrockMaxTokens))
 		}

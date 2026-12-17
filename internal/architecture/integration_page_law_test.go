@@ -97,6 +97,13 @@ type pageListing struct {
 // "<file>|<the read's source text, whitespace collapsed>". A key covers every
 // identical read in its file.
 var integrationPageListed = map[string]pageListing{
+	// GitHub #1115: both read companion events after a cursor in a loop that
+	// advances the cursor to each page's last id and stops at an empty page,
+	// so other tests' events cannot push the test's own past the page.
+	"internal/persistence/repotest/companion_events_suite.go|h.Events.ReadAfter(context.Background(), cursor, 50)": {pagePagedThrough,
+		"eventsAfter pages from the cursor to an empty page, keeping only the subjects the subtest wrote"},
+	"internal/persistence/postgres/companion_events_lock_integration_test.go|repo.ReadAfter(ctx, cursor, 100)": {pagePagedThrough,
+		"mine pages from the cursor to an empty page, keeping only the two subjects the test wrote"},
 	// GitHub #864: t864 lives in a database the test creates for itself
 	// (bootstrapShapedDB), so no other test's rows exist there.
 	"internal/cli/restore_clean_864_integration_test.go|`SELECT id FROM t864 ORDER BY e <-> '[4,5,6]' LIMIT 1`": {pageResetFirst,

@@ -326,6 +326,8 @@ func TestAPIKey_RotatedCopy_CarriesEveryNonIdentityField(t *testing.T) {
 			f.SetBool(true)
 		case reflect.String:
 			f.SetString("x")
+		case reflect.Int:
+			f.SetInt(1) // RememberDefaultTTLDays (#1109) was the first int field
 		case reflect.Slice:
 			f.Set(reflect.MakeSlice(f.Type(), 1, 1))
 		case reflect.Pointer:

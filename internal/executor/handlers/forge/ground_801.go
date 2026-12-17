@@ -5,6 +5,7 @@ package forge
 // and the check run that carries them.
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -20,11 +21,45 @@ type reviewFinding struct {
 	Detail   string `json:"detail"`
 }
 
+// UnmarshalJSON reads the explanation under detail, else description,
+// explanation or body: a model that names the field otherwise left the
+// finding a bare title on PR #1056 (GitHub #1078). An alias is taken only
+// when it is a JSON string; any other value is ignored, as an unknown key
+// was before, so it never fails the verdict's decode for extractReview's
+// other callers (gating, canary scoring).
+func (f *reviewFinding) UnmarshalJSON(b []byte) error {
+	type plain reviewFinding
+	var v struct {
+		plain
+		Description json.RawMessage `json:"description"`
+		Explanation json.RawMessage `json:"explanation"`
+		Body        json.RawMessage `json:"body"`
+	}
+	if err := json.Unmarshal(b, &v); err != nil {
+		return err
+	}
+	*f = reviewFinding(v.plain)
+	// Precedence: detail, then description, explanation, body; the first
+	// non-blank string wins.
+	for _, alt := range []json.RawMessage{v.Description, v.Explanation, v.Body} {
+		var s string
+		if strings.TrimSpace(f.Detail) == "" && json.Unmarshal(alt, &s) == nil {
+			f.Detail = s
+		}
+	}
+	return nil
+}
+
+// noDetail is Vornik's text for a kept finding the model gave no
+// explanation (GitHub #1078): a finding is never posted as a bare title.
+const noDetail = "No explanation was produced for this finding."
+
 // groundResult is what grounding kept and why it dropped the rest.
 type groundResult struct {
 	Kept       []reviewFinding
 	Ungrounded int // the cited file:line is not an added line
 	Echoed     int // the text holds a secret-shaped value
+	NoDetail   int // kept with noDetail in place of an empty explanation
 }
 
 // groundFindings drops a finding whose file:line is not an added line of the
@@ -37,12 +72,21 @@ func groundFindings(fs []reviewFinding, added addedLines, d secrets.Detector) gr
 			r.Ungrounded++
 			continue
 		}
-		// #838: one scan, over every model field the finding publishes (the
+		// GitHub #1078: the placeholder goes in before the scan, so the scan
+		// covers every byte of the detail that is posted.
+		bare := strings.TrimSpace(f.Detail) == ""
+		if bare {
+			f.Detail = noDetail
+		}
+		// #838: one scan, over every field the finding publishes (the
 		// severity is written into its inline comment).
 		if d == nil || len(publicationFindings(d, f.Severity+"\n"+f.Title+"\n"+f.Detail)) > 0 {
 			r.Echoed++
 			forgeReviewRedactions.WithLabelValues("grounded").Inc() // review 82a3 L5
 			continue
+		}
+		if bare {
+			r.NoDetail++
 		}
 		r.Kept = append(r.Kept, f)
 	}
@@ -103,6 +147,14 @@ func renderGrounded(summary string, g groundResult, notRead []string) string {
 	var b strings.Builder
 	b.WriteString(strings.TrimSpace(summary))
 	b.WriteString("\n")
+	// GitHub #1078: the summary is the model's and is written before
+	// grounding, so it may name a dropped finding; the count below is
+	// Vornik's, of what is actually posted.
+	fmt.Fprintf(&b, "\nVornik posts %d findings, listed below.", len(g.Kept))
+	if dropped := g.Ungrounded + g.Echoed; dropped > 0 {
+		fmt.Fprintf(&b, " The summary above was written before %d findings were dropped; a finding it describes that is not listed here was not posted.", dropped)
+	}
+	b.WriteString("\n")
 	for _, sev := range []string{"blocker", "major", "minor", "nit"} {
 		var lines []string
 		for _, f := range g.Kept {
@@ -113,6 +165,9 @@ func renderGrounded(summary string, g groundResult, notRead []string) string {
 		if len(lines) > 0 {
 			b.WriteString("\n**" + strings.ToUpper(sev[:1]) + sev[1:] + "**\n" + strings.Join(lines, "\n") + "\n")
 		}
+	}
+	if g.NoDetail > 0 {
+		fmt.Fprintf(&b, "\n%d findings came without an explanation; Vornik posted them as named.\n", g.NoDetail)
 	}
 	if g.Ungrounded > 0 {
 		fmt.Fprintf(&b, "\nVornik dropped %d findings that cited lines outside the diff.\n", g.Ungrounded)

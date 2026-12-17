@@ -1,0 +1,42 @@
+{
+ "arm": "2026.12-qwen4-35b-qe-D-decider-xt",
+ "description": "D, three attempts, each a full pipeline, one chosen by cross-testing (Community)",
+ "study": "small-model agent quality, Qwen4-35B-A3B (2026-12); pre-registration 2026-12-12-qe-d-decider (directional)",
+ "build": "2026.12.2-157-ge9112b7f3",
+ "daemon_build": "e9112b7f31f5",
+ "harness_build": "e9112b7f31f5",
+ "harness_version": "14",
+ "started_on": "2026-12-12",
+ "model": "local/qwen4-35b (Qwen4-35B-A3B on QEngine; one RTX 3090 24 GB)",
+ "models_by_role": {
+  "analyst": "local/qwen4-35b",
+  "coder": "local/qwen4-35b",
+  "reviewer": "local/qwen4-35b",
+  "tester": "local/qwen4-35b"
+ },
+ "engine_fingerprint_sha256": "f86ef5789edede9cbf282780ee70888e6b8debc765a61d0b7dfead2f90473d44",
+ "gpu_power_cap_watts": 240,
+ "engine_load": "ran alone on the engine",
+ "task_set": "polyglot-go-python-v3 (137 measured tasks)",
+ "task_set_sha256": "d0f8e66e49ce252540effa6c7eade5a93a5c65b3f896c670e074a3be25d88e02",
+ "repeats": 2,
+ "context_policy": "tool_budget=enabled(0.25/0.5/1.0/2.0,max2.0);speed=declared(112/83,min0.5);optional_work=off(local/qwen4-35b);guidance=failure_playbooks+architect_priors+memory_hygiene+tool_budget+application_feedback+lift_eval",
+ "learning": "off",
+ "workflow": "dev-pipeline as a parent: three attempts, each the full pipeline plus its patch; a decide step in cross_test mode (no model) runs each attempt's code against the other attempts' tests and picks the winner; with no winner the task fails and the ordinary task retry runs three fresh attempts",
+ "runs": 274,
+ "tasks": 137,
+ "runs_completed": 268,
+ "completion_rate": 0.9781,
+ "runs_passed_hidden_tests": 155,
+ "hidden_test_pass_rate": 0.5657,
+ "runs_with_more_than_one_execution": 274,
+ "executions": 610,
+ "tokens_per_run": {
+  "source": "bench database: prompt plus completion tokens summed over each run's task tree (the parent and the attempts' child tasks), every one of the 610 executions in the measured journals",
+  "mean": 4942582,
+  "median": 3123862,
+  "note": "the journals record only the parent task's execution, so the harness rollup shows near-zero tokens, cost, minutes and tool calls for this arm; none of those journal figures is valid for D, and cost, minutes and tool calls are not published for D"
+ },
+ "parent_wall_clock_limit": "6h",
+ "deviation_lost_attempt": "one failed run of pg-go-change (repeat 1) was lost to a harness stop and re-run; the published figures use the re-run. Counting the lost run as failed instead: pass rate 0.562, completion rate 0.974; the comparisons are in the paired file"
+}

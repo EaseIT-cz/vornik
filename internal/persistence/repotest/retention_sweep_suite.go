@@ -51,6 +51,74 @@ func RunRetentionSweepSuite(t *testing.T, db *sql.DB, seedTime func(time.Time) a
 		f.t = t
 		f.companionOAuth()
 	})
+	t.Run("push configs: purged or settled tasks (#1127)", func(t *testing.T) {
+		f.t = t
+		f.pushConfigs()
+	})
+	t.Run("companion events: 7 days, retention floor; subscriptions kept (#1115)", func(t *testing.T) {
+		f.t = t
+		f.companionEvents()
+	})
+}
+
+// companionEvents pins the companion_events step (GitHub #1115, event-
+// subscriptions design section B): events older than 7 days are deleted, the
+// highest deleted id becomes companion_events_floor.retention_floor in the
+// same sweep, and companion_subscriptions is never age-swept, however old.
+func (f *retentionFixture) companionEvents() {
+	t := f.t
+	ctx := context.Background()
+	event := func(name string, at time.Time, keep bool) int64 {
+		subject := uniqueID(name)
+		f.seed("companion_events", "subject_id", subject, keep, `INSERT INTO companion_events
+			(kind, subject_id, state, project_id, created_at) VALUES ('run', $1, 'completed', 'proj-events', $2)`,
+			subject, f.seedTime(at))
+		var id int64
+		if err := f.db.QueryRowContext(ctx, `SELECT id FROM companion_events WHERE subject_id = $1`, subject).Scan(&id); err != nil {
+			t.Fatalf("read seeded event id: %v", err)
+		}
+		return id
+	}
+	// Seeded oldest first: ids follow write order, as Record's lock makes them.
+	event("ce-30d", f.daysAgo(30), false)
+	oldest := event("ce-8d", f.daysAgo(8), false)
+	kept := event("ce-1d", f.daysAgo(1), true)
+
+	key := uniqueID("ret-sub-key")
+	if _, err := f.db.ExecContext(ctx, `INSERT INTO api_keys (id, project_id, name, key_hash, key_prefix, created_at)
+		VALUES ($1, 'proj-events', 'companion', $2, 'sk-vornik-x', $3)`, key, uniqueID("hash"), f.seedTime(f.daysAgo(100))); err != nil {
+		t.Fatalf("seed api_keys: %v", err)
+	}
+	f.seed("companion_subscriptions", "api_key_id", key, true, `INSERT INTO companion_subscriptions
+		(api_key_id, url, kinds, cursor, state, created_at, failing_since)
+		VALUES ($1, 'https://hooks.example/e', '["run"]', 0, 'disabled', $2, $2)`, key, f.seedTime(f.daysAgo(60)))
+
+	floor := func() int64 {
+		var v int64
+		if err := f.db.QueryRowContext(ctx,
+			`SELECT COALESCE((SELECT retention_floor FROM companion_events_floor WHERE id = 1), 0)`).Scan(&v); err != nil {
+			t.Fatalf("read floor: %v", err)
+		}
+		return v
+	}
+	before := floor()
+	if _, err := f.sweeper().PreviewGlobal(ctx, retention.GlobalPolicy{}); err != nil {
+		t.Errorf("PreviewGlobal: %v", err)
+	}
+	if got := floor(); got != before {
+		t.Errorf("preview moved the floor %d -> %d", before, got)
+	}
+	counts, err := f.sweeper().SweepGlobal(ctx, retention.GlobalPolicy{})
+	if err != nil {
+		t.Errorf("SweepGlobal: %v", err)
+	}
+	if counts.CompanionEvents < 2 {
+		t.Errorf("companion events removed = %d, want at least the 2 seeded over 7 days old", counts.CompanionEvents)
+	}
+	if got := floor(); got < oldest || got >= kept {
+		t.Errorf("retention_floor = %d, want the highest deleted id (>= %d, < the kept event's %d)", got, oldest, kept)
+	}
+	f.verify()
 }
 
 type retentionFixture struct {
@@ -466,4 +534,130 @@ func (f *retentionFixture) companionOAuth() {
 			counts.OAuthCodes, counts.OAuthTokens, counts.OAuthClients, counts.OAuthDeviceCodes)
 	}
 	f.verify()
+}
+
+// pushConfigs pins the a2a_push_configs step (GitHub #1127, retention design
+// amendment 2026-12-16): a push target and its bearer token go 7 days after
+// the task is purged, or after the task and every broker action of it
+// settled. Before the fix nothing deleted these rows, so every "goes" row
+// below survived the sweep. Each "stays" row is kept by exactly one term of
+// retention's pushConfigSettledWhere, so deleting any single term makes that
+// row's keep expectation fail in f.verify(), which asserts every seeded row's
+// presence matches its keep flag.
+// pushGraceDays mirrors retention's pushConfigGraceDays (unexported).
+const pushGraceDays = 7
+
+func (f *retentionFixture) pushConfigs() {
+	t := f.t
+	ctx := context.Background()
+	project := uniqueID("ret-push")
+	task := func(name, status string, updated time.Time) string {
+		id := uniqueID(name)
+		if _, err := f.db.ExecContext(ctx, `INSERT INTO tasks (id, project_id, status, payload, created_at, updated_at)
+			VALUES ($1, $2, $3, '{}', $4, $4)`, id, project, status, f.seedTime(updated)); err != nil {
+			t.Fatalf("seed tasks: %v", err)
+		}
+		return id
+	}
+	action := func(taskID, status string, decided, executed any, expires time.Time) {
+		if _, err := f.db.ExecContext(ctx, `INSERT INTO broker_actions
+			(action_id, project_id, task_id, workflow_id, action_kind, tool, args_json, args_sha256, status,
+			 created_at, expires_at, decided_at, executed_at)
+			VALUES ($1, $2, $3, 'wf', $4, 'gmail_send', $5, 'sha', $6, $7, $8, $9, $10)`,
+			uniqueID("act"), project, taskID, uniqueID("kind"), []byte("{}"), status,
+			f.seedTime(f.daysAgo(40)), f.seedTime(expires), decided, executed); err != nil {
+			t.Fatalf("seed broker_actions: %v", err)
+		}
+	}
+	config := func(taskID string, created time.Time, keep bool) {
+		f.seed("a2a_push_configs", "task_id", taskID, keep, `INSERT INTO a2a_push_configs
+			(task_id, url, token, created_at) VALUES ($1, 'https://hooks.example/p', 'bearer-x', $2)`,
+			taskID, f.seedTime(created))
+	}
+	// The exact count below holds only because f.now is pinned in the past:
+	// rows other tests write at the real time are then never old enough.
+	if !f.now.Before(time.Now().AddDate(0, 0, -pushGraceDays)) {
+		t.Fatalf("f.now %v is not pinned at least %d days in the past", f.now, pushGraceDays)
+	}
+	old := f.daysAgo(40)
+	at := func(d int) any { return f.seedTime(f.daysAgo(d)) }
+
+	// The task row is already gone: the config goes once it is 7 days old.
+	// A 6-day-old config stays, because the writer that creates the task and
+	// the config may not have committed yet.
+	config(uniqueID("pc-purged-old"), f.daysAgo(8), false)
+	config(uniqueID("pc-purged-young"), f.daysAgo(6), true)
+
+	// Goes: a task ended 8 days ago with no actions.
+	config(task("pt-done", "COMPLETED", f.daysAgo(8)), old, false)
+	// Goes: ...with an action executed 8 days ago.
+	settled := task("pt-done-executed", "COMPLETED", f.daysAgo(8))
+	action(settled, "executed", at(9), at(8), f.daysAgo(30))
+	config(settled, old, false)
+	// Goes: ...with one action in each other final status, every timestamp
+	// old. The status CHECK on both drivers refuses a misspelt status, so
+	// this row also pins the vocabulary the predicate names.
+	final := task("pt-done-final", "FAILED", f.daysAgo(30))
+	for _, st := range []string{"failed", "rejected", "expired", "discarded", "proposal_missing", "proposal_invalid"} {
+		action(final, st, at(31), nil, f.daysAgo(30))
+	}
+	config(final, old, false)
+
+	f.pushConfigsKept(task, action, config, old, at)
+
+	if _, err := f.sweeper().PreviewGlobal(ctx, retention.GlobalPolicy{}); err != nil {
+		t.Errorf("PreviewGlobal: %v", err)
+	}
+	for _, r := range f.expect {
+		var n int
+		if err := f.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+r.table+` WHERE `+r.idCol+` = $1`, r.id).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("preview removed %s %s (n=%d, err=%v)", r.table, r.id, n, err)
+		}
+	}
+	counts, err := f.sweeper().SweepGlobal(ctx, retention.GlobalPolicy{})
+	if err != nil {
+		t.Errorf("SweepGlobal: %v", err)
+	}
+	if counts.A2APushConfigs != 4 {
+		t.Errorf("push configs removed = %d, want the 4 seeded above (pc-purged-old, pt-done, pt-done-executed, pt-done-final)", counts.A2APushConfigs)
+	}
+	f.verify()
+}
+
+// pushConfigsKept seeds the rows the sweep must keep, each kept by one term
+// of pushConfigSettledWhere (split from pushConfigs for length).
+func (f *retentionFixture) pushConfigsKept(task func(string, string, time.Time) string,
+	action func(string, string, any, any, time.Time), config func(string, time.Time, bool),
+	old time.Time, at func(int) any) {
+	// Stays, one reason each: a task ended 30 days ago whose only action is
+	// in a non-final status, every timestamp old.
+	for _, st := range []string{"staged", "pending", "approved", "executing", "unknown"} {
+		id := task("pt-open-"+st, "COMPLETED", f.daysAgo(30))
+		action(id, st, nil, nil, f.daysAgo(29))
+		config(id, old, true)
+	}
+	// Stays: a final action decided 3 days ago (decided_at alone).
+	decided := task("pt-recent-decided", "COMPLETED", f.daysAgo(30))
+	action(decided, "rejected", at(3), nil, f.daysAgo(29))
+	config(decided, old, true)
+	// Stays: an action executed 6 days ago (executed_at alone).
+	executed := task("pt-recent-executed", "COMPLETED", f.daysAgo(20))
+	action(executed, "executed", at(8), at(6), f.daysAgo(10))
+	config(executed, old, true)
+	// Stays: an action expired 3 days ago (expires_at alone; an expiry
+	// writes no other timestamp).
+	expired := task("pt-recent-expired", "COMPLETED", f.daysAgo(30))
+	action(expired, "expired", nil, nil, f.daysAgo(3))
+	config(expired, old, true)
+	// Stays: a final action whose expires_at is 3 days ago (the expires_at
+	// term applies to every status, so it only ever keeps a row longer).
+	rejectedLate := task("pt-recent-expires-final", "COMPLETED", f.daysAgo(30))
+	action(rejectedLate, "rejected", at(31), nil, f.daysAgo(3))
+	config(rejectedLate, old, true)
+	// Stays: a settled task whose config was set again 6 days ago.
+	config(task("pt-config-reset", "COMPLETED", f.daysAgo(30)), f.daysAgo(6), true)
+	// Stays: a task ended 6 days ago.
+	config(task("pt-done-young", "CANCELLED", f.daysAgo(6)), old, true)
+	// Stays: a task still running after 30 days.
+	config(task("pt-running", "RUNNING", f.daysAgo(30)), old, true)
 }

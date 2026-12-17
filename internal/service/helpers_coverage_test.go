@@ -146,10 +146,11 @@ func TestSteeringMux_FansOut(t *testing.T) {
 }
 
 func TestCombinedSteeringNotifier_NoneWired(t *testing.T) {
-	// A bare container has no steering/operator/a2a sinks → nil.
+	// A bare container has no steering/operator/a2a sinks; only the
+	// companion push sink, which decides at call time (#1114), remains.
 	c := &Container{Logger: zerolog.Nop()}
-	if n := c.combinedSteeringNotifier(); n != nil {
-		t.Errorf("no sinks wired must yield nil, got %T", n)
+	if n, ok := c.combinedSteeringNotifier().(companionPushSteeringSink); !ok {
+		t.Errorf("with nothing else wired the notifier is the companion push sink, got %T", n)
 	}
 }
 

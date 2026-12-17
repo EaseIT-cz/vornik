@@ -270,7 +270,9 @@ func (s *Server) handleProjectKeysAction(r *http.Request, data *ProjectKeysData,
 			keysActor(r),
 			time.Now().UTC(),
 		)
-		if err := s.apiKeyRepo.Create(r.Context(), fresh); err != nil {
+		// GitHub #1115 stage 3: the event subscription moves to fresh in
+		// the same transaction, before the old key's revoke would delete it.
+		if err := persistence.CreateRotatedKey(r.Context(), s.apiKeyRepo, fresh, prior.ID); err != nil {
 			data.Error = "failed to mint rotated key: " + err.Error()
 			return
 		}

@@ -90,11 +90,19 @@ func ChangedFiles(patch []byte) []string {
 	return out
 }
 
+// patchScanner splits patch into lines. Its longest line may be the whole
+// patch, so no line ends the scan early: a stop at a long line used to hide
+// every file after it from Tampered (GitHub #1108).
+func patchScanner(patch []byte) *bufio.Scanner {
+	sc := bufio.NewScanner(bytes.NewReader(patch))
+	sc.Buffer(make([]byte, 0, 64*1024), max(64*1024, len(patch)+1))
+	return sc
+}
+
 // ChangedLines counts added and removed lines, not the file headers.
 func ChangedLines(patch []byte) int {
 	n := 0
-	sc := bufio.NewScanner(bytes.NewReader(patch))
-	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	sc := patchScanner(patch)
 	for sc.Scan() {
 		line := sc.Text()
 		if strings.HasPrefix(line, "+++ ") || strings.HasPrefix(line, "--- ") {
@@ -110,6 +118,12 @@ func ChangedLines(patch []byte) int {
 // Tampered reports the first changed file that matches a protected glob, or
 // that the command names (design §2.2 step 0): adding, editing or deleting
 // any of them refuses the candidate.
+//
+// The protected globs are the guard. The command rule is a backstop that
+// sees only path-shaped words of the command text: a compound or indirect
+// command (`make check`, `sh -c '...'`, `$(...)`, a script that runs other
+// files) names nothing it can see, so a file such a command runs is
+// protected only if a glob covers it (GitHub #1108 item 1).
 func Tampered(files, protected []string, command string) (string, bool) {
 	named := map[string]bool{}
 	for _, tok := range strings.Fields(command) {

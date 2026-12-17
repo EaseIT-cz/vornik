@@ -532,6 +532,8 @@ var wipeValueOverrides = map[string]any{
 	"companion_oauth_tokens.kind":         "access",
 	"companion_oauth_device_codes.status": "pending", // its CHECK (GitHub #1024)
 	"memory_chunk_provenance.state":       "unverified",
+	"companion_events.kind":               "run", // its CHECK (GitHub #1115)
+	"companion_subscriptions.state":       "active",
 }
 
 type wipeFK struct {

@@ -450,6 +450,9 @@ func (c *Config) Validate() error {
 	if err := c.validateDatabase(); err != nil {
 		return err
 	}
+	if err := c.validateInstanceRole(); err != nil {
+		return err
+	}
 	if err := c.validateModelSampling(); err != nil {
 		return err
 	}

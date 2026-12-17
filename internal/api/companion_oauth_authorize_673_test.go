@@ -387,7 +387,8 @@ func TestOAuthAuthorize673_EnterpriseConnectsTheMembersOwnKey(t *testing.T) {
 			!strings.Contains(page.Body.String(), "proj-m") || !strings.Contains(page.Body.String(), "companion-research-gather") {
 			t.Fatalf("consent page: %d %s", page.Code, page.Body.String())
 		}
-		q := codeFrom673(t, b.post(url.Values{"flow": {flow}, "decision": {"approve"}}, origin673))
+		hash := entryHashField.FindStringSubmatch(page.Body.String())[1] // #1108 item 7: the mint needs it
+		q := codeFrom673(t, b.post(url.Values{"flow": {flow}, "decision": {"approve"}, "entry_hash": {hash}}, origin673))
 		tok := e.exchange(client, q.Get("code"))
 		at, err := e.repo.ActiveOAuthAccessToken(context.Background(), auth.HashOAuthToken(decode673(t, tok)["access_token"].(string)), time.Now())
 		if err != nil || at.UserID != "alice" {
@@ -423,13 +424,15 @@ func TestOAuthAuthorize673_EnterpriseConnectsTheMembersOwnKey(t *testing.T) {
 func TestOAuthAuthorize673_ConcurrentApprovalsMintOneKey(t *testing.T) {
 	e, ids := newEnterpriseEnv673(t)
 	who := &oauthMember{userID: "alice", display: "Member alice", projects: []string{"proj-m"}}
+	o, _ := e.s.oauthState()
+	hash := memberEntryHash(findMemberEntry(offeredMemberEntries(o, who), "proj-m"))
 	var wg sync.WaitGroup
 	got := make([]string, 6)
 	for i := range got {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			k, err := e.s.connectorKeyFor(context.Background(), who, "proj-m", "", "")
+			k, err := e.s.connectorKeyFor(context.Background(), who, "proj-m", "", hash)
 			if err != nil {
 				t.Error(err)
 			}

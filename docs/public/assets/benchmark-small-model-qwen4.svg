@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 436" width="720" height="436" role="img" aria-label="Hidden tests passed against tokens per run, Qwen4-35B-A3B on one RTX 3090, 274 runs per arm. A, Baseline (Enterprise features off): 51.8% (95% CI 44.0 to 59.7) at 1.34M tokens. B, Instincts (Enterprise): 54.0% (46.4 to 61.6) at 1.22M. C, Three attempts (Community): 56.6% (48.8 to 64.3) at 4.94M. No hidden-test difference clears the pre-registered test; B used 24.7% of C's tokens.">
+  <style>
+    .surface { fill: #fcfcfb; } .ink { fill: #0b0b0b; } .ink2 { fill: #52514e; }
+    .grid { stroke: #e4e3df; stroke-width: 1; } .axis { stroke: #8a8984; stroke-width: 1.5; }
+    .s1 { fill: #2a78d6; } .s2 { fill: #eb6834; } .base { fill: #6f6e69; }
+    .l1 { stroke: #2a78d6; } .l2 { stroke: #eb6834; } .lb { stroke: #6f6e69; }
+    .ring { stroke: #fcfcfb; stroke-width: 2; }
+    @media (prefers-color-scheme: dark) {
+      .surface { fill: #1a1a19; } .ink { fill: #f0efec; } .ink2 { fill: #c3c2b7; }
+      .grid { stroke: #383835; } .s1 { fill: #3987e5; } .s2 { fill: #d95926; } .base { fill: #a3a29b; }
+      .l1 { stroke: #3987e5; } .l2 { stroke: #d95926; } .lb { stroke: #a3a29b; } .ring { stroke: #1a1a19; }
+    }
+    text { font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif; font-size: 13px; } .small { font-size: 12px; } .head { font-size: 14px; font-weight: 600; }
+  </style>
+  <rect class="surface" width="720" height="436" rx="6"/>
+  <text class="ink head" x="20" y="28">Hidden tests passed against tokens per run: Qwen4-35B-A3B, 274 runs per arm</text>
+  <text class="ink2 small" x="20" y="48">Dot: % of runs whose code passed the hidden tests. Whisker: 95% confidence interval, by task.</text>
+  <line class="grid" x1="90" x2="680" y1="330.0" y2="330.0"/><text class="ink2 small" x="82" y="334.0" text-anchor="end">40%</text>
+  <line class="grid" x1="90" x2="680" y1="288.3" y2="288.3"/><text class="ink2 small" x="82" y="292.3" text-anchor="end">45%</text>
+  <line class="grid" x1="90" x2="680" y1="246.7" y2="246.7"/><text class="ink2 small" x="82" y="250.7" text-anchor="end">50%</text>
+  <line class="grid" x1="90" x2="680" y1="205.0" y2="205.0"/><text class="ink2 small" x="82" y="209.0" text-anchor="end">55%</text>
+  <line class="grid" x1="90" x2="680" y1="163.3" y2="163.3"/><text class="ink2 small" x="82" y="167.3" text-anchor="end">60%</text>
+  <line class="grid" x1="90" x2="680" y1="121.7" y2="121.7"/><text class="ink2 small" x="82" y="125.7" text-anchor="end">65%</text>
+  <line class="grid" x1="90" x2="680" y1="80.0" y2="80.0"/><text class="ink2 small" x="82" y="84.0" text-anchor="end">70%</text>
+  <text class="ink2 small" x="90.0" y="348" text-anchor="middle">0</text>
+  <text class="ink2 small" x="197.3" y="348" text-anchor="middle">1M</text>
+  <text class="ink2 small" x="304.5" y="348" text-anchor="middle">2M</text>
+  <text class="ink2 small" x="411.8" y="348" text-anchor="middle">3M</text>
+  <text class="ink2 small" x="519.1" y="348" text-anchor="middle">4M</text>
+  <text class="ink2 small" x="626.4" y="348" text-anchor="middle">5M</text>
+  <line class="axis" x1="90" x2="680" y1="330" y2="330"/>
+  <text class="ink2" x="385.0" y="370" text-anchor="middle">Tokens per run, mean, every execution counted</text>
+  <!-- A Baseline: 1.338M tokens, 51.8% (CI 44.0 to 59.7) -->
+  <line class="lb" stroke-width="2" x1="233.5" x2="233.5" y1="296.7" y2="165.8"/>
+  <line class="lb" stroke-width="2" x1="228.5" x2="238.5" y1="296.7" y2="296.7"/>
+  <line class="lb" stroke-width="2" x1="228.5" x2="238.5" y1="165.8" y2="165.8"/>
+  <circle class="base ring" cx="233.5" cy="231.7" r="7"/>
+  <text class="ink" x="247.5" y="229.7" text-anchor="start"><tspan font-weight="600">A Baseline</tspan> 51.8%</text>
+  <text class="ink2 small" x="247.5" y="245.7" text-anchor="start">Enterprise features off, 1.34M tokens</text>
+  <!-- B Instincts: 1.223M tokens, 54.0% (CI 46.4 to 61.6) -->
+  <line class="l1" stroke-width="2" x1="221.2" x2="221.2" y1="276.7" y2="150.0"/>
+  <line class="l1" stroke-width="2" x1="216.2" x2="226.2" y1="276.7" y2="276.7"/>
+  <line class="l1" stroke-width="2" x1="216.2" x2="226.2" y1="150.0" y2="150.0"/>
+  <circle class="s1 ring" cx="221.2" cy="213.3" r="7"/>
+  <text class="ink" x="207.2" y="211.3" text-anchor="end"><tspan font-weight="600">B Instincts</tspan> 54.0%</text>
+  <text class="ink2 small" x="207.2" y="227.3" text-anchor="end">Enterprise, 1.22M tokens</text>
+  <!-- C Three attempts: 4.943M tokens, 56.6% (CI 48.8 to 64.3) -->
+  <line class="l2" stroke-width="2" x1="620.2" x2="620.2" y1="256.7" y2="127.5"/>
+  <line class="l2" stroke-width="2" x1="615.2" x2="625.2" y1="256.7" y2="256.7"/>
+  <line class="l2" stroke-width="2" x1="615.2" x2="625.2" y1="127.5" y2="127.5"/>
+  <circle class="s2 ring" cx="620.2" cy="191.7" r="7"/>
+  <text class="ink" x="606.2" y="189.7" text-anchor="end"><tspan font-weight="600">C Three attempts</tspan> 56.6%</text>
+  <text class="ink2 small" x="606.2" y="205.7" text-anchor="end">Community, 4.94M tokens</text>
+  <text class="ink2 small" x="20" y="394">The y axis starts at 40%. No hidden-test difference clears the pre-registered test.</text>
+  <text class="ink2 small" x="20" y="410">B used 24.7% of C's tokens per run, and fewer tokens than A on 85 of 137 tasks (sign test p 0.006; not pre-registered).</text>
+  <text class="ink2 small" x="20" y="426">C completes significantly more tasks: 97.8% of runs against A's 92.7% (sign test p 0.0044).</text>
+</svg>

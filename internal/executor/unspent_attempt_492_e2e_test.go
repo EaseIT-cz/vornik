@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -30,57 +32,9 @@ import (
 // runs exactly one container and completes.
 func TestHeldRetries492_RejectedAttemptsKeepTheirBudget(t *testing.T) {
 	ctx := context.Background()
-	clock := &stepClock{t: time.Date(2026, 11, 8, 9, 0, 0, 0, time.UTC)}
 	const cooldown = 30 * time.Second
-
-	reg := agenthealth.NewRegistry(agenthealth.Config{
-		Health:  chat.HealthConfig{Window: time.Minute, MinSamples: 3, FailureRate: 0.5, OpenCooldown: cooldown},
-		Enabled: true,
-		Now:     clock.Now,
-	})
-	for i := 0; i < 3; i++ {
-		reg.Record("m1", false, errors.New("PROVIDER_ERROR: upstream provider returned an error"))
-	}
-	permitted, _, _ := reg.Gate("m1")
-	require.False(t, permitted, "setup: the model's circuit must be open")
-
-	db := sqlitetest.File(t, "unspent492.db")
-	tasks := sqlite.NewTaskRepository(db.DB)
-	execs := sqlite.NewExecutionRepository(db.DB)
-
-	rt := NewMockRuntime()
-	rt.outputJSON = `{"status":"COMPLETED","message":"done"}`
-	// Warnings go to t.Log, so a failure names its path: the put-back
-	// warning, or its absence (GitHub #1055).
-	testLog := zerolog.New(zerolog.NewTestWriter(t)).Level(zerolog.WarnLevel)
-	e := NewWithOptions(rt, execs, &stubArtifactRepo{}, tasks, nil, WithAgentHealth(reg), WithLogger(testLog))
-	e.config.RetryDelay = 0
-	e.SetWorkflowResolver(&MockWorkflowResolver{
-		projects: map[string]*registry.Project{"p1": {ID: "p1", SwarmID: "s1", DefaultWorkflowID: "wf1"}},
-		swarms: map[string]*registry.Swarm{"s1": {ID: "s1", Roles: []registry.SwarmRole{
-			{Name: "worker", Model: "m1", Runtime: registry.SwarmRoleRuntime{Image: "test-image:latest"}}}}},
-		workflows: map[string]*registry.Workflow{"wf1": {
-			ID: "wf1", Entrypoint: "work",
-			Steps:     map[string]registry.WorkflowStep{"work": {Type: "agent", Role: "worker", OnSuccess: "done"}},
-			Terminals: map[string]registry.WorkflowTerminal{"done": {Status: "COMPLETED"}},
-		}},
-	})
-	t.Cleanup(func() { _ = e.Stop(context.Background()) })
-
 	ids := []string{"task_492_a", "task_492_b", "task_492_c"}
-	now := time.Now().UTC()
-	for _, id := range ids {
-		require.NoError(t, tasks.Create(ctx, &persistence.Task{
-			ID: id, ProjectID: "p1", Status: persistence.TaskStatusQueued, Attempt: 1, MaxAttempts: 1,
-			Payload: []byte(`{"context":{"prompt":"do the thing"}}`), CreatedAt: now, UpdatedAt: now,
-		}))
-	}
-
-	sched := scheduler.NewWithOptions(tasks, &scheduler.Config{
-		PollInterval: 5 * time.Millisecond, LeaseDurationSeconds: 60,
-	}, scheduler.WithExecutor(e), scheduler.WithExecutionRepository(execs), scheduler.WithClock(clock.Now), scheduler.WithLogger(testLog))
-	require.NoError(t, sched.Start())
-	t.Cleanup(func() { _ = sched.Stop() })
+	clock, tasks, execs, rt, sched := newHeld492Rig(t, cooldown, ids, nil)
 
 	// Each task's only attempt is rejected by the open circuit. Before the
 	// fix that ended it FAILED; it must be QUEUED, held, attempt unchanged.
@@ -151,6 +105,137 @@ func TestHeldRetries492_RejectedAttemptsKeepTheirBudget(t *testing.T) {
 		assert.Equal(t, 1, got.Attempt, fmt.Sprintf("%s: no reject may spend the only attempt", id))
 	}
 	assert.Equal(t, len(ids), rt.StartCalls(), "each task ran exactly one container; the rejects ran none")
+}
+
+// newHeld492Rig is the #492 executor-e2e rig: the real executor and
+// scheduler over SQLite, the container runtime mocked, model m1's circuit
+// open, and one QUEUED task on its last attempt per id. wrap, when given,
+// wraps the repository the scheduler (only) writes through: the seam that
+// makes a scheduler write fail on cue (GitHub #1055).
+func newHeld492Rig(t *testing.T, cooldown time.Duration, ids []string,
+	wrap func(*sqlite.TaskRepository) scheduler.TaskRepository,
+) (*stepClock, *sqlite.TaskRepository, *sqlite.ExecutionRepository, *MockRuntime, *scheduler.Scheduler) {
+	t.Helper()
+	ctx := context.Background()
+	clock := &stepClock{t: time.Date(2026, 11, 8, 9, 0, 0, 0, time.UTC)}
+
+	reg := agenthealth.NewRegistry(agenthealth.Config{
+		Health:  chat.HealthConfig{Window: time.Minute, MinSamples: 3, FailureRate: 0.5, OpenCooldown: cooldown},
+		Enabled: true,
+		Now:     clock.Now,
+	})
+	for i := 0; i < 3; i++ {
+		reg.Record("m1", false, errors.New("PROVIDER_ERROR: upstream provider returned an error"))
+	}
+	permitted, _, _ := reg.Gate("m1")
+	require.False(t, permitted, "setup: the model's circuit must be open")
+
+	db := sqlitetest.File(t, "unspent492.db")
+	tasks := sqlite.NewTaskRepository(db.DB)
+	execs := sqlite.NewExecutionRepository(db.DB)
+
+	rt := NewMockRuntime()
+	rt.outputJSON = `{"status":"COMPLETED","message":"done"}`
+	// Warnings go to t.Log, so a failure names its path: the put-back
+	// warning, or its absence (GitHub #1055).
+	testLog := zerolog.New(zerolog.NewTestWriter(t)).Level(zerolog.WarnLevel)
+	e := NewWithOptions(rt, execs, &stubArtifactRepo{}, tasks, nil, WithAgentHealth(reg), WithLogger(testLog))
+	e.config.RetryDelay = 0
+	e.SetWorkflowResolver(&MockWorkflowResolver{
+		projects: map[string]*registry.Project{"p1": {ID: "p1", SwarmID: "s1", DefaultWorkflowID: "wf1"}},
+		swarms: map[string]*registry.Swarm{"s1": {ID: "s1", Roles: []registry.SwarmRole{
+			{Name: "worker", Model: "m1", Runtime: registry.SwarmRoleRuntime{Image: "test-image:latest"}}}}},
+		workflows: map[string]*registry.Workflow{"wf1": {
+			ID: "wf1", Entrypoint: "work",
+			Steps:     map[string]registry.WorkflowStep{"work": {Type: "agent", Role: "worker", OnSuccess: "done"}},
+			Terminals: map[string]registry.WorkflowTerminal{"done": {Status: "COMPLETED"}},
+		}},
+	})
+	t.Cleanup(func() { _ = e.Stop(context.Background()) })
+
+	now := time.Now().UTC()
+	for _, id := range ids {
+		require.NoError(t, tasks.Create(ctx, &persistence.Task{
+			ID: id, ProjectID: "p1", Status: persistence.TaskStatusQueued, Attempt: 1, MaxAttempts: 1,
+			Payload: []byte(`{"context":{"prompt":"do the thing"}}`), CreatedAt: now, UpdatedAt: now,
+		}))
+	}
+
+	var schedRepo scheduler.TaskRepository = tasks
+	if wrap != nil {
+		schedRepo = wrap(tasks)
+	}
+	sched := scheduler.NewWithOptions(schedRepo, &scheduler.Config{
+		PollInterval: 5 * time.Millisecond, LeaseDurationSeconds: 60,
+	}, scheduler.WithExecutor(e), scheduler.WithExecutionRepository(execs), scheduler.WithClock(clock.Now), scheduler.WithLogger(testLog))
+	require.NoError(t, sched.Start())
+	t.Cleanup(func() { _ = sched.Stop() })
+	return clock, tasks, execs, rt, sched
+}
+
+// busyReleaseRepo is the scheduler's repository with one seam: the first
+// `fails` releases of failTaskID to QUEUED return SQLite's busy error, the
+// write error the batch-16 gate's load produced (GitHub #1055).
+type busyReleaseRepo struct {
+	*sqlite.TaskRepository
+	failTaskID string
+	fails      int
+
+	mu     sync.Mutex
+	failed int
+}
+
+func (r *busyReleaseRepo) ReleaseLease(ctx context.Context, taskID, leaseID string, st persistence.TaskStatus, opts persistence.ReleaseOptions) error {
+	r.mu.Lock()
+	fail := taskID == r.failTaskID && st == persistence.TaskStatusQueued && r.failed < r.fails
+	if fail {
+		r.failed++
+	}
+	r.mu.Unlock()
+	if fail {
+		return errors.New("database is locked (5) (SQLITE_BUSY)")
+	}
+	return r.TaskRepository.ReleaseLease(ctx, taskID, leaseID, st, opts)
+}
+
+// GitHub #1055, lead 2. Found at executor-e2e: batch 16's make test
+// (2026-12-07, under load) left task_492_a LEASED for the whole 60 s lease,
+// attempt 1, one execution, its error the bare MODEL_UNHEALTHY text. That
+// text is what the executor's handleFailure writes; the "step work:" prefix
+// b and c had is added only by the scheduler's release of the failed attempt
+// (taskFailed, via nonTerminalDetail). So a's release never landed: one write
+// error there left the lease in place, logged nowhere, until lease recovery.
+// The seam fails that release once, deterministically; the task must be back
+// QUEUED, prefixed, attempt unspent, well inside the lease.
+func TestHeldRetries492_FailedAttemptReleaseRetried_1055(t *testing.T) {
+	ctx := context.Background()
+	ids := []string{"task_492_a"}
+	busy := &busyReleaseRepo{failTaskID: "task_492_a", fails: 1}
+	_, tasks, execs, rt, _ := newHeld492Rig(t, 30*time.Second, ids, func(r *sqlite.TaskRepository) scheduler.TaskRepository {
+		busy.TaskRepository = r
+		return busy
+	})
+
+	// 10 s against a 60 s lease: without the retry only lease recovery could
+	// requeue the task, and not before the lease ends.
+	released := assert.Eventually(t, func() bool {
+		got, err := tasks.Get(ctx, "task_492_a")
+		require.NoError(t, err)
+		return got.Status == persistence.TaskStatusQueued && countExecutions(t, execs, "task_492_a") >= 1
+	}, 10*time.Second, 2*time.Millisecond, "the failed attempt's release never landed")
+	if !released {
+		logTaskStates1011(t, tasks, execs, ids, nil)
+		t.FailNow()
+	}
+	got, err := tasks.Get(ctx, "task_492_a")
+	require.NoError(t, err)
+	assert.True(t, strings.HasPrefix(strDeref(got.LastError), "step work: MODEL_UNHEALTHY"),
+		"the stored error is the scheduler release's, not handleFailure's: %q", strDeref(got.LastError))
+	assert.Equal(t, 1, got.Attempt, "the reject must not spend the only attempt")
+	busy.mu.Lock()
+	assert.Equal(t, 1, busy.failed, "the seam must have failed the release once")
+	busy.mu.Unlock()
+	assert.Equal(t, 0, rt.StartCalls(), "the open circuit admits no container")
 }
 
 func allTerminal(t *testing.T, tasks *sqlite.TaskRepository, ids []string) bool {

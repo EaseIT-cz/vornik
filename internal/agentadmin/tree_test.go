@@ -17,6 +17,8 @@ import (
 // applies a change's ops the way the apply engine would, and rebuilds State
 // through the registry's own parsers, the way the live daemon does.
 type tree struct {
+	// pushOff turns the daemon's companion push off (#1114 part 3).
+	pushOff   bool
 	t         *testing.T
 	ns        string
 	r         *Renderer
@@ -90,7 +92,7 @@ func (tr *tree) state() *State {
 		Namespace: tr.ns, DefaultBudgetUSD: 2, CeilingUSD: tr.ceiling, AgentImage: "ghcr.io/easeit-cz/vornik-agent:latest",
 		Projects: map[string]*ProjectState{}, Workflows: map[string]*WorkflowState{},
 		FileHashes: map[string]string{}, Locked: map[string]bool{}, Approvals: tr.approvals, Advertised: tr.advert, AdvertisedReads: tr.advertisedReads(), ListFailed: tr.listFailed,
-		WritesOn: !tr.writesOff, models: tr.models, ApprovedDestinations: tr.destinations, CredentialSet: tr.credentialSet,
+		WritesOn: !tr.writesOff, PushOn: !tr.pushOff, models: tr.models, ApprovedDestinations: tr.destinations, CredentialSet: tr.credentialSet,
 		// The config defaults (§6.9); tr.agentTokens is the agent LLM's max_tokens.
 		MaxConcurrentTasksCap: 2, MaxRoleTokensCap: 32768, MaxRoleToolIterationsCap: 120, AgentMaxTokens: tr.agentTokens,
 		PrivateHosts: tr.privateHosts,

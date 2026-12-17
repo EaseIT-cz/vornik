@@ -63,7 +63,7 @@ func TestScheduleCheckpointFollowUp_HappyPath(t *testing.T) {
 	}
 	repo.AddTask(parent)
 
-	childID, err := e.scheduleCheckpointFollowUp(context.Background(), parent, "implement", "tool iteration cap reached (50 iterations)")
+	childID, err := e.scheduleCheckpointFollowUp(context.Background(), parent, "", "implement", "tool iteration cap reached (50 iterations)")
 	require.NoError(t, err)
 	require.NotEmpty(t, childID)
 
@@ -91,7 +91,7 @@ func TestScheduleCheckpointFollowUp_HappyPath(t *testing.T) {
 
 func TestScheduleCheckpointFollowUp_NilParent(t *testing.T) {
 	e := makeExecutorForCheckpointTests(NewMockTaskRepo())
-	_, err := e.scheduleCheckpointFollowUp(context.Background(), nil, "x", "y")
+	_, err := e.scheduleCheckpointFollowUp(context.Background(), nil, "", "x", "y")
 	require.Error(t, err)
 }
 
@@ -106,11 +106,12 @@ func TestScheduleCheckpointFollowUp_DepthCapStopsRunaway(t *testing.T) {
 	repo.AddTask(original)
 	previous := original.ID
 	for i := 0; i < maxCheckpointDepth; i++ {
+		parent := previous // a fresh variable per task: a shared &previous made the leaf its own parent (#1124)
 		t := &persistence.Task{
 			ID:             "task_chk_" + string(rune('a'+i)),
 			ProjectID:      "p",
 			CreationSource: persistence.TaskCreationSourceCheckpoint,
-			ParentTaskID:   &previous,
+			ParentTaskID:   &parent,
 		}
 		repo.AddTask(t)
 		previous = t.ID
@@ -119,7 +120,7 @@ func TestScheduleCheckpointFollowUp_DepthCapStopsRunaway(t *testing.T) {
 	leaf, err := repo.Get(context.Background(), previous)
 	require.NoError(t, err)
 
-	_, err = e.scheduleCheckpointFollowUp(context.Background(), leaf, "implement", "iteration cap")
+	_, err = e.scheduleCheckpointFollowUp(context.Background(), leaf, "", "implement", "iteration cap")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "checkpoint depth")
 }
@@ -189,7 +190,7 @@ func TestCheckpointPayloadShapeIsConsumable(t *testing.T) {
 		Payload:        []byte(`{"context":{"prompt":"original goal"}}`),
 	}
 	repo.AddTask(parent)
-	childID, err := e.scheduleCheckpointFollowUp(context.Background(), parent, "implement", "")
+	childID, err := e.scheduleCheckpointFollowUp(context.Background(), parent, "", "implement", "")
 	require.NoError(t, err)
 	child, _ := repo.Get(context.Background(), childID)
 

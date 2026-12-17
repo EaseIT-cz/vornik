@@ -29,7 +29,8 @@
     "list": [
       "limit",
       "status",
-      "project"
+      "project",
+      "task_type"
     ],
     "list_artifacts": [
       "task_id",
@@ -82,6 +83,11 @@
       "event_time",
       "repo_scope",
       "tags"
+    ],
+    "reply": [
+      "task_id",
+      "text",
+      "checkpoint_id"
     ],
     "report_problem": [
       "symptom"
@@ -139,6 +145,12 @@
     "status": [
       "task_id"
     ],
+    "subscribe": [
+      "url",
+      "token",
+      "credential",
+      "kinds"
+    ],
     "task_explain": [
       "task_id"
     ],
@@ -148,6 +160,7 @@
       "tail",
       "wait_seconds"
     ],
+    "unsubscribe": [],
     "whoami": [
       "repo_scope"
     ]

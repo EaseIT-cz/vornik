@@ -54,6 +54,13 @@ type Config struct {
 	// ConnectTimeout bounds the initial open + ping. Zero defers to the
 	// caller's context deadline, or 5s when it has none (connectContext).
 	ConnectTimeout time.Duration
+
+	// NoSync opens with synchronous(OFF): a commit does not fsync. Test
+	// fixtures only (FixtureConfig); the daemon's config (storage.go,
+	// sqliteConfig) leaves it false and keeps synchronous(FULL). Why: GitHub
+	// #1098, storage-abstraction design, "SQLite test fixtures", amendment
+	// 2026-12-16.
+	NoSync bool
 }
 
 // DefaultConfig returns a Config tuned for ephemeral test usage: an
@@ -78,10 +85,11 @@ const FixtureConnectTimeout = 60 * time.Second
 // FixtureConfig is the Config a test fixture opens path with: the fixture
 // bound, and Connect's default pool for the path (1 for ":memory:", 5 for a
 // file). It deliberately leaves MaxOpenConns zero: an explicit value would
-// break the memory-vs-file split. Tests outside this package open through
-// package sqlitetest.
+// break the memory-vs-file split. It commits without fsync (NoSync), so a
+// test commit cannot stall under the write lock (GitHub #1098). Tests outside
+// this package open through package sqlitetest.
 func FixtureConfig(path string) Config {
-	return Config{Path: path, ConnectTimeout: FixtureConnectTimeout}
+	return Config{Path: path, ConnectTimeout: FixtureConnectTimeout, NoSync: true}
 }
 
 // DB wraps the sql.DB plus configuration metadata for the
@@ -150,7 +158,13 @@ func Connect(ctx context.Context, cfg Config) (*DB, error) {
 	// modernc.org/sqlite ignores TxOptions.Isolation, so asking for
 	// LevelSerializable did nothing and they ran DEFERRED until 2026-10-02.
 	// ReadOnly transactions stay DEFERRED and do not take the writer lock.
-	dsn := cfg.Path + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(OFF)&_pragma=synchronous(FULL)&_txlock=immediate"
+	//
+	// NoSync (test fixtures only) swaps FULL for OFF; see Config.NoSync.
+	synchronous := "FULL"
+	if cfg.NoSync {
+		synchronous = "OFF"
+	}
+	dsn := cfg.Path + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(OFF)&_pragma=synchronous(" + synchronous + ")&_txlock=immediate"
 
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -384,6 +398,8 @@ var sqliteAdditiveColumns = []additiveColumn{
 	// Postgres migration 208 — the agent admin key (design §5).
 	{"api_keys", "agent_admin", `INTEGER NOT NULL DEFAULT 0`},
 	{"api_keys", "agent_namespace", `TEXT NOT NULL DEFAULT ''`},
+	{"api_keys", "allowed_tools", `TEXT`},                // migration 277, #1112
+	{"api_keys", "remember_default_ttl_days", `INTEGER`}, // migration 278, #1109
 	// Postgres migration 209 — a permanently failed approved change.
 	{"agent_approval_requests", "apply_error", `TEXT`},
 	// Postgres migration 255 (GitHub #806): a dismissed or retried failed apply.

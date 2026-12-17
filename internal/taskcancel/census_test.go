@@ -35,16 +35,21 @@ import (
 // executor's own sites #8-#11 (the cascade, cancelDescendants behind
 // CancelChildren, and the dependents sweep are the
 // primitive's post-write steps; executor.Cancel is CancelIfActive's own
-// write; handleCancelled is the execution ending). Keyed by the path from the
-// repository root, then the enclosing function ("*" for the whole file).
+// write; handleCancelled is the execution ending). The repotest entries are
+// repository contract suites that call the driver's write to pin what the
+// driver does (repotest.go; sitesRunEnds pins the #1115 run event that
+// TransitionToCancelled writes in its transaction): a test of the write, not
+// a cancel site. Keyed by the path from the repository root, then the
+// enclosing function ("*" for the whole file).
 var censusAllowed = map[string]map[string]bool{
-	"internal/taskcancel/taskcancel.go":                {"*": true},
-	"internal/persistence/sqlite/task_repository.go":   {"*": true},
-	"internal/persistence/postgres/task_repository.go": {"*": true},
-	"internal/persistence/mocks/task_repository.go":    {"*": true},
-	"internal/persistence/repotest/repotest.go":        {"*": true},
-	"internal/executor/executor.go":                    {"Cancel": true},
-	"internal/executor/workflow.go":                    {"handleCancelled": true, "cancelDescendants": true, "cancelBlockedDependents": true},
+	"internal/taskcancel/taskcancel.go":                            {"*": true},
+	"internal/persistence/sqlite/task_repository.go":               {"*": true},
+	"internal/persistence/postgres/task_repository.go":             {"*": true},
+	"internal/persistence/mocks/task_repository.go":                {"*": true},
+	"internal/persistence/repotest/repotest.go":                    {"*": true},
+	"internal/persistence/repotest/companion_event_sites_suite.go": {"sitesRunEnds": true},
+	"internal/executor/executor.go":                                {"Cancel": true},
+	"internal/executor/workflow.go":                                {"handleCancelled": true, "cancelDescendants": true, "cancelBlockedDependents": true},
 }
 
 // setCancelledSQL is a SET of the status column to CANCELLED.

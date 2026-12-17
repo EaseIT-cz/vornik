@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -57,10 +59,15 @@ var brokerProjectTools = map[string]bool{
 	"task_explain": true,
 	"daemon_log":   true,
 	"doctor":       true,
+	// GitHub #1115 stage 3: an agent admin key's home is a broker project;
+	// the gate refuses both to every other key.
+	"subscribe":   true,
+	"unsubscribe": true,
 }
 
 // companionTaskTools are refused for a delegate_disabled (memory-only) key.
 var companionTaskTools = map[string]bool{
+	"reply":          true, // GitHub #1114 part 2: a memory-only key may not steer a task
 	"list_artifacts": true,
 	"read_artifact":  true,
 	"delegate":       true,
@@ -123,6 +130,9 @@ func (s *Server) gateCompanionTool(key *persistence.APIKey, tool string) error {
 	if agentAdminOnlyTools[tool] && !key.AgentAdmin {
 		return errAgentAdminOnly(tool)
 	}
+	if companionSubscriptionTools[tool] && !key.AgentAdmin {
+		return errSubscribeNeedsAgentAdmin(tool) // GitHub #1115 stage 3
+	}
 	// GitHub #119 item 6 (LLD 22): an agent-admin key's memory is never the
 	// agent's memory. Refused by the key's kind, not left to its home
 	// project's registry entry and its absent memory_read flag.
@@ -134,6 +144,12 @@ func (s *Server) gateCompanionTool(key *persistence.APIKey, tool string) error {
 	}
 	if scope, ok := companionToolScope[tool]; ok && !scope.granted(key) {
 		return errors.New(scope.refusal)
+	}
+	// GitHub #1112 (LLD 26 §6): a key's tool allowlist. Invariant: this is
+	// the last refusal, so every earlier one keeps its own text. The list is
+	// not echoed.
+	if key.AllowedTools != nil && !slices.Contains(key.AllowedTools, tool) {
+		return fmt.Errorf("TOOL_NOT_ALLOWED: %s is not in this key's tool list", tool)
 	}
 	return nil
 }
@@ -559,11 +575,19 @@ func (s *Server) keySpendOverCap(ctx context.Context, key *persistence.APIKey) (
 	if key.BudgetCapUSD == nil || s.llmUsageRepo == nil {
 		return false, 0, nil
 	}
-	spent, err = s.llmUsageRepo.SumCostByAPIKey(ctx, key.ID, time.Time{}, time.Time{})
+	spent, err = s.keySpend(ctx, key)
 	if err != nil {
 		return false, 0, err
 	}
 	return spent >= *key.BudgetCapUSD, spent, nil
+}
+
+// keySpend is the key's lifetime spend as the budget cap counts it: the
+// cost of tasks the key created (SumCostByAPIKey joins tasks, so task-less
+// chat-proxy calls are not counted). The one definition, read by the cap
+// check and by whoami (GitHub #1125).
+func (s *Server) keySpend(ctx context.Context, key *persistence.APIKey) (float64, error) {
+	return s.llmUsageRepo.SumCostByAPIKey(ctx, key.ID, time.Time{}, time.Time{})
 }
 
 // checkCompanionKeyBudget is the per-key lifetime budget gate (LLD 21
@@ -725,10 +749,11 @@ func (s *Server) companionBrokerResult(ctx context.Context, task *persistence.Ta
 		"finished": task.UpdatedAt.UTC().Format(time.RFC3339),
 		"output":   nil,
 		"egress": map[string]any{
-			"policy":     policy,
-			"provenance": provenance,
-			"bytes":      0,
-			"redactions": 0,
+			"policy":        policy,
+			"provenance":    provenance,
+			"bytes":         0,
+			"redactions":    0,
+			"expects_reply": wf != nil && wf.Broker != nil && wf.Broker.Egress.ExpectsReply, // GitHub #1126
 		},
 	}
 	s.completedArtifactRun(ctx, task, out)
@@ -859,8 +884,9 @@ func decodeForSchema(b []byte) (any, error) {
 
 // brokerWhoami is whoami for a broker-project key (design §5.6): who the key
 // is, and nothing about memory, scopes or the database — surfaces the key
-// cannot use and has no reason to learn about.
-func brokerWhoami(key *persistence.APIKey) string {
+// cannot use and has no reason to learn about. Its own spend is told
+// (GitHub #1125): it is the key's own figure and carries no task content.
+func (s *Server) brokerWhoami(ctx context.Context, key *persistence.APIKey) string {
 	out := map[string]any{
 		"project_id":  key.ProjectID,
 		"client_kind": key.ClientKind,
@@ -875,9 +901,37 @@ func brokerWhoami(key *persistence.APIKey) string {
 	if key.BudgetCapUSD != nil {
 		out["budget_cap_usd"] = *key.BudgetCapUSD
 	}
+	s.addKeySpend(ctx, key, out) // GitHub #1125: its own spend carries no task content
+	if v := s.companionSubscriptionView(ctx, key); v != nil {
+		out["subscription"] = v // GitHub #1115: never the token
+	}
 	b, _ := json.MarshalIndent(out, "", "  ")
 	return string(b)
 }
+
+// addKeySpend adds the key's lifetime spend to a whoami answer (GitHub
+// #1125; LLD 21, amendment 2026-12-15): budget_spent_usd is the same
+// SumCostByAPIKey the budget gate compares against the cap, whether or
+// not a cap is set; budget_remaining_usd is cap minus spent, floored at 0,
+// only with a cap. Unknown spend (no repository, a lookup error) leaves
+// both out, never 0.
+func (s *Server) addKeySpend(ctx context.Context, key *persistence.APIKey, out map[string]any) {
+	if s.llmUsageRepo == nil || key == nil {
+		return
+	}
+	spent, err := s.keySpend(ctx, key)
+	if err != nil {
+		// Neither field is written: absence means unknown, never 0.
+		s.logger.Warn().Err(err).Str("api_key_id", key.ID).Msg("whoami: the key's spend could not be read; omitted")
+		return
+	}
+	out["budget_spent_usd"] = round4(spent)
+	if key.BudgetCapUSD != nil {
+		out["budget_remaining_usd"] = round4(math.Max(0, *key.BudgetCapUSD-spent))
+	}
+}
+
+func round4(v float64) float64 { return math.Round(v*10000) / 10000 }
 
 // brokerWritesOn reports the daemon's broker.writes. A daemon without a
 // loaded config (tests, lean wiring) is off.

@@ -14,8 +14,10 @@ import (
 // The check is deliberately scoped to each project's DefaultWorkflowID:
 //
 //   - autonomy create_task now falls back to that default when the LLM
-//     omits a workflow_id (see commit 0e7241d), so it's the only
-//     workflow a project ever actually dispatches in practice.
+//     omits a workflow_id (see commit 0e7241d). The adaptive workflow's
+//     router also picks one of the project's adaptiveCandidateWorkflows
+//     and the executor runs it as a child task, so the output-contract
+//     rule (GitHub #1123) checks those candidates too.
 //   - An earlier version of this check iterated every project × every
 //     registered workflow. On a deployment with 5 workflows and 6
 //     projects, that produced 14 WARNING findings for combinations no
@@ -85,18 +87,23 @@ func (h *DoctorHandlers) checkWorkflowSwarmCompat() DoctorCheck {
 		))
 	}
 
+	// GitHub #1123: a step whose require_output_glob its role can never
+	// meet, in the default or an adaptive candidate (one helper, shared
+	// with the daemon's load-time warning).
+	items = append(items, registry.OutputContractViolations(reg)...)
+
 	if len(items) == 0 {
 		return DoctorCheck{
 			Name:    name,
 			Status:  "OK",
-			Message: fmt.Sprintf("%d project(s) default workflow compatible with configured swarm", len(projects)),
+			Message: fmt.Sprintf("%d project(s): every workflow they run is runnable in their swarm", len(projects)),
 		}
 	}
 	sort.Strings(items)
 	return DoctorCheck{
 		Name:    name,
 		Status:  "WARNING",
-		Message: fmt.Sprintf("%d project(s) cannot run their default workflow in the configured swarm", len(items)),
+		Message: fmt.Sprintf("%d project(s) have a workflow they cannot run in the configured swarm", countProjectsInItems(items)),
 		Items:   items,
 	}
 }
@@ -125,4 +132,19 @@ func missingRolesForWorkflow(wf *registry.Workflow, roles map[string]bool) []str
 	}
 	sort.Strings(out)
 	return out
+}
+
+// countProjectsInItems counts the distinct projects named by the items,
+// each of which starts with project "<id>".
+func countProjectsInItems(items []string) int {
+	seen := map[string]bool{}
+	for _, it := range items {
+		if strings.HasPrefix(it, "project \"") {
+			rest := it[len("project \""):]
+			if i := strings.Index(rest, "\""); i >= 0 {
+				seen[rest[:i]] = true
+			}
+		}
+	}
+	return len(seen)
 }

@@ -19,7 +19,10 @@ func TestMigration222_IsAdditive(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	for _, q := range []string{`CREATE TEMP TABLE broker_actions (LIKE public.broker_actions INCLUDING ALL) ON COMMIT DROP`, `SET LOCAL search_path=pg_temp`, `ALTER TABLE broker_actions DROP COLUMN account_ns_epoch`, `ALTER TABLE broker_actions DROP COLUMN account_daemon_epoch`, `INSERT INTO broker_actions(action_id,project_id,task_id,workflow_id,action_kind,tool,args_json,args_sha256,status,created_at,expires_at) VALUES('legacy','hermes--mail','task','reply','send','mcp__mail__send','{}','hash','pending',NOW(),NOW()+INTERVAL '1 hour')`} {
+	// Only broker_actions is pinned pre-222. companion_events is current:
+	// the approval below writes its #1115 event in the same transaction
+	// (the #1115 stack gate, 2026-12-16).
+	for _, q := range []string{`CREATE TEMP TABLE broker_actions (LIKE public.broker_actions INCLUDING ALL) ON COMMIT DROP`, `CREATE TEMP TABLE companion_events (LIKE public.companion_events INCLUDING ALL) ON COMMIT DROP`, `SET LOCAL search_path=pg_temp`, `ALTER TABLE broker_actions DROP COLUMN account_ns_epoch`, `ALTER TABLE broker_actions DROP COLUMN account_daemon_epoch`, `INSERT INTO broker_actions(action_id,project_id,task_id,workflow_id,action_kind,tool,args_json,args_sha256,status,created_at,expires_at) VALUES('legacy','hermes--mail','task','reply','send','mcp__mail__send','{}','hash','pending',NOW(),NOW()+INTERVAL '1 hour')`} {
 		if _, err = tx.Exec(q); err != nil {
 			t.Fatal(err)
 		}

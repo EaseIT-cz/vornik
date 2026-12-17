@@ -32,7 +32,10 @@ type Config struct {
 	// OnResult is told each push outcome: kind task|action, result
 	// delivered|failed|refused|abandoned. Optional (metrics).
 	OnResult func(kind, result string)
-	Logger   zerolog.Logger
+	// Subscriptions, when set, adds the per-key event-subscription phase
+	// (GitHub #1115; subscription.go).
+	Subscriptions *SubscriptionConfig
+	Logger        zerolog.Logger
 }
 
 // Pusher is the one push loop per daemon. It reads what is due from the
@@ -75,10 +78,28 @@ func (p *Pusher) NotifyTaskCompleted(context.Context, *persistence.Task, bool, s
 	p.Kick()
 }
 
+// NotifySteeringRequired makes the pusher a steering sink (#1114 part 1):
+// a task that waits on its client is pushed within a pass. It only kicks.
+// The steering mux calls it inline on the executor's goroutine, so it must
+// return at once; Kick is a non-blocking send.
+func (p *Pusher) NotifySteeringRequired(context.Context, *persistence.Task, string) {
+	p.Kick()
+}
+
 // Run passes at start, then on each kick and interval, until ctx ends.
 func (p *Pusher) Run(ctx context.Context) {
 	ticker := time.NewTicker(p.cfg.Interval)
 	defer ticker.Stop()
+	// The event poll (GitHub #1115): a nil channel never fires, so without
+	// subscriptions the loop is as before.
+	var poll <-chan time.Time
+	var seen int64
+	if sc := p.cfg.Subscriptions; sc != nil && sc.Events != nil {
+		t := time.NewTicker(sc.pollInterval())
+		defer t.Stop()
+		poll = t.C
+		seen, _ = sc.Events.NewestID(ctx)
+	}
 	p.Pass(ctx)
 	for {
 		select {
@@ -88,6 +109,12 @@ func (p *Pusher) Run(ctx context.Context) {
 			p.Pass(ctx)
 		case <-ticker.C:
 			p.Pass(ctx)
+		case <-poll:
+			newest, err := p.cfg.Subscriptions.Events.NewestID(ctx)
+			if err == nil && newest > seen {
+				seen = newest
+				p.subscriptionPass(ctx)
+			}
 		}
 	}
 }
@@ -97,16 +124,43 @@ func (p *Pusher) Pass(ctx context.Context) {
 	if p == nil || p.cfg.Outbox == nil {
 		return
 	}
+	// Step 1b (#1114): a task that resumed loses its steering name, sending
+	// nothing, so its next park is pushed again.
+	if _, err := p.cfg.Outbox.ClearResumedSteeringPushes(ctx); err != nil {
+		p.cfg.Logger.Warn().Err(err).Msg("companion push: could not clear resumed tasks; a later park may not be pushed")
+	}
 	if tasks, err := p.cfg.Outbox.DueTaskPushes(ctx, passLimit); err != nil {
 		p.cfg.Logger.Warn().Err(err).Msg("companion push: task outbox read failed")
 	} else {
 		for _, d := range tasks {
-			body, _ := json.Marshal(map[string]string{"task_id": d.TaskID, "state": d.State})
-			p.deliver(ctx, "task", d.TaskID, d.ProjectID, d.State, d.URL, d.Token, body, func() (bool, error) {
-				return p.cfg.Outbox.MarkTaskPushed(ctx, d.TaskID, d.PushedState, d.State)
+			// The body says State; the row is recorded, and its retries
+			// counted, under PushedName (one per question).
+			name := d.PushedName
+			if name == "" {
+				name = d.State
+			}
+			fields := map[string]string{"task_id": d.TaskID, "state": d.State}
+			if d.CheckpointID != "" {
+				fields["checkpoint_id"] = d.CheckpointID
+			}
+			if d.Source == "SCHEDULED" && d.WorkflowID != "" {
+				// A scheduled run names its schedule (#1114 part 3).
+				fields["schedule"] = d.WorkflowID
+			}
+			body, _ := json.Marshal(fields)
+			p.deliver(ctx, "task", d.TaskID, d.ProjectID, name, d.URL, d.Token, body, func() (bool, error) {
+				return p.cfg.Outbox.MarkTaskPushed(ctx, d.TaskID, d.PushedState, name)
 			})
 		}
 	}
+	p.actionPass(ctx)
+	// Third phase (GitHub #1115): every active subscription, after the
+	// per-task pushes, so a stalled subscriber never delays them.
+	p.subscriptionPass(ctx)
+}
+
+// actionPass sends the due broker-action pushes.
+func (p *Pusher) actionPass(ctx context.Context) {
 	actions, err := p.cfg.Outbox.DueActionPushes(ctx, passLimit)
 	if err != nil {
 		p.cfg.Logger.Warn().Err(err).Msg("companion push: action outbox read failed")
@@ -174,5 +228,16 @@ func (p *Pusher) deliver(ctx context.Context, kind, id, projectID, state, url, t
 func (p *Pusher) result(kind, result string) {
 	if p.cfg.OnResult != nil {
 		p.cfg.OnResult(kind, result)
+	}
+}
+
+// Kicked reports and consumes a pending kick, for tests in other packages
+// that check a steering hook reached the loop.
+func Kicked(p *Pusher) bool {
+	select {
+	case <-p.kick:
+		return true
+	default:
+		return false
 	}
 }

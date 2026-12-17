@@ -58,14 +58,18 @@ type StepInput struct {
 
 // DefineWorkflowInput is define_workflow.
 type DefineWorkflowInput struct {
-	Project   string          `json:"project"`
-	Slug      string          `json:"slug"`
-	Purpose   string          `json:"purpose,omitempty"`
-	Steps     []StepInput     `json:"steps"`
-	Inputs    json.RawMessage `json:"inputs"`
-	Egress    json.RawMessage `json:"egress"`
-	Proposes  json.RawMessage `json:"proposes,omitempty"`
-	Artifacts []string        `json:"artifacts,omitempty"`
+	Project string          `json:"project"`
+	Slug    string          `json:"slug"`
+	Purpose string          `json:"purpose,omitempty"`
+	Steps   []StepInput     `json:"steps"`
+	Inputs  json.RawMessage `json:"inputs"`
+	Egress  json.RawMessage `json:"egress"`
+	// ExpectsReply marks an answer that asks the person something, so a
+	// voice client listens for a reply (GitHub #1126). Part of the reach
+	// signature.
+	ExpectsReply bool            `json:"expects_reply,omitempty"`
+	Proposes     json.RawMessage `json:"proposes,omitempty"`
+	Artifacts    []string        `json:"artifacts,omitempty"`
 	// Schedule runs the workflow by itself (design §17); nil: on request
 	// only.
 	Schedule *ScheduleInput `json:"schedule,omitempty"`
@@ -80,6 +84,16 @@ type ScheduleInput struct {
 	Cron     string          `json:"cron"`
 	Timezone string          `json:"timezone,omitempty"`
 	Inputs   json.RawMessage `json:"inputs"`
+	// Notify is where each scheduled run pushes its state (GitHub #1114
+	// part 3): a URL and, optionally, the name of a namespace credential
+	// that holds the bearer token. Never a token value.
+	Notify *ScheduleNotifyInput `json:"notify,omitempty"`
+}
+
+// ScheduleNotifyInput is a schedule's push target.
+type ScheduleNotifyInput struct {
+	URL        string `json:"url"`
+	Credential string `json:"credential,omitempty"`
 }
 
 // MCPAuthInput is add_mcp_server's auth.

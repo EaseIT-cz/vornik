@@ -167,6 +167,16 @@ if [ -n "$RELEASE_TAG" ]; then
 			echo "check-release-notes-sections: installer check skipped: '$RELEASE_TAG' is not a release version"
 		fi
 	fi
+	# Every configuration key has a decision before a release ships (#1118;
+	# docs-publishing-design.md, Amendment 2026-12-14): `docs-gen coverage
+	# --release` refuses while any baseline under scripts/config-doc-baseline
+	# has a line. Run in the tree --installers names, when it has docs-gen.
+	if [ -n "$INSTALLERS_ROOT" ] && [ -d "$INSTALLERS_ROOT/cmd/docs-gen" ]; then
+		if ! (cd "$INSTALLERS_ROOT" && go run ./cmd/docs-gen coverage --release); then
+			echo "::error::configuration keys without a decision: run 'go run ./cmd/docs-gen coverage' and give each key a doc or an internal tag"
+			bad=1
+		fi
+	fi
 	[ "$bad" -eq 0 ] || exit 1
 	echo "check-release-notes-sections: OK — '## $RELEASE_TAG' is present and carries no draft marker; $ee is dated and carries no draft banner"
 	exit 0

@@ -1,6 +1,7 @@
 package agentadmin
 
 import (
+	"net/netip"
 	"sort"
 
 	"vornik.io/vornik/internal/integrations/dialguard"
@@ -37,6 +38,9 @@ type State struct {
 	ModelMaxTokens map[string]int
 	// WritesOn is the daemon's broker.writes: proposals need it (P4.8).
 	WritesOn bool
+	// PushOn is whether the daemon pushes companion events (capability
+	// companion-push): a schedule's notify needs it (#1114 part 3).
+	PushOn bool
 	// PrivateHosts is agent_admin.private_api_hosts, parsed: the operator's
 	// list of intranet hosts an approved agent server or API may reach on a
 	// private address (part 06 §6.7, §6.8), for every project; scope it with
@@ -99,6 +103,9 @@ type ProjectState struct {
 	// MaxConcurrentTasks is the project's maxConcurrentTasks as loaded; 0
 	// is no per-project limit (part 06 §6.9, GitHub #798).
 	MaxConcurrentTasks int
+	// PushAllowed is companion_push.allowed_cidrs as loaded: the private
+	// ranges a push from this project may reach (#1114 part 3).
+	PushAllowed []netip.Prefix
 	// SharedMemory is memory.shared_with_namespace as loaded (part 24
 	// §24.6), so a verb that re-renders the project keeps it.
 	SharedMemory      bool

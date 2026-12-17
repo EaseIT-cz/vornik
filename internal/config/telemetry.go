@@ -12,7 +12,7 @@ import (
 // Enabled defaults true while explicit records whether the operator actually
 // supplied telemetry.enabled; environment values may only decide an absent key.
 type TelemetryConfig struct {
-	Enabled  bool `yaml:"enabled" json:"enabled"`
+	Enabled  bool `yaml:"enabled" json:"enabled" doc:"Sends the anonymous install and project-creation telemetry. Default true; false opts out. What is sent is described under Telemetry and privacy."`
 	explicit bool
 }
 

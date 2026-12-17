@@ -22,6 +22,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"vornik.io/vornik/internal/mcpauth"
 	"vornik.io/vornik/internal/version"
 
 	"vornik.io/vornik/internal/egressscan"
@@ -78,6 +80,13 @@ import (
 
 // initHTTPServer initializes the HTTP server with health endpoints.
 func (c *Container) initHTTPServer() error {
+	// GitHub #1112: name every OAuth member entry whose keys now cannot start
+	// tasks (or that grants nothing), once, at start.
+	if c.Config != nil {
+		for _, w := range c.Config.Companion.OAuth.Warnings() {
+			c.Logger.Warn().Msg(w)
+		}
+	}
 	mux := http.NewServeMux()
 
 	// Liveness + readiness probes are served by the API layer
@@ -104,8 +113,9 @@ func (c *Container) initHTTPServer() error {
 		taskcreate.WithBudgetReservationRepository(c.repos.BudgetReservations),
 		taskcreate.WithLogger(c.Logger.With().Str("component", "taskcreate").Logger()),
 	}
-	if c.TelegramBot != nil {
-		taskCreatorOpts = append(taskCreatorOpts, taskcreate.WithBudgetNotifier(c.TelegramBot))
+	// Budget breaches: the #1115 budget_near_cap event, then Telegram.
+	if n := c.budgetNotifier(); n != nil {
+		taskCreatorOpts = append(taskCreatorOpts, taskcreate.WithBudgetNotifier(n))
 	}
 	// Per-task cost governor pre-flight forecast gate (LLD 2026-07-24 §3.4, impl
 	// review I4): give the shared creator the pricing table + default model so
@@ -516,6 +526,12 @@ func (c *Container) initHTTPServer() error {
 	// (design §7a).
 	if c.companionPushWired() {
 		apiOpts = append(apiOpts, api.WithCompanionPushConfigs(c.repos.A2APushConfigs))
+		// GitHub #1114 part 3: a schedule's push token, read per fire.
+		apiOpts = append(apiOpts, api.WithScheduleSecrets(func() mcpauth.SecretSource { return c.currentSecretSource() }))
+		// GitHub #1115 stage 3: subscribe/unsubscribe where the pusher runs.
+		if subs := c.companionSubscriptions(); subs != nil {
+			apiOpts = append(apiOpts, api.WithCompanionSubscriber(subs))
+		}
 	}
 	// Shared per-project workspace lock — same instance the executor +
 	// UI server hold. Stored on the api server for the git-over-HTTPS
@@ -1376,11 +1392,13 @@ func (c *Container) initHTTPServer() error {
 	if mode := strings.TrimSpace(c.Config.Chat.PromptCacheMode); mode != "" {
 		apiOpts = append(apiOpts, api.WithPromptCacheMode(mode))
 	}
-	// Budget breach → Telegram alerts. The Bot implements budget.Notifier
-	// (see NotifyBudgetBreach). When no telegram bot is wired the option
-	// is skipped and the handlers keep the log-only behaviour.
+	// Budget breach → the #1115 budget_near_cap event, then Telegram alerts
+	// (the Bot implements budget.Notifier). With neither wired the handlers
+	// keep the log-only behaviour.
+	if n := c.budgetNotifier(); n != nil {
+		apiOpts = append(apiOpts, api.WithBudgetNotifier(n))
+	}
 	if c.TelegramBot != nil {
-		apiOpts = append(apiOpts, api.WithBudgetNotifier(c.TelegramBot))
 		apiOpts = append(apiOpts, api.WithFillNotifier(c.TelegramBot))
 	}
 
@@ -1892,6 +1910,10 @@ func (c *Container) initHTTPServer() error {
 		}
 		if c.repos != nil && c.repos.BrokerActions != nil {
 			dh.SetBrokerActionRepository(c.repos.BrokerActions)
+		}
+		// companion_subscriptions (GitHub #1115 stage 3).
+		if c.subscriptionsWired() {
+			dh.SetCompanionSubscriptions(c.repos.CompanionSubscriptions, c.repos.ApproverDevices)
 		}
 		// broker_audit_channel (trading-broker-design.md, amendment
 		// 2026-10-23): read the registry at call time so a reload is seen.
@@ -2428,8 +2450,10 @@ func (c *Container) initHTTPServer() error {
 		// per-project checkboxes instead of hand-editing YAML.
 		uiOpts = append(uiOpts, ui.WithMCPFormRegistrySource(&mcpFormRegistryAdapter{registry: c.mcpRegistry}))
 	}
+	if n := c.budgetNotifier(); n != nil {
+		uiOpts = append(uiOpts, ui.WithBudgetNotifier(n))
+	}
 	if c.TelegramBot != nil {
-		uiOpts = append(uiOpts, ui.WithBudgetNotifier(c.TelegramBot))
 		uiOpts = append(uiOpts, ui.WithActiveChatSource(c.TelegramBot))
 	}
 	// Project-template gallery — same catalog the API server uses.

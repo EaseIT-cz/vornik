@@ -2,7 +2,7 @@
 workflowId: "github-app-review"
 displayName: "GitHub App PR Review"
 description: "The review an App-backed project runs (GitHub #801). The diff is masked, and the mask proven, before any model reads it. Two hunters, a triager and an adjudicator see only the masked diff. Findings off an added line are dropped. The review posts as a comment with a neutral check run."
-version: "1.0.0"
+version: "1.1.0"
 author: "Vadim Grinco <vadim@grinco.eu>"
 license: "Proprietary"
 maxStepVisits: 4
@@ -91,8 +91,10 @@ steps:
       Merge them: one entry per distinct problem, keeping the clearest
       file, line and detail; rank them by severity; say which hunter found
       each, or which scanner by its tool name, keeping a scanner result's
-      file, line, rule and message. Do not add findings of your own. End
-      with the merged list in the same {"findings":[...]} form.
+      file, line, rule and message. Do not add findings of your own. Keep
+      each finding's detail: the concrete failure, in at least one
+      sentence. End with the merged list in the same form:
+      {"findings":[{"file":"...","line":N,"severity":"blocker|major|minor|nit","title":"...","detail":"..."}]}
   context_j:
     type: "system"
     handler: "context.gather"
@@ -111,11 +113,15 @@ steps:
       finding, confirm it against the diff: keep it only if the cited line
       is an added line and the failure follows from the code shown. Drop
       what you cannot confirm. A finding on a file that is not in this diff
-      text: read its part with forge_diff_part to confirm it. Then write a
-      short summary of the change and its risk. Vornik counts which of the
+      text: read its part with forge_diff_part to confirm it. Each kept
+      finding carries detail: the concrete failure, in at least one
+      sentence; a finding without it is posted with "No explanation was
+      produced". Then write a short summary of the change and its risk; do
+      not count or list the findings in it, because Vornik lists the ones it
+      posts and drops any off an added line. Vornik counts which of the
       files left out of this text the hunters read; list in not_read only a
       file you could not assess. End with
-      {"review":{"approved":true|false,"summary":"...","findings":[...],"not_read":["..."]}}
+      {"review":{"approved":true|false,"summary":"...","findings":[{"file":"...","line":N,"severity":"blocker|major|minor|nit","title":"...","detail":"..."}],"not_read":["..."]}}
       approved is true only with no blocker or major finding kept.
   post:
     type: "system"

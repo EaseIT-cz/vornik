@@ -483,9 +483,9 @@ COMMENT ON TABLE project_memory_chunks IS 'Chunked text from task outputs, index
 COMMENT ON COLUMN project_memory_chunks.content_hash IS 'SHA-256 of content; used for deduplication within a project.';
 COMMENT ON COLUMN project_memory_chunks.tsv IS 'Full-text search vector, auto-generated from content.';
 
-CREATE INDEX IF NOT EXISTS idx_memory_chunks_project ON project_memory_chunks (project_id);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_memory_chunks_hash ON project_memory_chunks (project_id, content_hash);
-CREATE INDEX IF NOT EXISTS idx_memory_chunks_tsv ON project_memory_chunks USING GIN (tsv);
+CREATE INDEX IF NOT EXISTS idx_memory_project ON project_memory_chunks (project_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_memory_hash ON project_memory_chunks (project_id, content_hash);
+CREATE INDEX IF NOT EXISTS idx_memory_tsv ON project_memory_chunks USING GIN (tsv);
 CREATE INDEX IF NOT EXISTS idx_memory_chunks_task ON project_memory_chunks (task_id) WHERE task_id IS NOT NULL;
 
 -- URL liveness flags (2026-05-17, migration 37).
@@ -528,7 +528,7 @@ DO $$ BEGIN
             WHERE table_name = 'project_memory_chunks' AND column_name = 'embedding'
         ) THEN
             ALTER TABLE project_memory_chunks ADD COLUMN embedding vector(1024);
-            CREATE INDEX IF NOT EXISTS idx_memory_chunks_embedding ON project_memory_chunks
+            CREATE INDEX IF NOT EXISTS idx_memory_embedding ON project_memory_chunks
                 USING hnsw (embedding vector_cosine_ops) WITH (m = 16, ef_construction = 64);
         END IF;
     END IF;
@@ -697,7 +697,10 @@ CREATE TABLE IF NOT EXISTS task_judge_verdicts (
     cost_usd     DOUBLE PRECISION NOT NULL DEFAULT 0,
     recorded_at  TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
 );
-CREATE INDEX IF NOT EXISTS idx_task_judge_verdicts_task ON task_judge_verdicts(task_id);
+-- One verdict per task (GitHub #1090). Matches the migrated schema: migration
+-- 18 adds a plain idx_task_judge_verdicts_task and migration 278 drops it
+-- after building this unique index.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_task_judge_verdicts_task ON task_judge_verdicts(task_id);
 CREATE INDEX IF NOT EXISTS idx_task_judge_verdicts_project_time ON task_judge_verdicts(project_id, recorded_at DESC);
 CREATE INDEX IF NOT EXISTS idx_task_judge_verdicts_role_model ON task_judge_verdicts(role, model);
 

@@ -560,6 +560,14 @@ type GlobalCounts struct {
 	// oauthTokenGraceDays old (GitHub #1026, LLD 25): a mark guards only a
 	// mint already in flight when it was written.
 	OAuthRevokedFamilies int
+	// A2APushConfigs counts push targets (URL and bearer token) removed:
+	// their task purged, or the task and every broker action of it settled,
+	// over pushConfigGraceDays ago (GitHub #1127).
+	A2APushConfigs int
+	// CompanionEvents counts companion_events rows removed after
+	// companionEventGraceDays (GitHub #1115). companion_subscriptions is
+	// never age-swept: a live subscription must not vanish.
+	CompanionEvents int
 }
 
 // uiSessionGraceDays is the fixed window kept after a session
@@ -590,6 +598,16 @@ const oauthCodeGraceDays = 1
 // oauthTokenGraceDays keeps an expired or revoked companion OAuth token for 7
 // days, as sessions and keys are kept.
 const oauthTokenGraceDays = 7
+
+// pushConfigGraceDays keeps an a2a_push_configs row 7 days after its task is
+// purged, or after the task and every broker action of it settled, as
+// sessions, keys and OAuth tokens are kept (GitHub #1127).
+const pushConfigGraceDays = 7
+
+// companionEventGraceDays keeps a companion event 7 days, the push configs'
+// grace (GitHub #1115, event-subscriptions design section B). A subscriber
+// offline longer loses older events and is told so by a gap body.
+const companionEventGraceDays = 7
 
 // oauthClientIdleDays deletes a companion OAuth client idle this long that
 // holds no token row at all (LLD 25 F2.10's 30 days).
@@ -870,6 +888,16 @@ func (s *Sweeper) runGlobal(ctx context.Context, p GlobalPolicy, previewOnly boo
 	s.runGlobalPrune(ctx, "companion_oauth_revoked_families", days(oauthTokenGraceDays, oauthTokenGraceDays), previewOnly,
 		s.pruneOAuthRevokedFamilies, &counts.OAuthRevokedFamilies, &firstErr)
 
+	// Push targets and their bearer tokens (GitHub #1127): fixed grace, no
+	// config knob.
+	s.runGlobalPrune(ctx, "a2a_push_configs", days(pushConfigGraceDays, pushConfigGraceDays), previewOnly,
+		s.prunePushConfigs, &counts.A2APushConfigs, &firstErr)
+
+	// Companion events (GitHub #1115): fixed grace, no config knob. The
+	// subscriptions table is not swept here; a key's row goes with the key.
+	s.runGlobalPrune(ctx, "companion_events", days(companionEventGraceDays, companionEventGraceDays), previewOnly,
+		s.pruneCompanionEvents, &counts.CompanionEvents, &firstErr)
+
 	return counts, firstErr
 }
 
@@ -1098,9 +1126,11 @@ var globalCleanupTables = map[string]bool{
 	"companion_oauth_tokens":           true,
 	"companion_oauth_clients":          true,
 	"companion_oauth_revoked_families": true,
-	"api_keys":                         true,
-	"link_codes":                       true,
-	"embedding_cache":                  true,
+	// Push targets and their bearer tokens (GitHub #1127).
+	"a2a_push_configs": true,
+	"api_keys":         true,
+	"link_codes":       true,
+	"embedding_cache":  true,
 }
 
 // pruneGlobalByThreshold hard-deletes rows from a global table whose rows match
@@ -1129,6 +1159,17 @@ func (s *Sweeper) pruneGlobalByThreshold(ctx context.Context, table, where strin
 			return 0, fmt.Errorf("count %s: %w", table, err)
 		}
 		return n, nil
+	}
+	// SQLite runs with foreign_keys(OFF): a parent in the cascade graph takes
+	// its children explicitly, as Postgres's ON DELETE CASCADE does. api_keys
+	// is one: an expired key's OAuth rows and event subscription (a target URL
+	// and a bearer, GitHub #1115) go with it.
+	if s.sqlite && persistence.SQLiteCascadeParent(table) {
+		n, err := persistence.SQLiteDeleteCascadingTx(ctx, s.db, table, where, s.bindTime(threshold))
+		if err != nil {
+			return 0, fmt.Errorf("delete %s: %w", table, err)
+		}
+		return int(n), nil
 	}
 	res, err := s.db.ExecContext(ctx, `DELETE FROM `+table+` WHERE `+where, s.bindTime(threshold))
 	if err != nil {
@@ -1186,6 +1227,94 @@ func (s *Sweeper) pruneOAuthTokens(ctx context.Context, threshold time.Time, pre
 // before the cutoff (GitHub #1026).
 func (s *Sweeper) pruneOAuthRevokedFamilies(ctx context.Context, threshold time.Time, previewOnly bool) (int, error) {
 	return s.pruneGlobalByThreshold(ctx, "companion_oauth_revoked_families", `revoked_at < $1`, threshold, previewOnly)
+}
+
+// pushConfigNonFinalActionStatuses are the broker_actions statuses from
+// which an action can still push, so a config with such an action stays.
+// pushConfigFinalActionStatuses are the rest of the schema's status CHECK:
+// after them an action pushes nothing more (retention design amendment
+// 2026-12-16, GitHub #1127). Every status in the CHECK must be in exactly one
+// list; TestPushConfigStatusVocabulary fails until a new status is placed.
+// Putting a status that can still push in the final list deletes a bearer
+// token while that push is owed.
+var (
+	pushConfigNonFinalActionStatuses = []string{"staged", "pending", "approved", "executing", "unknown"}
+	pushConfigFinalActionStatuses    = []string{"executed", "failed", "rejected", "expired", "discarded", "proposal_missing", "proposal_invalid"}
+)
+
+// pushConfigSettledWhere selects a2a_push_configs rows no push can still
+// use (GitHub #1127, retention design amendment 2026-12-16): set before the
+// cutoff, and either the task is gone, or the task is terminal since before
+// the cutoff and no broker action of it is unsettled or settled since. Action
+// pushes continue after the task ends, so task end alone is not enough.
+// expires_at stands in for an expiry's time, which writes no timestamp. The
+// expires_at term is deliberately status-agnostic: for an action settled
+// otherwise it can only keep a row longer, never shorter, so do not narrow it
+// to status 'expired'.
+var pushConfigSettledWhere = `created_at < $1 AND (
+	NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id = a2a_push_configs.task_id)
+	OR (
+		EXISTS (SELECT 1 FROM tasks t WHERE t.id = a2a_push_configs.task_id
+			AND t.status IN ('COMPLETED','FAILED','CANCELLED') AND t.updated_at < $1)
+		AND NOT EXISTS (SELECT 1 FROM broker_actions b WHERE b.task_id = a2a_push_configs.task_id
+			AND (b.status IN ('` + strings.Join(pushConfigNonFinalActionStatuses, "','") + `')
+				OR b.decided_at >= $1 OR b.executed_at >= $1 OR b.expires_at >= $1))))`
+
+// prunePushConfigs hard-deletes push targets, URL and bearer token, that no
+// push can still use (pushConfigSettledWhere).
+func (s *Sweeper) prunePushConfigs(ctx context.Context, threshold time.Time, previewOnly bool) (int, error) {
+	return s.pruneGlobalByThreshold(ctx, "a2a_push_configs", pushConfigSettledWhere, threshold, previewOnly)
+}
+
+// pruneCompanionEvents deletes companion events older than the threshold and
+// records the highest id deleted as companion_events_floor.retention_floor,
+// in one transaction (GitHub #1115, event-subscriptions design section B). A
+// subscription whose cursor is below the floor has lost events.
+//
+// The delete is an id prefix: every event with id <= the newest id older
+// than the threshold. Event ids commit in id order and created_at is written
+// after the event lock, so the prefix is the rows older than the threshold;
+// a prefix also keeps the floor exact, since no event at or below it
+// survives. The floor only rises.
+func (s *Sweeper) pruneCompanionEvents(ctx context.Context, threshold time.Time, previewOnly bool) (int, error) {
+	const table = "companion_events"
+	present, err := s.tableExists(ctx, table)
+	if err != nil || !present {
+		return 0, err
+	}
+	greatest := "GREATEST"
+	if s.sqlite {
+		greatest = "MAX" // SQLite's two-argument MAX is the scalar maximum
+	}
+	deleted := 0
+	err = persistence.RunInTx(ctx, s.db, func(q persistence.DBTX) error {
+		var cut int64
+		if err := q.QueryRowContext(ctx,
+			`SELECT COALESCE(MAX(id), 0) FROM companion_events WHERE created_at < $1`, s.bindTime(threshold)).Scan(&cut); err != nil {
+			return fmt.Errorf("find %s cut: %w", table, err)
+		}
+		if cut == 0 {
+			return nil
+		}
+		if previewOnly {
+			return q.QueryRowContext(ctx, `SELECT COUNT(*) FROM companion_events WHERE id <= $1`, cut).Scan(&deleted)
+		}
+		res, err := q.ExecContext(ctx, `DELETE FROM companion_events WHERE id <= $1`, cut)
+		if err != nil {
+			return fmt.Errorf("delete %s: %w", table, err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		deleted = int(n)
+		if _, err := q.ExecContext(ctx, `INSERT INTO companion_events_floor (id, retention_floor) VALUES (1, $1)
+			ON CONFLICT (id) DO UPDATE SET retention_floor = `+greatest+`(companion_events_floor.retention_floor, excluded.retention_floor)`, cut); err != nil {
+			return fmt.Errorf("record %s retention floor: %w", table, err)
+		}
+		return nil
+	})
+	return deleted, err
 }
 
 // pruneOAuthClients hard-deletes companion OAuth clients idle before the

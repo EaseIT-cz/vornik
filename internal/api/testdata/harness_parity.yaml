@@ -80,6 +80,22 @@ capabilities:
     exempt_bundles:
       hermes: "deliberate: Hermes holds a broker-project key, whose tool allowlist (broker design §5.6, brokerProjectTools) refuses every skill tool, and a memory-only key; knowledge skills are for coding companions"
 
+  # GitHub #1114 part 2: answer the key's own waiting task.
+  - name: answer-a-waiting-task
+    tools: [reply]
+    exempt_bundles:
+      claude-code: "pending: offered through tools/list from the daemon; the delegate skill names it with the bundle's next version (push design, amendment 2026-12-15, change 5)"
+      codex: "pending: offered through tools/list from the daemon; the delegate skill names it with the bundle's next version (push design, amendment 2026-12-15, change 5)"
+      hermes: "deliberate: Hermes holds a broker-project key; broker tasks take typed inputs only and reply refuses them (BROKER_TASK), and brokerProjectTools does not list it"
+
+  # GitHub #1115 stage 3: a per-key event webhook, agent admin keys only.
+  - name: event-subscription
+    tools: [subscribe, unsubscribe]
+    exempt_bundles:
+      claude-code: "pending: offered through tools/list from the daemon to an agent admin key; the vornik-admin skill names it with the bundle's next version (event-subscriptions design, amendment 2026-12-16, section G)"
+      codex: "pending: offered through tools/list from the daemon to an agent admin key; the vornik-admin skill names it with the bundle's next version (event-subscriptions design, amendment 2026-12-16, section G)"
+      hermes: "pending: offered through tools/list from the daemon to an agent admin key; the plugin registers it with its next version (event-subscriptions design, amendment 2026-12-16, section G)"
+
   - name: identity
     tools: [whoami]
     bundles:

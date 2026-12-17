@@ -108,3 +108,24 @@ func TestCompanionOAuthRedirectPresets_F11(t *testing.T) {
 		}
 	}
 }
+
+// GitHub #1111 (LLD 25 amendment 2026-12-16): the home-assistant preset adds
+// Home Assistant's account-linking callback on top of the defaults or the
+// operator's list, so the operator no longer retypes Claude's and ChatGPT's
+// callbacks to allow it.
+func TestCompanionOAuthRedirectPresets_HomeAssistant_1111(t *testing.T) {
+	const ha = "https://my.home-assistant.io/redirect/oauth"
+	got := CompanionOAuthConfig{Enabled: true, PublicURL: "https://v.example", RedirectPresets: []string{"home-assistant"}}.Resolved().AllowedRedirectURIs
+	want := append(append([]string(nil), DefaultCompanionOAuthRedirectURIs...), ha)
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("defaults + home-assistant: %v, want %v", got, want)
+	}
+	got = CompanionOAuthConfig{AllowedRedirectURIs: []string{"https://app.example/cb"}, RedirectPresets: []string{"home-assistant", "cursor"}}.Resolved().AllowedRedirectURIs
+	if strings.Join(got, " ") != "https://app.example/cb "+ha+" cursor://anysphere.cursor-mcp/oauth/callback" {
+		t.Fatalf("operator list + home-assistant + cursor: %v", got)
+	}
+	c := CompanionOAuthConfig{Enabled: true, PublicURL: "https://v.example", RedirectPresets: []string{"home-assistant"}}
+	if err := c.validate(); err != nil {
+		t.Fatalf("home-assistant must be a known preset: %v", err)
+	}
+}

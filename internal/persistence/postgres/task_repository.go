@@ -198,7 +198,10 @@ func (r *TaskRepository) update(ctx context.Context, task *persistence.Task, all
 		guard = "\n\t\t  AND status = ANY($23)"
 		args = append(args, pq.Array(statuses))
 	}
-	res, err := r.db.ExecContext(ctx, `
+	// A move into a status that has events writes them in the same
+	// transaction (#1115 C.3, C.4).
+	return r.transitionTask(ctx, task.ID, task.Status, func(x DBTX) (bool, error) {
+		return rowsChanged(x.ExecContext(ctx, `
 		UPDATE tasks
 		SET project_id = $2,
 		    workflow_id = $3,
@@ -241,7 +244,12 @@ func (r *TaskRepository) update(ctx context.Context, task *persistence.Task, all
 		    -- ("inconsistent types deduced for parameter $8"). A separate
 		    -- placeholder is unambiguous, and the redundant arg is free.
 		    failed_at = CASE WHEN $22 = 'FAILED' THEN COALESCE(failed_at, NOW()) ELSE NULL END
-		WHERE id = $1`+guard, args...)
+		WHERE id = $1`+guard, args...))
+	})
+}
+
+// rowsChanged reports whether an UPDATE changed a row.
+func rowsChanged(res sql.Result, err error) (bool, error) {
 	if err != nil {
 		return false, mapDBError(err)
 	}
@@ -338,6 +346,17 @@ func taskFilterWhere(filter persistence.TaskFilter, args []any, argPos int) (str
 		args = append(args, *filter.CreatedSince)
 		argPos++
 	}
+	// #1110: ->> would turn a number into text, so the type is checked.
+	if filter.TaskType != nil {
+		where += fmt.Sprintf(" AND jsonb_typeof(payload->'taskType') = 'string' AND payload->>'taskType' = $%d", argPos)
+		args = append(args, *filter.TaskType)
+		argPos++
+	}
+	if filter.CreationSource != nil {
+		where += fmt.Sprintf(" AND creation_source::text = $%d", argPos)
+		args = append(args, string(*filter.CreationSource))
+		argPos++
+	}
 	return where, args, argPos
 }
 
@@ -406,14 +425,15 @@ func (r *TaskRepository) UpdateStatus(ctx context.Context, id string, status per
 	// failed_at rides along with the status write for the same reason it does
 	// in TransitionConditional: the dashboard's recency card is only as honest
 	// as the least-careful path into FAILED.
-	if status == persistence.TaskStatusFailed {
-		_, err := r.db.ExecContext(ctx,
-			`UPDATE tasks SET status = $2, updated_at = NOW(), failed_at = NOW()`+leaseClear+` WHERE id = $1`, id, status)
-		return mapDBError(err)
-	}
-	_, err := r.db.ExecContext(ctx,
-		`UPDATE tasks SET status = $2, updated_at = NOW()`+leaseClear+` WHERE id = $1`, id, status)
-	return mapDBError(err)
+	_, err := r.transitionTask(ctx, id, status, func(x DBTX) (bool, error) {
+		if status == persistence.TaskStatusFailed {
+			return rowsChanged(x.ExecContext(ctx,
+				`UPDATE tasks SET status = $2, updated_at = NOW(), failed_at = NOW()`+leaseClear+` WHERE id = $1`, id, status))
+		}
+		return rowsChanged(x.ExecContext(ctx,
+			`UPDATE tasks SET status = $2, updated_at = NOW()`+leaseClear+` WHERE id = $1`, id, status))
+	})
+	return err
 }
 
 // TransitionToCancelled is the atomic conditional CANCELLED transition.
@@ -422,19 +442,13 @@ func (r *TaskRepository) UpdateStatus(ctx context.Context, id string, status per
 // silently overwritten — the WHERE clause gates the write on the live
 // row's status, not on a value the handler sampled earlier.
 func (r *TaskRepository) TransitionToCancelled(ctx context.Context, id string) (bool, error) {
-	res, err := r.db.ExecContext(ctx, `
+	return r.transitionTask(ctx, id, persistence.TaskStatusCancelled, func(x DBTX) (bool, error) {
+		return rowsChanged(x.ExecContext(ctx, `
 		UPDATE tasks SET status = 'CANCELLED', updated_at = NOW()`+persistence.TaskLeaseClearSQL+`
 		WHERE id = $1
 		  AND status IN ('QUEUED','LEASED','RUNNING','PENDING','PAUSED')
-	`, id)
-	if err != nil {
-		return false, mapDBError(err)
-	}
-	rows, err := res.RowsAffected()
-	if err != nil {
-		return false, mapDBError(err)
-	}
-	return rows > 0, nil
+	`, id))
+	})
 }
 
 // TransitionConditional atomically updates a task's status only
@@ -538,15 +552,9 @@ func (r *TaskRepository) TransitionConditional(
 		  AND status = ANY($%d)
 	`, strings.Join(sets, ", "), idPlaceholder, statusPlaceholder)
 
-	res, err := r.db.ExecContext(ctx, query, args...)
-	if err != nil {
-		return false, mapDBError(err)
-	}
-	rows, err := res.RowsAffected()
-	if err != nil {
-		return false, mapDBError(err)
-	}
-	return rows > 0, nil
+	return r.transitionTask(ctx, id, to, func(x DBTX) (bool, error) {
+		return rowsChanged(x.ExecContext(ctx, query, args...))
+	})
 }
 
 // RequeueTerminalTask is the atomic counterpart for retry: only
@@ -1000,8 +1008,19 @@ func (r *TaskRepository) ReleaseLease(ctx context.Context, taskID, leaseID strin
 		WHERE id = $1
 		  AND lease_id = $2
 	`
-	_, err := r.db.ExecContext(ctx, query, taskID, leaseID, newStatus, opts.Attempt, opts.MaxAttempts, opts.Error, opts.ErrorClass, opts.KeepErrorClass)
-	return mapDBError(err)
+	changed, err := r.transitionTask(ctx, taskID, newStatus, func(x DBTX) (bool, error) {
+		return rowsChanged(x.ExecContext(ctx, query, taskID, leaseID, newStatus, opts.Attempt, opts.MaxAttempts, opts.Error, opts.ErrorClass, opts.KeepErrorClass))
+	})
+	if err != nil {
+		return err
+	}
+	// 0 rows means the lease moved before this release (recovery re-leased
+	// the task, a cancel cleared it, an earlier release landed). It returned
+	// nil until GitHub #1066, the same as a release that landed.
+	if !changed {
+		return persistence.ErrLeaseNotFound
+	}
+	return nil
 }
 
 // FindExpiredLeases finds tasks whose leases expired.

@@ -16,6 +16,9 @@ type Metrics struct {
 	// HeldPutBackTotal counts put-backs of a retry leased inside its hold, by
 	// outcome: ok, retried_ok, failed (GitHub #1055).
 	HeldPutBackTotal *prometheus.CounterVec
+	// FailedAttemptReleaseTotal counts taskFailed's releases of a failed
+	// attempt, by outcome: ok, retried_ok, failed (GitHub #1055, lead 2).
+	FailedAttemptReleaseTotal *prometheus.CounterVec
 
 	// LeasesAcquiredTotal is a counter tracking tasks leased by the scheduler.
 	LeasesAcquiredTotal *prometheus.CounterVec
@@ -210,6 +213,12 @@ func NewMetrics(registerer prometheus.Registerer) *Metrics {
 		Name:      "held_putback_total",
 		Help:      "Put-backs of a retry leased inside its hold, by outcome (ok, retried_ok, failed).",
 	}, []string{"outcome"})
+	m.FailedAttemptReleaseTotal = promauto.With(registerer).NewCounterVec(prometheus.CounterOpts{
+		Namespace: "vornik",
+		Subsystem: "scheduler",
+		Name:      "failed_attempt_release_total",
+		Help:      "Releases of a failed attempt (to QUEUED or FAILED), by outcome (ok, retried_ok, failed); a lease miss is not counted.",
+	}, []string{"outcome"})
 	return m
 }
 
@@ -219,6 +228,15 @@ func (m *Metrics) RecordHeldPutBack(outcome string) {
 		return
 	}
 	m.HeldPutBackTotal.WithLabelValues(outcome).Inc()
+}
+
+// RecordFailedAttemptRelease counts a failed attempt's release by outcome.
+// Nil-safe.
+func (m *Metrics) RecordFailedAttemptRelease(outcome string) {
+	if m == nil || m.FailedAttemptReleaseTotal == nil {
+		return
+	}
+	m.FailedAttemptReleaseTotal.WithLabelValues(outcome).Inc()
 }
 
 // RecordNotStartedDispatch counts a not-started release. Nil-safe.

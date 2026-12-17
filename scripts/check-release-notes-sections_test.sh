@@ -228,6 +228,32 @@ mkdir -p "$tmp/inst-missing"
 d="$(fixture inst-missing-notes 2026-01-09 'A release.')"
 expect 1 "a missing installer is an error, never a skip" --installers "$tmp/inst-missing" "$d/notes" "$d/index.md"
 
+# --- every configuration key decided before a release (#1118) ---
+# With a docs-gen in the tree, --release runs `go run ./cmd/docs-gen coverage
+# --release` there and refuses the release when it fails. A fake go records
+# its arguments; GO_EXIT sets its exit status.
+mkdir -p "$tmp/fakebin"
+cat >"$tmp/fakebin/go" <<'FAKE'
+#!/bin/bash
+echo "$PWD|$*" >>"$FAKE_GO_LOG"
+exit "${GO_EXIT:-0}"
+FAKE
+chmod +x "$tmp/fakebin/go"
+for want in 1 0; do
+	d="$(fixture cov-$want 2026-01-09 'A release.')"; inst "$d/i" 2026.1.1 2026.1.1
+	mkdir -p "$d/i/cmd/docs-gen"
+	log="$tmp/cov-$want.log"; : >"$log"
+	out="$(PATH="$tmp/fakebin:$PATH" FAKE_GO_LOG="$log" GO_EXIT="$want" "$script" --release 2026.1.1 --installers "$d/i" "$d/notes" "$d/index.md" 2>&1)" && rc=0 || rc=$?
+	ok=0
+	if [ "$want" -eq 1 ] && [ "$rc" -ne 0 ]; then ok=1; fi
+	if [ "$want" -eq 0 ] && [ "$rc" -eq 0 ]; then ok=1; fi
+	if grep -qx "$d/i|run ./cmd/docs-gen coverage --release" "$log" && [ "$ok" -eq 1 ]; then
+		pass "--release runs docs-gen coverage --release in the tree (go exit $want -> release rc $rc)"
+	else
+		fail "--release coverage (go exit $want): rc=$rc log=$(cat "$log") $out"
+	fi
+done
+
 if [ "$fails" -gt 0 ]; then
 	echo "check-release-notes-sections_test: $fails failure(s)"
 	exit 1

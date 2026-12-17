@@ -150,3 +150,23 @@ func TestCooldownStateExpires(t *testing.T) {
 		t.Fatalf("aged-out cooldown state must be dropped, got %d entries", len(w.alerted))
 	}
 }
+
+// GitHub #1115 stage 2a (event-subscriptions design section C.6): OnAlert
+// runs once per alert, under the alert's cooldown, so the daemon records one
+// auth_failing event per alert and none while the cooldown holds.
+func TestOnAlertFollowsTheCooldown_1115(t *testing.T) {
+	src := &fakeAuthSource{out: []ConnectorAuthFailure{{ProjectID: "p", Server: "atlassian", Count: 5}}}
+	w, _, now := newWorker(src)
+	var got []string
+	w.OnAlert = func(_ context.Context, f ConnectorAuthFailure) { got = append(got, f.ProjectID+"/"+f.Server) }
+	w.Tick(context.Background())
+	w.Tick(context.Background())
+	if len(got) != 1 || got[0] != "p/atlassian" {
+		t.Fatalf("OnAlert calls inside the cooldown = %v, want one for p/atlassian", got)
+	}
+	*now = now.Add(defaultConnectorAuthCooldown + time.Minute)
+	w.Tick(context.Background())
+	if len(got) != 2 {
+		t.Fatalf("OnAlert calls after the cooldown = %d, want 2", len(got))
+	}
+}

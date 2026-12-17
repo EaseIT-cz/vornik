@@ -1,0 +1,1430 @@
+{
+ "study": "small-model agent quality on Qwen4-35B-A3B (2026-12): polyglot-go-python-v3, 137 measured tasks x 2 repeats per arm. Per task: the mean over its 2 repeats of passed (1 when the hidden tests passed, else 0) and completed (1 when the run's workflow reached its successful end, else 0)",
+ "preregistered": {
+  "name": "2026-12-12-qe-d-decider",
+  "kind": "directional: the arms differ in build, engine build, GPU power cap and engine load, declared before the run",
+  "metric": "hidden_pass_rate",
+  "targetDelta": 0.143,
+  "alpha": 0.025,
+  "pairs": 137,
+  "test": "per-task mean of the 2 repeats, paired by task; exact two-sided sign test on the tasks whose means differ; 95% CI = mean difference +- 1.96 sd/sqrt(n); smallest resolvable difference = (z_0.9875 + z_0.80) sd/sqrt(n)",
+  "reported_pairs": "D minus A and D minus B3 (registered); B3 minus A (shown for completeness)"
+ },
+ "arms": {
+  "A": {
+   "runs": 274,
+   "passed": 142,
+   "completed": 254
+  },
+  "B3": {
+   "runs": 274,
+   "passed": 148,
+   "completed": 261
+  },
+  "D": {
+   "runs": 274,
+   "passed": 155,
+   "completed": 268
+  }
+ },
+ "comparisons": {
+  "D_minus_A": {
+   "hidden_test_pass_rate": {
+    "pairs": 137,
+    "mean_difference": 0.0474,
+    "ci95": [
+     0.0022,
+     0.0927
+    ],
+    "tasks_better": 21,
+    "tasks_worse": 11,
+    "tasks_tied": 105,
+    "sign_test_p": 0.1102,
+    "sd_of_difference": 0.2704,
+    "smallest_resolvable_difference": 0.071,
+    "significant_at_alpha_0_025": false
+   },
+   "completion_rate": {
+    "pairs": 137,
+    "mean_difference": 0.0511,
+    "ci95": [
+     0.0185,
+     0.0837
+    ],
+    "tasks_better": 16,
+    "tasks_worse": 3,
+    "tasks_tied": 118,
+    "sign_test_p": 0.0044,
+    "sd_of_difference": 0.1945,
+    "smallest_resolvable_difference": 0.051,
+    "significant_at_alpha_0_025": true
+   }
+  },
+  "D_minus_B3": {
+   "hidden_test_pass_rate": {
+    "pairs": 137,
+    "mean_difference": 0.0255,
+    "ci95": [
+     -0.0235,
+     0.0746
+    ],
+    "tasks_better": 21,
+    "tasks_worse": 14,
+    "tasks_tied": 102,
+    "sign_test_p": 0.3105,
+    "sd_of_difference": 0.2928,
+    "smallest_resolvable_difference": 0.077,
+    "significant_at_alpha_0_025": false
+   },
+   "completion_rate": {
+    "pairs": 137,
+    "mean_difference": 0.0255,
+    "ci95": [
+     0.0021,
+     0.049
+    ],
+    "tasks_better": 9,
+    "tasks_worse": 2,
+    "tasks_tied": 126,
+    "sign_test_p": 0.0654,
+    "sd_of_difference": 0.1399,
+    "smallest_resolvable_difference": 0.037,
+    "significant_at_alpha_0_025": false
+   }
+  },
+  "B3_minus_A": {
+   "hidden_test_pass_rate": {
+    "pairs": 137,
+    "mean_difference": 0.0219,
+    "ci95": [
+     -0.0307,
+     0.0745
+    ],
+    "tasks_better": 22,
+    "tasks_worse": 17,
+    "tasks_tied": 98,
+    "sign_test_p": 0.5224,
+    "sd_of_difference": 0.3143,
+    "smallest_resolvable_difference": 0.083,
+    "significant_at_alpha_0_025": false
+   },
+   "completion_rate": {
+    "pairs": 137,
+    "mean_difference": 0.0255,
+    "ci95": [
+     -0.0155,
+     0.0666
+    ],
+    "tasks_better": 17,
+    "tasks_worse": 10,
+    "tasks_tied": 110,
+    "sign_test_p": 0.2478,
+    "sd_of_difference": 0.245,
+    "smallest_resolvable_difference": 0.065,
+    "significant_at_alpha_0_025": false
+   }
+  }
+ },
+ "sensitivity_lost_attempt_counted_as_failed": {
+  "note": "arm D, pg-go-change repeat 1 set to not passed and not completed (a harness stop lost a failed run, which was re-run)",
+  "D_minus_A": {
+   "hidden_test_pass_rate": {
+    "pairs": 137,
+    "mean_difference": 0.0438,
+    "ci95": [
+     -0.0021,
+     0.0897
+    ],
+    "tasks_better": 21,
+    "tasks_worse": 12,
+    "tasks_tied": 104,
+    "sign_test_p": 0.1628,
+    "sd_of_difference": 0.2744,
+    "smallest_resolvable_difference": 0.072,
+    "significant_at_alpha_0_025": false
+   },
+   "completion_rate": {
+    "pairs": 137,
+    "mean_difference": 0.0474,
+    "ci95": [
+     0.0139,
+     0.0809
+    ],
+    "tasks_better": 16,
+    "tasks_worse": 4,
+    "tasks_tied": 117,
+    "sign_test_p": 0.0118,
+    "sd_of_difference": 0.2,
+    "smallest_resolvable_difference": 0.053,
+    "significant_at_alpha_0_025": true
+   }
+  },
+  "D_minus_B3": {
+   "hidden_test_pass_rate": {
+    "pairs": 137,
+    "mean_difference": 0.0219,
+    "ci95": [
+     -0.0277,
+     0.0715
+    ],
+    "tasks_better": 21,
+    "tasks_worse": 15,
+    "tasks_tied": 101,
+    "sign_test_p": 0.405,
+    "sd_of_difference": 0.2962,
+    "smallest_resolvable_difference": 0.078,
+    "significant_at_alpha_0_025": false
+   },
+   "completion_rate": {
+    "pairs": 137,
+    "mean_difference": 0.0219,
+    "ci95": [
+     -0.0027,
+     0.0465
+    ],
+    "tasks_better": 9,
+    "tasks_worse": 3,
+    "tasks_tied": 125,
+    "sign_test_p": 0.146,
+    "sd_of_difference": 0.1469,
+    "smallest_resolvable_difference": 0.039,
+    "significant_at_alpha_0_025": false
+   }
+  }
+ },
+ "per_task": [
+  {
+   "task": "pg-go-affine-cipher",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.5,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-all-your-base",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-alphametics",
+   "A_passed_mean": 0.5,
+   "B3_passed_mean": 0.5,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 0.5,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-anagram",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-atbash-cipher",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 0.5,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-baffling-birthdays",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-bank-account",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-binary-search-tree",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 0.5,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-bob",
+   "A_passed_mean": 0.5,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-book-store",
+   "A_passed_mean": 0.5,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 0.5,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-bottle-song",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-camicia",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.5,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 0.0,
+   "B3_completed_mean": 0.5,
+   "D_completed_mean": 0.0
+  },
+  {
+   "task": "pg-go-change",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-circular-buffer",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-complex-numbers",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-connect",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 0.5,
+   "D_completed_mean": 0.5
+  },
+  {
+   "task": "pg-go-crypto-square",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 0.5,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-custom-set",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-diffie-hellman",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 0.5,
+   "D_passed_mean": 0.5,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-dnd-character",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 0.5,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-dominoes",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 0.5,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 0.5,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-error-handling",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 0.5,
+   "D_passed_mean": 0.5,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 0.5,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-etl",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-flatten-array",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-food-chain",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-grep",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 0.5,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 0.5,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-high-scores",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-house",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 0.5,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-isbn-verifier",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-isogram",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-killer-sudoku-helper",
+   "A_passed_mean": 0.5,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-kindergarten-garden",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-linked-list",
+   "A_passed_mean": 0.5,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 0.5,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-meetup",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-ocr-numbers",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 0.0,
+   "D_completed_mean": 0.5
+  },
+  {
+   "task": "pg-go-paasio",
+   "A_passed_mean": 0.5,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-palindrome-products",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-pangram",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-perfect-numbers",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-phone-number",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 0.5,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-piecing-it-together",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-pov",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.5,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 0.5,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-prism",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-protein-translation",
+   "A_passed_mean": 0.5,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-queen-attack",
+   "A_passed_mean": 0.5,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-rail-fence-cipher",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 0.5,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-rectangles",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-relative-distance",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.5,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-resistor-color",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-resistor-color-tolerance",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.5,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 0.5,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-resistor-color-trio",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.5,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-rest-api",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-rna-transcription",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-robot-name",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 0.5,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 0.5,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-roman-numerals",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-run-length-encoding",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-saddle-points",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-satellite",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-say",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 0.5,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-secret-handshake",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-series",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-simple-cipher",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.5,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-simple-linked-list",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-space-age",
+   "A_passed_mean": 0.5,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-spiral-matrix",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-state-of-tic-tac-toe",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 0.5,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-strain",
+   "A_passed_mean": 0.5,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-tournament",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-transpose",
+   "A_passed_mean": 0.5,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.5,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 0.5,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-tree-building",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.5,
+   "D_passed_mean": 0.5,
+   "A_completed_mean": 0.5,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-twelve-days",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.5,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-word-count",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-word-search",
+   "A_passed_mean": 0.5,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-wordy",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-go-yacht",
+   "A_passed_mean": 0.5,
+   "B3_passed_mean": 0.5,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-allergies",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-alphametics",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-atbash-cipher",
+   "A_passed_mean": 0.5,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-bank-account",
+   "A_passed_mean": 0.5,
+   "B3_passed_mean": 0.5,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-binary-search-tree",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-bottle-song",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 0.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-change",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-clock",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-complex-numbers",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-connect",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 0.5,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-difference-of-squares",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-dnd-character",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 0.5,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-dominoes",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.5,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-dot-dsl",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-flower-field",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-food-chain",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-forth",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-game-of-life",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-grade-school",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-grains",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 0.5,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-grep",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 0.5,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-house",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-knapsack",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-largest-series-product",
+   "A_passed_mean": 0.5,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 0.5,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-line-up",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-luhn",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-matching-brackets",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-matrix",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 0.5,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-meetup",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-paasio",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 0.5,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-palindrome-products",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.5,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-phone-number",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-pov",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 0.5,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-protein-translation",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-proverb",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 0.5,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-queen-attack",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 0.5,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-rail-fence-cipher",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-react",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-rectangles",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-relative-distance",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 0.5,
+   "D_passed_mean": 0.5,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-resistor-color",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-resistor-color-expert",
+   "A_passed_mean": 0.5,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.5,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-resistor-color-trio",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-robot-name",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.5,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-rotational-cipher",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-run-length-encoding",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-saddle-points",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-scale-generator",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 0.5,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-scrabble-score",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-simple-cipher",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-simple-linked-list",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-space-age",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-state-of-tic-tac-toe",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.5,
+   "A_completed_mean": 0.0,
+   "B3_completed_mean": 0.5,
+   "D_completed_mean": 0.5
+  },
+  {
+   "task": "pg-python-sublist",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-sum-of-multiples",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-transpose",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-tree-building",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-triangle",
+   "A_passed_mean": 1.0,
+   "B3_passed_mean": 1.0,
+   "D_passed_mean": 1.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-two-bucket",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.0,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 0.5
+  },
+  {
+   "task": "pg-python-variable-length-quantity",
+   "A_passed_mean": 0.5,
+   "B3_passed_mean": 0.5,
+   "D_passed_mean": 0.5,
+   "A_completed_mean": 0.5,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-word-search",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.5,
+   "D_passed_mean": 0.5,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  },
+  {
+   "task": "pg-python-wordy",
+   "A_passed_mean": 0.0,
+   "B3_passed_mean": 0.5,
+   "D_passed_mean": 0.0,
+   "A_completed_mean": 1.0,
+   "B3_completed_mean": 1.0,
+   "D_completed_mean": 1.0
+  }
+ ]
+}

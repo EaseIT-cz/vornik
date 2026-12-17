@@ -39,7 +39,12 @@ type ConnectorAuthWorker struct {
 	// Deliberately NOT an MCP tool. A connector-backed notification would be
 	// subject to the very auth state it is reporting on, so a dead Slack
 	// connector would swallow the alert saying Slack is dead.
-	Alert    func(subject, body string)
+	Alert func(subject, body string)
+	// OnAlert, when set, runs with each alert, under the same cooldown: the
+	// daemon records a connection auth_failing companion event there (GitHub
+	// #1115, event-subscriptions design section C.6). The cooldown is in
+	// memory, so a restart may record one more; a duplicate is harmless.
+	OnAlert  func(ctx context.Context, f ConnectorAuthFailure)
 	Interval time.Duration
 
 	// Cooldown is how long a given (project, server) stays quiet after an
@@ -183,6 +188,9 @@ func (w *ConnectorAuthWorker) Tick(ctx context.Context) {
 			Msg("connector-auth: " + subject)
 		if w.Alert != nil {
 			w.Alert(subject, body)
+		}
+		if w.OnAlert != nil {
+			w.OnAlert(ctx, f)
 		}
 	}
 }

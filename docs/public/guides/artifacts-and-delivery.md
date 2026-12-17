@@ -11,7 +11,7 @@ sources:
     - path: internal/slack/voice.go
       sha256: b919424b5b3d25ba82c76f4c82fac4134f8e9ed323f3667ee570240e3115d36a
     - path: internal/reminders/completion_notifier.go
-      sha256: 39f310edeed8d3f01613224f92615506bf85f755baee580fd44339d9c4b0381f
+      sha256: 93fc0c45eecb3eb426e3c15773017df4352f1e3123f7cba0447ee54d106b84ca
 ---
 # Artifacts & Outbound File Delivery
 

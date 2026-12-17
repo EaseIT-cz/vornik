@@ -2,7 +2,7 @@
 workflowId: "research-subtask"
 displayName: "Research Subtask"
 description: "The leaf unit of deep-research: a researcher investigates ONE self-contained sub-question and writes its findings to a top-level output artifact (artifacts/out/findings.md), harvested into the durable artifact store scoped to this task. Analogous to issue-subtask for code. Subtasks are INDEPENDENT — each runs in its own isolated task workspace and does NOT read sibling subtasks' findings; the deep-research synthesize step aggregates them all via the artifact store. The prompt IS the sub-question; there is no decomposition or publishing here."
-version: "1.2.0"
+version: "1.3.0"
 author: "Vadim Grinco <vadim@grinco.eu>"
 license: "Proprietary"
 # 2026-07-11: leaf workflow for deep-research decomposition. A single
@@ -66,6 +66,20 @@ steps:
       The file must start with an H2 heading naming the sub-question, then your
       findings in clear prose, then a `### Sources` list of the URLs/citations
       you actually used (every material claim must trace to a source).
+
+      Fetch rules (GitHub #1096: a report called two pages "not read" after
+      reading them, because URLs guessed from their titles returned 404):
+        - Fetch only URLs you found: in a search result, as a link on a page
+          you fetched, or in the site's `sitemap.xml` or `llms.txt`.
+          Do not build a URL from a page title or a guessed path.
+        - A failed fetch (404 or other) of a URL you built
+          is not evidence that the page is missing.
+        - Before you write that a page could not be read, check your own
+          fetches in this task. If one returned that page (same host, same
+          title or subject), it WAS read: cite that URL and leave the failed
+          one out.
+        - Write that a page could not be read only when no fetch in this task returned it,
+          and list the URLs you tried.
 
       Do NOT publish anything, do NOT write a final report, and do NOT touch
       vornik-internal files (.autonomy/, CURRENT_TASK.md). Your ONLY output

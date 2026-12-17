@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"vornik.io/vornik/internal/companionevents"
 	"vornik.io/vornik/internal/persistence"
 )
 
@@ -83,8 +84,16 @@ func (r *MCPOAuthTokenRepository) Upsert(ctx context.Context, tok *persistence.M
 	if connectedAt.IsZero() {
 		connectedAt = now
 	}
-	_, err := r.db.ExecContext(ctx,
-		`INSERT INTO mcp_oauth_tokens (`+mcpOAuthColumns+`)
+	err := persistence.RunInTx(ctx, r.db, func(x persistence.DBTX) error {
+		var prior bool
+		err := x.QueryRowContext(ctx, `SELECT needs_reconnect FROM mcp_oauth_tokens
+			WHERE project_id = ? AND server_name = ? AND owner_user_id IS ?`,
+			tok.ProjectID, tok.ServerName, ownerArg(tok.OwnerUserID)).Scan(&prior)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if _, err := x.ExecContext(ctx,
+			`INSERT INTO mcp_oauth_tokens (`+mcpOAuthColumns+`)
 		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		 ON CONFLICT `+ownerConflict(tok.OwnerUserID)+` DO UPDATE SET
 		     resource        = excluded.resource,
@@ -97,14 +106,31 @@ func (r *MCPOAuthTokenRepository) Upsert(ctx context.Context, tok *persistence.M
 		     connected_by    = excluded.connected_by,
 		     needs_reconnect = excluded.needs_reconnect,
 		     updated_at      = excluded.updated_at`,
-		tok.ProjectID, tok.ServerName, tok.Resource, tok.ClientID, tok.AccessToken,
-		tok.RefreshToken, sqliteTimePtr(tok.ExpiresAt), tok.Scopes, tok.RedirectURI, tok.ConnectedBy,
-		boolToInt(tok.NeedsReconnect), sqliteTime(connectedAt), sqliteTime(now), ownerArg(tok.OwnerUserID),
-	)
+			tok.ProjectID, tok.ServerName, tok.Resource, tok.ClientID, tok.AccessToken,
+			tok.RefreshToken, sqliteTimePtr(tok.ExpiresAt), tok.Scopes, tok.RedirectURI, tok.ConnectedBy,
+			boolToInt(tok.NeedsReconnect), sqliteTime(connectedAt), sqliteTime(now), ownerArg(tok.OwnerUserID),
+		); err != nil {
+			return err
+		}
+		// A grant stored over one flagged needs_reconnect is a reconnect: a
+		// connection ok event (GitHub #1115, design section C.6).
+		if prior && !tok.NeedsReconnect {
+			return recordConnectionEvent(ctx, x, tok.ProjectID, tok.ServerName, "ok")
+		}
+		return nil
+	})
 	if err != nil {
 		return fmt.Errorf("sqlite: mcp_oauth_tokens upsert: %w", err)
 	}
 	return nil
+}
+
+// recordConnectionEvent writes one connection event on x, the transaction
+// of the change (GitHub #1115, event-subscriptions design section C.6).
+func recordConnectionEvent(ctx context.Context, x persistence.DBTX, projectID, server, state string) error {
+	_, _, err := companionevents.Record(ctx, NewCompanionEventRepository(x), x,
+		companionevents.Event{Kind: companionevents.KindConnection, SubjectID: server, State: state, ProjectID: projectID})
+	return err
 }
 
 // SwapRefreshToken replaces the grant only if the stored refresh token is still the one the
@@ -135,13 +161,25 @@ func (r *MCPOAuthTokenRepository) SwapRefreshToken(ctx context.Context, usedRefr
 	return n > 0, nil
 }
 
-// MarkNeedsReconnect flags the grant as requiring human re-consent.
+// MarkNeedsReconnect flags the grant as requiring human re-consent. The flag
+// going up writes a connection needs_reconnect event in the same transaction
+// (GitHub #1115, design section C.6); a grant already flagged is left as it
+// is and writes none.
 func (r *MCPOAuthTokenRepository) MarkNeedsReconnect(ctx context.Context, projectID, serverName, owner string) error {
-	_, err := r.db.ExecContext(ctx,
-		`UPDATE mcp_oauth_tokens
-		    SET needs_reconnect = 1, updated_at = ?
-		  WHERE project_id = ? AND server_name = ? AND owner_user_id IS ?`,
-		sqliteTime(time.Now().UTC()), projectID, serverName, ownerArg(owner))
+	err := persistence.RunInTx(ctx, r.db, func(x persistence.DBTX) error {
+		res, err := x.ExecContext(ctx,
+			`UPDATE mcp_oauth_tokens
+			    SET needs_reconnect = 1, updated_at = ?
+			  WHERE project_id = ? AND server_name = ? AND owner_user_id IS ? AND needs_reconnect = 0`,
+			sqliteTime(time.Now().UTC()), projectID, serverName, ownerArg(owner))
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			return err
+		}
+		return recordConnectionEvent(ctx, x, projectID, serverName, "needs_reconnect")
+	})
 	if err != nil {
 		return fmt.Errorf("sqlite: mcp_oauth_tokens mark needs_reconnect: %w", err)
 	}

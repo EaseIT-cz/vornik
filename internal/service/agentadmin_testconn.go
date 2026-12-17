@@ -13,6 +13,7 @@ import (
 	"vornik.io/vornik/internal/agentadmin"
 	"vornik.io/vornik/internal/agentns"
 	"vornik.io/vornik/internal/apigateway"
+	"vornik.io/vornik/internal/companionevents"
 	"vornik.io/vornik/internal/mcp"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/registry"
@@ -231,12 +232,14 @@ func (s *agentAdminService) probeAPI(ctx context.Context, pid string, api regist
 }
 
 // auditTestConn writes the probe's row; the newest one is "last checked"
-// in list_my_setup and on the assistants page. A failed write is logged and
-// never fails the answer.
+// in list_my_setup and on the assistants page. Then it records the
+// connection event (recordTestConnEvent). A failed write is logged and never
+// fails the answer.
 func (s *agentAdminService) auditTestConn(ctx context.Context, pid, name string, res agentadmin.ConnectionResult) {
 	if s.c.repos == nil || s.c.repos.ToolAudit == nil {
 		return
 	}
+	prev := s.connectionCheckOf(ctx, pid, name).LastResult
 	outcome := "error"
 	if res.Code == agentadmin.ConnOK {
 		outcome = "ok"
@@ -250,6 +253,32 @@ func (s *agentAdminService) auditTestConn(ctx context.Context, pid, name string,
 	}
 	if err := s.c.repos.ToolAudit.Log(ctx, entry); err != nil {
 		s.c.Logger.Warn().Err(err).Str("project", pid).Str("connection", name).Msg("agent admin: test_connection audit write failed")
+		return
+	}
+	s.recordTestConnEvent(ctx, pid, name, res.Code, prev)
+}
+
+// recordTestConnEvent writes the connection event of one probe (GitHub
+// #1115, event-subscriptions design section C.6): test_failed for any code
+// but ok, and ok only when the previous probe on record failed (a
+// recovery). The probe row has no transaction to join (ToolAudit.Log is one
+// statement), so the event is written right after it in its own short one;
+// two concurrent probes may both record a recovery, a harmless duplicate.
+func (s *agentAdminService) recordTestConnEvent(ctx context.Context, pid, name string, code agentadmin.ConnectionCode, prev string) {
+	state := "test_failed"
+	if code == agentadmin.ConnOK {
+		if prev == string(agentadmin.ConnOK) || prev == "never" {
+			return
+		}
+		state = "ok"
+	}
+	if s.c.repos.CompanionEvents == nil {
+		return
+	}
+	if _, _, err := companionevents.Record(ctx, s.c.repos.CompanionEvents, nil, companionevents.Event{
+		Kind: companionevents.KindConnection, SubjectID: name, State: state, ProjectID: pid,
+	}); err != nil {
+		s.c.Logger.Warn().Err(err).Str("project", pid).Str("connection", name).Msg("agent admin: test_connection event write failed")
 	}
 }
 

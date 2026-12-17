@@ -2,7 +2,7 @@
 workflowId: "deep-research"
 displayName: "Deep Research → Report"
 description: "Long-running decomposed research, mirroring issue-fix for code. A decompose step (lead) splits a complex research request into self-contained sub-questions and emits them as delegatedTasks (SEQUENTIAL, each pinned to research-subtask) — the delegation engine schedules and runs each as its own durable task, so a large investigation can span hours or DAYS and survives daemon restarts. Each subtask writes its findings as a durable output artifact (stored per-task in the artifact store); on resume the writer's synthesize step declares stage_child_artifacts, so the executor deterministically stages every child's findings into artifacts/in/ (job-scoped by task lineage — never another job's), and the writer synthesizes them into one report, artifacts/out/deliverable.md, which is the deliverable. For a simple question the lead emits ONE subtask and it behaves like plain research."
-version: "1.3.0"
+version: "1.4.2"
 author: "Vadim Grinco <vadim@grinco.eu>"
 license: "Proprietary"
 # 2026-07-11: gives the assistant a decomposed research path so complex,
@@ -138,6 +138,15 @@ steps:
          consolidated `## Sources` section merging the per-file citations
          (deduped). Do NOT drop any sub-question's material, and do NOT invent
          content for a missing/empty one — note the gap instead.
+      4. Fetch failures (GitHub #1096). A findings file may list a fetch that
+         failed (404 or other) for a page that the same file, or another one,
+         read and cites. Check each listed failure against the pages read in
+         ALL the files, the same file included:
+         a fetch failure is not a gap when any findings file read the same page
+         (same host, same title or subject); use what was read and leave the
+         failure out. A failed fetch alone is not evidence that the page is missing:
+         where no file read a page, say what is not established and which URLs failed,
+         not that the page does not exist.
 
       Do NOT publish the report anywhere, and do NOT touch vornik-internal
       files (.autonomy/, CURRENT_TASK.md).

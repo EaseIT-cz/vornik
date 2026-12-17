@@ -84,9 +84,9 @@ const WorkflowDescriptionMaxLen = 1024
 type Workflow struct {
 
 	// ID is the unique identifier for the workflow (required)
-	ID string `yaml:"workflowId"`
+	ID string `yaml:"workflowId" doc:"The workflow's unique identifier; required."`
 	// DisplayName is a human-readable name for the workflow
-	DisplayName string `yaml:"displayName"`
+	DisplayName string `yaml:"displayName" doc:"A human-readable name for the workflow."`
 	// Description is a short, free-form summary of the workflow's
 	// intent. Required by the workflow_md_shape doctor check so
 	// every shipped workflow carries enough context for the
@@ -94,11 +94,11 @@ type Workflow struct {
 	// without forcing the operator to crack open the Markdown
 	// body. Hard-capped at WorkflowDescriptionMaxLen characters
 	// — see Validate for the rationale.
-	Description string `yaml:"description"`
+	Description string `yaml:"description" doc:"A short, free-form summary of the workflow's intent, surfaced in the dashboard, picker and doctor report. It is required by the workflow_md_shape doctor check and is hard-capped in length."`
 	// Version is the workflow version (for tracking)
-	Version string `yaml:"version"`
+	Version string `yaml:"version" doc:"Records the workflow version for tracking."`
 	// Entrypoint is the first step to execute (required)
-	Entrypoint string `yaml:"entrypoint"`
+	Entrypoint string `yaml:"entrypoint" doc:"The ID of the first step to execute; required."`
 	// Steps defines all workflow steps
 	Steps map[string]WorkflowStep `yaml:"steps"`
 	// Terminals define end states for the workflow
@@ -110,22 +110,22 @@ type Workflow struct {
 	// ConfigAssistantEnabled is the configuration assistant's per-subject
 	// kill switch for this workflow (design §8.2): explicit false disables;
 	// absent leaves it enabled.
-	ConfigAssistantEnabled *bool `yaml:"config_assistant_enabled,omitempty"`
+	ConfigAssistantEnabled *bool `yaml:"config_assistant_enabled,omitempty" doc:"Per-workflow kill switch for the configuration assistant: only an explicit false disables it, while absent leaves it enabled."`
 	// ResumeAfterChildren opts a custom workflow into the strict-adaptive
 	// resume guard: when a step delegates child task(s) (selected_workflow)
 	// and the parent pauses on WAITING_FOR_CHILDREN, the resumed execution
 	// detects the existing children and advances to the step's OnSuccess
 	// (e.g. a publish step) instead of re-running the delegate. The built-in
 	// `adaptive` workflow gets this implicitly; custom workflows must opt in.
-	ResumeAfterChildren bool `yaml:"resume_after_children"`
+	ResumeAfterChildren bool `yaml:"resume_after_children" doc:"Opts a custom workflow into the strict-adaptive resume guard: after a step delegates child tasks and the parent waits for them, the resumed execution advances to the step's on-success target instead of re-running the delegate. Built-in adaptive workflows get this implicitly."`
 	// MaxStepVisits limits how many times a single step can be visited
 	// before the workflow fails. Prevents infinite rework loops. Default 3.
-	MaxStepVisits int `yaml:"maxStepVisits"`
+	MaxStepVisits int `yaml:"maxStepVisits" doc:"Limits how many times a single step can be visited before the workflow fails, preventing infinite rework loops. Default 3."`
 	// MaxIterations limits the total number of step transitions in the
 	// workflow loop before the execution is terminated. This acts as a
 	// global circuit breaker complementing the per-step MaxStepVisits.
 	// Default 20.
-	MaxIterations int `yaml:"maxIterations"`
+	MaxIterations int `yaml:"maxIterations" doc:"Limits the total number of step transitions in the workflow loop before the execution is terminated, acting as a global circuit breaker. Default 20."`
 	// MaxWallClock is the hard ceiling on a single execution's
 	// wall-clock duration. The executor cancels the run when this
 	// elapses regardless of what the agents are doing — protects
@@ -136,7 +136,7 @@ type Workflow struct {
 	// to kill legitimate long autonomous runs (researcher scrapes,
 	// scout walks); 1h is a sensible global default for code/dev
 	// workflows, longer for research.
-	MaxWallClock string `yaml:"maxWallClock"`
+	MaxWallClock string `yaml:"maxWallClock" doc:"A Go duration string, such as \"30m\" or \"1h\", setting a hard ceiling on one execution's wall-clock time; the executor cancels the run when it elapses. Empty means no cap."`
 	// CleanupArtifacts lists workspace-relative paths that the
 	// executor MUST delete at workflow start, before the entrypoint
 	// step runs. Use this for canonical artifacts the workflow's
@@ -163,7 +163,7 @@ type Workflow struct {
 	//     - artifacts/out/research.md
 	//     - artifacts/out/deliverable.md
 	//     - artifacts/out/summary.txt
-	CleanupArtifacts []string `yaml:"cleanup_artifacts,omitempty"`
+	CleanupArtifacts []string `yaml:"cleanup_artifacts,omitempty" doc:"Lists workspace-relative paths the executor deletes at workflow start, before the entrypoint runs, so downstream steps cannot read stale output. Paths must be explicit files inside the workspace; missing files are ignored, and per-file delete errors are logged without failing the workflow."`
 	// Pedantic, when set true, disables the swarm-recovery flow for
 	// every task running this workflow: on_fail routing falls
 	// straight through to the configured terminal failure target
@@ -173,7 +173,7 @@ type Workflow struct {
 	// pedantic flag in the task payload. Pointer so an absent field
 	// reads as nil (defer to project / task scope). See
 	// https://docs.vornik.io §6.
-	Pedantic *bool `yaml:"pedantic,omitempty"`
+	Pedantic *bool `yaml:"pedantic,omitempty" doc:"When true, disables swarm recovery for every task running this workflow: on_fail routing goes straight to the configured terminal failure target instead of surfacing a decision checkpoint. It overrides the project-level flag, but a task-level flag can override it; absent defers to project and task scope."`
 	// A2A controls the agent-to-agent boundary exposure for this
 	// workflow. Default-off: an existing workflow doesn't
 	// accidentally become a public A2A agent on a daemon upgrade.
@@ -185,7 +185,7 @@ type Workflow struct {
 	// delegations up front — a workflow that reads exclusively
 	// from context.inputArtifacts otherwise no-ops silently
 	// (2026-06-05 rag-ingest incident).
-	RequireInputArtifacts bool `yaml:"require_input_artifacts,omitempty"`
+	RequireInputArtifacts bool `yaml:"require_input_artifacts,omitempty" doc:"When true, makes inputArtifacts mandatory for companion delegate() calls targeting this workflow; artifact-less delegations are rejected up front."`
 	// IngestInputArtifacts, when true, makes the executor ingest the
 	// task's staged input artifacts DIRECTLY into project RAG memory
 	// after the workflow completes — no agent in the copy loop. This
@@ -197,14 +197,14 @@ type Workflow struct {
 	// preserving repo_scope and the full ingest pipeline. Gate is
 	// essential: without it, every task with uploaded attachments
 	// (Telegram/email/research inputs) would be dumped into RAG.
-	IngestInputArtifacts bool `yaml:"ingest_input_artifacts,omitempty"`
+	IngestInputArtifacts bool `yaml:"ingest_input_artifacts,omitempty" doc:"When true, the executor ingests the task's staged input artifacts directly into project RAG memory after the workflow completes, without an agent copy step. When false or unset, this deterministic ingest does not run."`
 	// IngestOutputArtifacts, when set to false, keeps the task's OUTPUT
 	// artifacts out of project memory (the executor's ingestOutputArtifacts
 	// skips the workflow). Absent means ingest, today's behaviour. The A2A
 	// architect sets it so nothing one caller's run writes can reach the
 	// next caller's retrieval (architect design §4.2 C6, #614). Read it
 	// through WantsOutputIngest.
-	IngestOutputArtifacts *bool `yaml:"ingest_output_artifacts,omitempty"`
+	IngestOutputArtifacts *bool `yaml:"ingest_output_artifacts,omitempty" doc:"When set to false, keeps the task's output artifacts out of project memory. Absent means ingest them, matching the default behaviour."`
 	// Broker, when set, makes this a broker workflow: a front-end agent's
 	// key on a broker project may run it with typed inputs, and the
 	// companion returns only the declared egress document. Nil for every
@@ -226,7 +226,7 @@ type WorkflowA2A struct {
 	// the daemon's agent card index and reachable via POST
 	// /a2a/v1/agents/<project>/<workflow>/tasks. The workflow's
 	// project still gates access via the existing API-key auth.
-	Publish bool `yaml:"publish,omitempty"`
+	Publish bool `yaml:"publish,omitempty" doc:"When true, makes the workflow discoverable through the daemon's agent card index and reachable through its A2A task endpoint; the workflow's project still controls access through API-key auth."`
 
 	// Projects lists the project IDs under which this workflow is
 	// published as an A2A agent. Workflows are a global shared
@@ -235,7 +235,7 @@ type WorkflowA2A struct {
 	// project (a cartesian over the registry). When empty, publish
 	// falls back to the project whose default workflow this is
 	// (back-compat with the original default-workflow-only gate).
-	Projects []string `yaml:"projects,omitempty"`
+	Projects []string `yaml:"projects,omitempty" doc:"Lists the project IDs under which the workflow is published as an A2A agent. When empty, publishing falls back to the project whose default workflow it is."`
 
 	// Answer, when set, is the egress policy for what an A2A caller
 	// receives: only this artifact, only these keys, only from a COMPLETED
@@ -247,7 +247,7 @@ type WorkflowA2A struct {
 	// DailyQuotaPerKey is how many tasks of this workflow one caller key may
 	// create per UTC day; 0 means DefaultA2ADailyQuotaPerKey (#617, federation
 	// design, amendment 2026-11-06).
-	DailyQuotaPerKey int `yaml:"dailyQuotaPerKey,omitempty"`
+	DailyQuotaPerKey int `yaml:"dailyQuotaPerKey,omitempty" doc:"Sets how many tasks of this workflow one caller key may create per UTC day. 0 uses the daemon's default daily quota."`
 }
 
 // DefaultA2ADailyQuotaPerKey is twice the busiest measured A2A day (21 tasks
@@ -268,13 +268,13 @@ func (a WorkflowA2A) EffectiveDailyQuotaPerKey() int {
 type WorkflowA2AAnswer struct {
 	// Artifact is the output file name the answer is read from (the name the
 	// agent gave it, before the executor's disambiguation suffix).
-	Artifact string `yaml:"artifact"`
+	Artifact string `yaml:"artifact" doc:"Names the output file the answer is read from, using the name the agent gave it before the executor's disambiguation suffix."`
 	// Fields are the only top-level keys of the artifact's JSON object sent.
-	Fields []string `yaml:"fields"`
+	Fields []string `yaml:"fields" doc:"Lists the only top-level keys of the artifact's JSON object that are sent to the caller."`
 	// MaxBytes caps the re-encoded answer; over it the caller gets nothing.
-	MaxBytes int `yaml:"maxBytes"`
+	MaxBytes int `yaml:"maxBytes" doc:"Caps the re-encoded answer in bytes; over the cap the caller receives nothing."`
 	// CodeBlocks is "refuse" (the default when empty) or "strip".
-	CodeBlocks string `yaml:"codeBlocks,omitempty"`
+	CodeBlocks string `yaml:"codeBlocks,omitempty" doc:"Sets how fenced code blocks in the answer are handled: \"refuse\" (the default when empty) or \"strip\"."`
 }
 
 // A2AAnswerReadBound is the most an answer artifact may hold before it is
@@ -317,24 +317,43 @@ func (w *Workflow) validateA2AAnswer(filename string) error {
 	return nil
 }
 
+// validStepTypes are the step types a workflow may use. The validation
+// error lists them from this table, so the two cannot drift (GitHub #1121:
+// the message had left out decide). a2a_call shipped 2026-05-25 (A2A Phase
+// B); system powers document-ingest (B-7).
+var validStepTypes = map[string]bool{
+	"agent": true, "gate": true, "approval": true, "plan": true, "call_project": true,
+	"spawn_project": true, "a2a_call": true, "system": true, "parallel": true, "decide": true,
+}
+
+// validStepTypeList is validStepTypes, sorted and comma-separated.
+func validStepTypeList() string {
+	names := make([]string, 0, len(validStepTypes))
+	for n := range validStepTypes {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return strings.Join(names, ", ")
+}
+
 // WorkflowStep represents a single step in a workflow
 type WorkflowStep struct {
-	// Type of step: "agent", "gate", "approval", "plan", "call_project" (required)
-	Type string `yaml:"type"`
+	// Type is the step type (required); validStepTypes lists them.
+	Type string `yaml:"type" doc:"The step type, required: agent, gate, approval, plan, call_project, spawn_project, a2a_call, system, parallel or decide."`
 	// Role specifies which swarm role performs this step (for agent type)
-	Role string `yaml:"role"`
+	Role string `yaml:"role" doc:"Names the swarm role that performs this step when type is agent."`
 	// Prompt is the instruction given to the agent
-	Prompt string `yaml:"prompt"`
+	Prompt string `yaml:"prompt" doc:"The instruction given to the agent for this step."`
 	// MaxToolIterations lowers, never raises, the tool-call budget the step's
 	// role would get (VORNIK_MAX_TOOL_ITERATIONS); zero means unset. A warm
 	// role's running container cannot take it (GitHub #953,
 	// dynamic-tool-budget-design.md §15).
-	MaxToolIterations int `yaml:"maxToolIterations,omitempty"`
+	MaxToolIterations int `yaml:"maxToolIterations,omitempty" doc:"Lowers, but never raises, the step role's tool-call budget, in tool calls; zero or unset leaves the role's configured budget unchanged. A warm role container cannot apply the per-step limit."`
 	// OnSuccess is the next step to transition to on success
-	OnSuccess string `yaml:"on_success"`
+	OnSuccess string `yaml:"on_success" doc:"Names the next step to transition to when the step succeeds."`
 	// OnFail is the step to transition to when the agent fails.
 	// If empty, a failure causes the entire execution to fail.
-	OnFail string `yaml:"on_fail"`
+	OnFail string `yaml:"on_fail" doc:"Names the step to transition to when the agent fails. If empty, the failure fails the entire execution."`
 	// Gates define conditional transitions
 	Gates []WorkflowGate `yaml:"gates"`
 
@@ -352,9 +371,9 @@ type WorkflowStep struct {
 	// reported outcome is looked up here, and OnSuccess is the fallback — an
 	// outcome absent from the map routes normally, so a handler growing a new
 	// outcome value cannot break a workflow that does not name it.
-	OnOutcome map[string]string `yaml:"on_outcome,omitempty"`
+	OnOutcome map[string]string `yaml:"on_outcome,omitempty" doc:"Routes a system step by mapping the handler's reported outcome to a step or terminal. A failure still follows on_fail; otherwise an outcome absent from the map falls back to on_success."`
 	// Timeout for this step (e.g., "30m")
-	Timeout string `yaml:"timeout"`
+	Timeout string `yaml:"timeout" doc:"Sets this step's time limit, using a duration string such as 30m."`
 	// Retry configures this step's retry ladder. Optional: a zero value
 	// reproduces the executor's built-in behaviour exactly, so omitting it
 	// changes nothing.
@@ -371,7 +390,7 @@ type WorkflowStep struct {
 	// Looked up at dispatch in the executor's handler registry
 	// (e.g. "rag.extract", "rag.index"). Required when Type ==
 	// "system"; ignored for other types. B-7.
-	Handler string `yaml:"handler,omitempty"`
+	Handler string `yaml:"handler,omitempty" doc:"Names the system handler that runs a system step, resolved from the executor's handler registry. Required when type is system; ignored for other step types."`
 
 	// GatingReviews, on a `forge.post_review` step, opts the change-request
 	// review into a REAL forge review state: the reviewer's verdict is posted
@@ -382,7 +401,7 @@ type WorkflowStep struct {
 	// REQUEST_CHANGES). Default false keeps the safe legacy behavior — the
 	// review prose (incl. the "✅ Approved" header) is posted as a COMMENT and
 	// never gates the PR. Ignored for non-`forge.post_review` steps.
-	GatingReviews bool `yaml:"gating_reviews,omitempty"`
+	GatingReviews bool `yaml:"gating_reviews,omitempty" doc:"On a forge.post_review step, posts the verdict as an APPROVE or REQUEST_CHANGES review, which can satisfy branch protection and trigger auto-merge, instead of a plain comment. Defaults to false, preserving a non-gating comment; ignored for other step types."`
 
 	// GitHub #801 (github-app-channel design, "A review good by default").
 	// MaskSecrets, on forge.fetch_diff, masks every value the secret detector
@@ -392,11 +411,11 @@ type WorkflowStep struct {
 	// CheckConclusion "from_verdict" makes it fail on a kept blocker (default
 	// neutral). Gather, on context.gather, names the earlier steps whose
 	// messages it re-emits for the next agent.
-	MaskSecrets     bool     `yaml:"mask_secrets,omitempty"`
-	GroundFindings  bool     `yaml:"ground_findings,omitempty"`
-	CheckRun        bool     `yaml:"check_run,omitempty"`
-	CheckConclusion string   `yaml:"check_conclusion,omitempty"`
-	Gather          []string `yaml:"gather,omitempty"`
+	MaskSecrets     bool     `yaml:"mask_secrets,omitempty" doc:"On a forge.fetch_diff step, masks every value found by the secret detector and proves the mask with a rescan, failing closed."`
+	GroundFindings  bool     `yaml:"ground_findings,omitempty" doc:"On a forge.post_review step, drops findings that are not on an added line or that contain a secret-shaped value."`
+	CheckRun        bool     `yaml:"check_run,omitempty" doc:"On a forge.post_review step, also posts a check run beside the review."`
+	CheckConclusion string   `yaml:"check_conclusion,omitempty" doc:"Conclusion of the check run: empty for neutral, or from_verdict to fail it when a blocking finding is kept."`
+	Gather          []string `yaml:"gather,omitempty" doc:"Names the earlier steps whose messages a context.gather step re-emits for the next agent."`
 
 	// DelegatedWorkflow pins the workflow that `delegatedTasks` emitted by THIS
 	// step run under, when a delegation spec doesn't set its own. It makes
@@ -404,7 +423,7 @@ type WorkflowStep struct {
 	// per-task `workflow` field (incident 2026-06-13: issue-fix's decompose lead
 	// omitted it, so subtasks fell back to the project default `dev-pipeline`).
 	// Empty = the spec's own workflow, else the project default.
-	DelegatedWorkflow string `yaml:"delegated_workflow,omitempty"`
+	DelegatedWorkflow string `yaml:"delegated_workflow,omitempty" doc:"Pins the workflow used by delegatedTasks emitted by this step when a delegation spec does not set its own. Empty uses the spec's own workflow, then the project default."`
 
 	// RequireOutputGlob declares a file-output contract for an agent step:
 	// after a successful run, at least one file matching this glob must
@@ -416,7 +435,7 @@ type WorkflowStep struct {
 	// task_20260712143854_429a3500d692d23c: 7 of 8 deep-research subtasks
 	// COMPLETED without writing their promised findings file, and the
 	// chain "succeeded" all the way to a publisher holding no deliverable.
-	RequireOutputGlob string `yaml:"require_output_glob,omitempty"`
+	RequireOutputGlob string `yaml:"require_output_glob,omitempty" doc:"Requires an agent step to write at least one file matching this glob during the step, or the step fails with a schema violation and receives one corrective retry before giving up. Globs starting with project/ resolve against the task's worktree or persistent project directory; all others resolve against the step's staging workspace. The step's role needs a file-writing tool (file_write, file_edit, run_shell or document_render, or no allowedTools list); otherwise the doctor's workflow_swarm_compat check warns."`
 
 	// RequireReviewActions (GitHub #751, reviewable-output design §6.12): the
 	// file require_output_glob matched is a review that must open with a
@@ -424,7 +443,7 @@ type WorkflowStep struct {
 	// ship.", within its first 150 words. Refused like the output contract:
 	// one corrective retry, then on_fail. Set by the companion review
 	// workflows, whose prompts state the format.
-	RequireReviewActions bool `yaml:"require_review_actions,omitempty" since:"2026.11.7"`
+	RequireReviewActions bool `yaml:"require_review_actions,omitempty" since:"2026.11.7" doc:"Requires the review file matched by require_output_glob to open with a Verdict: line and a numbered ## Actions list, or No action: ship., within its first 150 words. A violation receives one corrective retry, then follows on_fail."`
 
 	// RequireTools declares a TOOL contract for an agent step: after an
 	// otherwise-successful run, each named tool must have at least one
@@ -446,7 +465,7 @@ type WorkflowStep struct {
 	// uses, so an author writes what they already write in allowedTools.
 	//
 	// Design: https://docs.vornik.io §3.3
-	RequireTools []string `yaml:"require_tools,omitempty"`
+	RequireTools []string `yaml:"require_tools,omitempty" doc:"Requires each named tool to have at least one successful call recorded in the step's tool audit log after an otherwise-successful agent run, or the step fails with a schema violation and receives one corrective retry. Names may be fully qualified as mcp__server__tool or use the bare tool segment."`
 
 	// AuthFailureMode decides whether an AUTH-class tool failure fails this
 	// step. "fail" (the default, and the value for every step that does not
@@ -467,7 +486,7 @@ type WorkflowStep struct {
 	// outcome_class 'auth', still counted by the connector_auth doctor check,
 	// and still raises the operator alert. There is no way to make a
 	// connector failure invisible.
-	AuthFailureMode string `yaml:"auth_failure_mode,omitempty"`
+	AuthFailureMode string `yaml:"auth_failure_mode,omitempty" doc:"Decides whether an auth-class tool failure fails the step: \"fail\" (the default) or \"continue\". \"continue\" opts out of failure routing only; the failure is still recorded, counted by the connector-auth check and raises the operator alert."`
 
 	// StageChildArtifacts, when true on the step that runs AFTER a
 	// `delegatedTasks` fan-out (a resume_after_children consumer step),
@@ -483,7 +502,7 @@ type WorkflowStep struct {
 	// byte-identical to today (I2). Workflow-agnostic: deep-research is the
 	// first adopter, but any aggregating workflow opts in with this one flag.
 	// See https://docs.vornik.io §3.1–§3.5.
-	StageChildArtifacts bool `yaml:"stage_child_artifacts,omitempty"`
+	StageChildArtifacts bool `yaml:"stage_child_artifacts,omitempty" doc:"On a resume-after-children consumer step, stages the delegated children's output artifacts from durable storage into this step's artifacts/in/ and injects a summary of expected, staged, missing, and empty inputs into its context. Default false leaves existing behaviour unchanged."`
 
 	// StageChildArtifactsInclude optionally narrows WHICH of the children's
 	// artifacts stage, as a filepath.Match glob against each artifact's own
@@ -508,7 +527,7 @@ type WorkflowStep struct {
 	// completeness contract is preserved under filtering, so a silently
 	// over-narrow glob still surfaces to the consumer rather than looking like
 	// a child that had nothing to say.
-	StageChildArtifactsInclude string `yaml:"stage_child_artifacts_include,omitempty"`
+	StageChildArtifactsInclude string `yaml:"stage_child_artifacts_include,omitempty" doc:"Optionally narrows which child artifacts are staged, using filepath.Match syntax against each artifact's own filename; empty (the default) stages every artifact from each child's latest completed execution. A child that produced artifacts but none matching the glob is reported in the summary's empty list."`
 
 	// MaxVisits optionally bounds how many times THIS step may be entered,
 	// tighter than the workflow-global MaxStepVisits. On the (MaxVisits+1)-th
@@ -518,7 +537,7 @@ type WorkflowStep struct {
 	// bound rework loopbacks — e.g. issue-fix's `remediate` caps the
 	// review→remediate loop at 2 rounds (design
 	// https://docs.vornik.io).
-	MaxVisits int `yaml:"maxVisits,omitempty"`
+	MaxVisits int `yaml:"maxVisits,omitempty" doc:"Caps how many times this step may be entered, tighter than the workflow-global visit cap. Zero or unset applies no per-step cap; exceeding it routes to on_fail with the prior step's result instead of raising the global hard error."`
 
 	// --- call_project step fields (Phase A of inter-project
 	// orchestration; LLD https://docs.vornik.io
@@ -526,17 +545,17 @@ type WorkflowStep struct {
 
 	// TargetProject is the callee project's ID. Required when
 	// Type == "call_project".
-	TargetProject string `yaml:"target_project,omitempty"`
+	TargetProject string `yaml:"target_project,omitempty" doc:"The callee project's ID. Required when type is call_project."`
 	// TargetWorkflow is the workflow ID the callee project
 	// should run for this call. Required when Type ==
 	// "call_project".
-	TargetWorkflow string `yaml:"target_workflow,omitempty"`
+	TargetWorkflow string `yaml:"target_workflow,omitempty" doc:"The workflow ID the callee project should run. Required when type is call_project."`
 	// Payload is the typed input passed to the callee task.
 	// Keys are arbitrary strings (matched to the callee
 	// workflow's expected inputs); values can contain
 	// ${outputs.<step>.<field>} references that the executor
 	// interpolates at step entry.
-	Payload map[string]any `yaml:"payload,omitempty"`
+	Payload map[string]any `yaml:"payload,omitempty" doc:"Typed input passed to the callee task, with arbitrary string keys matched to the callee workflow's expected inputs. Values may contain ${outputs.<step>.<field>} references, which the executor interpolates when the step starts."`
 	// Expect declares the result envelope schema the caller
 	// requires. Required when Type == "call_project"; the
 	// schema name must exist in the schema_registry.
@@ -550,7 +569,7 @@ type WorkflowStep struct {
 	// workflows where the operator would rather kill the
 	// callee than have it consume more budget after the
 	// caller has moved on.
-	CancelOnTimeout bool `yaml:"cancel_on_timeout,omitempty"`
+	CancelOnTimeout bool `yaml:"cancel_on_timeout,omitempty" doc:"When true, the timeout scanner also cascade-cancels the callee task in addition to recording the timeout. Default false leaves the callee running so its work may still be useful."`
 
 	// --- spawn_project step fields (Phase B; LLD §6.2) ---
 
@@ -558,14 +577,14 @@ type WorkflowStep struct {
 	// Required when Type == "spawn_project". Must be in the
 	// project-templates catalog AND the spawning project's
 	// AllowSpawn.Templates allowlist.
-	Template string `yaml:"template,omitempty"`
+	Template string `yaml:"template,omitempty" doc:"Project-template slug to materialise for a spawn_project step. Required for that type and must appear in both the project-template catalog and the spawning project's AllowSpawn.Templates allowlist."`
 	// Params are the template parameter values used at render
 	// time. The catalog validator rejects unknown keys, missing
 	// required fields, regex / enum violations, etc. The "name"
 	// param is conventionally the spawned project's slug — the
 	// LLD recommends workflows interpolate a uniqueness suffix
 	// (date / ulid) to avoid PROJECT_EXISTS collisions.
-	Params map[string]any `yaml:"params,omitempty"`
+	Params map[string]any `yaml:"params,omitempty" doc:"Template parameter values used when rendering the spawned project's template. The catalog validator rejects unknown keys, missing required fields, and regex or enum violations; name conventionally supplies the project slug."`
 	// InitialTask, when set, drops a seed task into the spawned
 	// project's queue. Optional; spawning a project without an
 	// initial_task is valid (the spawned project's autonomy
@@ -579,14 +598,14 @@ type WorkflowStep struct {
 	// `<host>/a2a/v1/agents/<project>/<workflow>`. Required when
 	// Type == "a2a_call". The step POSTs `/tasks` to this URL
 	// and consumes the resulting SSE stream.
-	AgentURL string `yaml:"agent_url,omitempty"`
+	AgentURL string `yaml:"agent_url,omitempty" doc:"The partner agent's endpoint, typically <host>/a2a/v1/agents/<project>/<workflow>. Required when the step type is \"a2a_call\"; the step posts to its tasks endpoint and consumes the resulting SSE stream."`
 	// APIKeyEnv names the environment variable carrying the
 	// X-API-Key header for outbound calls. Empty → no auth
 	// header (use only against open / public endpoints).
 	// Reading the value at step time keeps the workflow file
 	// free of secrets that could leak through `vornikctl
 	// workflow show` or a `git diff`.
-	APIKeyEnv string `yaml:"api_key_env,omitempty"`
+	APIKeyEnv string `yaml:"api_key_env,omitempty" doc:"Names the environment variable holding the X-API-Key header value for outbound calls. Empty sends no auth header, suitable only for open or public endpoints; the secret itself stays out of the workflow file."`
 
 	// --- parallel step fields (declarative intra-workflow fan-out /
 	// fan-in; LLD https://docs.vornik.io
@@ -603,13 +622,13 @@ type WorkflowStep struct {
 	// the fan-out legs terminate (subject to JoinPolicy). Required when
 	// Type == "parallel"; it is the parallel step's ONLY forward edge —
 	// a parallel step may not set on_success/on_fail/gates (§4.3/§5).
-	Join string `yaml:"join,omitempty"`
+	Join string `yaml:"join,omitempty" doc:"Names the non-parallel consumer step where the parent resumes after the fan-out legs terminate, subject to join_policy. Required for a parallel step and its only forward edge; that step cannot set on_success, on_fail, or gates."`
 	// JoinPolicy governs when the parent proceeds to Join after all legs
 	// are terminal: `all` (default / empty), `best_effort` (≥1 leg
 	// succeeded), or `quorum:<n>` (≥n legs succeeded, 1≤n≤len(branches)).
 	// v1 evaluates only AFTER all legs are terminal — no early
 	// short-circuit or cancellation. See §4.3.
-	JoinPolicy string `yaml:"join_policy,omitempty"`
+	JoinPolicy string `yaml:"join_policy,omitempty" doc:"Controls when the parent proceeds to join after all legs are terminal: all (the default) requires all legs to succeed, best_effort requires at least one, and quorum:<n> requires at least n. Evaluation happens only after every leg is terminal, with no early short-circuit or cancellation."`
 	// Attempts expands into Branches at load (collaborative steps, #606).
 	Attempts *WorkflowAttempts `yaml:"attempts,omitempty"`
 	// Decide configures a `type: decide` join (collaborative steps, #606).
@@ -624,18 +643,18 @@ type WorkflowStep struct {
 type WorkflowBranch struct {
 	// ID is a workflow-unique, non-empty identifier for the leg. Surfaced
 	// in the fan-in / observability path so a missing leg can be named.
-	ID string `yaml:"id"`
+	ID string `yaml:"id" doc:"A workflow-unique, non-empty identifier for the branch leg, surfaced in fan-in and observability so a missing leg can be named."`
 	// Role is the swarm role that runs the leg (required).
-	Role string `yaml:"role"`
+	Role string `yaml:"role" doc:"The swarm role that runs the leg; required."`
 	// Prompt is the instruction handed to the leg's agent (required).
-	Prompt string `yaml:"prompt"`
+	Prompt string `yaml:"prompt" doc:"The instruction handed to the leg's agent; required."`
 	// Workflow optionally pins the sub-workflow the leg runs under. Empty
 	// = a default single-agent leg. Must resolve to a known workflow id
 	// (validated at config-set load, cross-workflow).
-	Workflow string `yaml:"workflow,omitempty"`
+	Workflow string `yaml:"workflow,omitempty" doc:"Pins the sub-workflow the leg runs under; it must resolve to a known workflow ID. Empty makes a default single-agent leg."`
 	// Model optionally runs the leg on this model instead of its role's
 	// (set by `attempts`, GitHub #606). Empty = the role's model.
-	Model string `yaml:"model,omitempty"`
+	Model string `yaml:"model,omitempty" doc:"Runs the leg on this model instead of its role's model. Empty uses the role's model."`
 }
 
 // HasExternalSideEffects reports whether running this step mutates state
@@ -670,7 +689,7 @@ func (s WorkflowStep) HasExternalSideEffects() bool {
 // resolves the CPC as rejected and fires the caller's
 // on_fail branch.
 type WorkflowCallExpect struct {
-	Schema string `yaml:"schema,omitempty"`
+	Schema string `yaml:"schema,omitempty" doc:"On a call_project step: id of a schema in the schema registry the callee's result must match. A mismatch rejects the call and takes the caller's on_fail."`
 }
 
 // --- spawn_project step fields (Phase B of inter-project
@@ -695,16 +714,16 @@ type WorkflowCallExpect struct {
 // params + outputs (Phase B v1 = pass-through; Phase C will
 // add ${outputs.x.y} resolution).
 type WorkflowInitialTask struct {
-	Workflow string         `yaml:"workflow,omitempty"`
-	Payload  map[string]any `yaml:"payload,omitempty"`
+	Workflow string         `yaml:"workflow,omitempty" doc:"Workflow, in the spawned project, that its first task runs. Empty uses that project's defaultWorkflowId."`
+	Payload  map[string]any `yaml:"payload,omitempty" doc:"JSON body the spawned project's first task starts with, passed through as written."`
 }
 
 // WorkflowGate defines a conditional transition
 type WorkflowGate struct {
 	// Condition is the expression to evaluate (e.g., "review.approved == true")
-	Condition string `yaml:"condition"`
+	Condition string `yaml:"condition" doc:"The expression to evaluate for this gate, such as review.approved == true."`
 	// Target is the step or terminal to transition to if condition is true
-	Target string `yaml:"target"`
+	Target string `yaml:"target" doc:"The step or terminal to transition to when condition is true."`
 }
 
 // RetryBackoffExponential is the only implemented backoff strategy. Named so
@@ -726,26 +745,26 @@ type WorkflowStepRetry struct {
 	// cannot switch off a retry that happens today, because that would let a
 	// config edit make the fleet less resilient in a way nobody measured.
 	// Narrowing is a real want and is tracked separately.
-	On []string `yaml:"on"`
+	On []string `yaml:"on" doc:"Lists step error classes to retry in addition to the executor's existing predicate; it can widen retries but never narrow them. Empty leaves the existing predicate unchanged, and values must belong to the step-outcome class vocabulary."`
 	// MaxAttempts caps attempts. 0 = the executor's infraRetryMaxAttempts.
-	MaxAttempts int `yaml:"max_attempts"`
+	MaxAttempts int `yaml:"max_attempts" doc:"Caps the number of attempts. Zero uses the executor's default infrastructure retry limit."`
 	// Backoff is the growth strategy. "" means the default, and
 	// RetryBackoffExponential is the only implemented value — validation
 	// REJECTS anything else rather than accepting a knob that does nothing,
 	// which is the defect this whole type exists to close. When a second
 	// strategy lands, widen the validator and the executor together.
-	Backoff string `yaml:"backoff"`
+	Backoff string `yaml:"backoff" doc:"Selects how retry delay grows; the only implemented strategy is exponential (RetryBackoffExponential). Empty uses the default, and validation rejects any other value."`
 	// InitialDelay is the first sleep, as a Go duration. "" = the executor's
 	// infraRetryBaseDelay.
-	InitialDelay string `yaml:"initial_delay"`
+	InitialDelay string `yaml:"initial_delay" doc:"Sets the first retry sleep as a Go duration. Empty uses the executor's default infrastructure retry base delay."`
 }
 
 // WorkflowTerminal defines an end state for the workflow
 type WorkflowTerminal struct {
 	// Status is the final status: "COMPLETED", "FAILED", "CANCELLED"
-	Status string `yaml:"status"`
+	Status string `yaml:"status" doc:"The terminal's final status: COMPLETED, FAILED, or CANCELLED."`
 	// Message is an optional message for the terminal state
-	Message string `yaml:"message"`
+	Message string `yaml:"message" doc:"An optional message attached to the terminal state."`
 	// Recovery marks a COMPLETED terminal that is an INTENTIONAL
 	// graceful-recovery exit reached via an on_fail route (e.g.
 	// dev-pipeline's `checkpoint`: a hard step failure routes to a
@@ -754,7 +773,7 @@ type WorkflowTerminal struct {
 	// dead-ending). The workflow_onfail_masking doctor check skips such
 	// terminals — reaching them via on_fail is by design, not failures
 	// silently masquerading as success.
-	Recovery bool `yaml:"recovery"`
+	Recovery bool `yaml:"recovery" doc:"Marks a COMPLETED terminal as an intentional graceful-recovery exit reached through on_fail, so it is not reported as a failure silently masquerading as success."`
 }
 
 // WorkflowValidationError represents a validation error for a workflow
@@ -858,23 +877,11 @@ func (w *Workflow) Validate(filename string) error {
 		// `a2a_call` shipped on 2026-05-25 (A2A Phase B) but was
 		// never added to the allowlist; `system` is the new B-7
 		// type powering the document-ingest workflow.
-		validTypes := map[string]bool{
-			"agent":         true,
-			"gate":          true,
-			"approval":      true,
-			"plan":          true,
-			"call_project":  true,
-			"spawn_project": true,
-			"a2a_call":      true,
-			"system":        true,
-			"parallel":      true,
-			"decide":        true,
-		}
-		if !validTypes[step.Type] {
+		if !validStepTypes[step.Type] {
 			return WorkflowValidationError{
 				File:    filename,
 				Field:   fmt.Sprintf("steps.%s.type", stepID),
-				Message: fmt.Sprintf("invalid step type '%s', must be one of: agent, gate, approval, plan, call_project, spawn_project, a2a_call, system, parallel", step.Type),
+				Message: fmt.Sprintf("invalid step type '%s', must be one of: %s", step.Type, validStepTypeList()),
 			}
 		}
 

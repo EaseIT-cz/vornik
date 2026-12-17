@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"vornik.io/vornik/internal/agentns"
+	"vornik.io/vornik/internal/companionevents"
 	"vornik.io/vornik/internal/persistence"
 )
 
@@ -512,16 +514,41 @@ func (r *ApproverDeviceRepository) WithdrawRequest(ctx context.Context, id, by, 
 	if err != nil {
 		return err
 	}
-	res, err := r.db.ExecContext(ctx, `
+	return approvalTransition(ctx, r.db, id, persistence.ApprovalWithdrawn, `
 		UPDATE agent_approval_requests SET status = 'withdrawn', decided_at = ?, withdrawn_by = ?, withdraw_reason = ?
-		WHERE id = ? AND status = 'pending'`, sqliteTime(now), by, reason, id)
-	if err != nil {
-		return err
+		WHERE id = ? AND status = 'pending' RETURNING namespace`, sqliteTime(now), by, reason, id)
+}
+
+// approvalTransition runs one guarded UPDATE ... RETURNING namespace and, when
+// it changed the row, writes the request's companion event with state in the
+// same transaction (GitHub #1115, event-subscriptions design section C.1). A
+// statement that changed nothing writes nothing and answers
+// ErrApprovalNoTransition.
+func approvalTransition(ctx context.Context, db persistence.DBTX, id, state, query string, args ...any) error {
+	return persistence.RunInTx(ctx, db, func(x persistence.DBTX) error {
+		var ns string
+		err := x.QueryRowContext(ctx, query, args...).Scan(&ns)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("%w: %s", persistence.ErrApprovalNoTransition, id)
+		}
+		if err != nil {
+			return err
+		}
+		return recordApprovalEvent(ctx, x, id, ns, state)
+	})
+}
+
+// recordApprovalEvent writes one approval event on x, the transaction of the
+// change. A request outside an agent namespace (a device enrollment) writes
+// none: approval events are visible by namespace only (design section E), so
+// no key could receive it.
+func recordApprovalEvent(ctx context.Context, x persistence.DBTX, id, ns, state string) error {
+	if !agentns.Valid(ns) {
+		return nil
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return fmt.Errorf("%w: %s", persistence.ErrApprovalNoTransition, id)
-	}
-	return nil
+	_, _, err := companionevents.Record(ctx, NewCompanionEventRepository(x), x,
+		companionevents.Event{Kind: companionevents.KindApproval, SubjectID: id, State: state, Namespace: ns})
+	return err
 }
 
 // ListPending implements persistence.ApproverDeviceRepository.
@@ -541,17 +568,10 @@ func (r *ApproverDeviceRepository) DecideWithChoice(ctx context.Context, id, sho
 	if approve {
 		status = persistence.ApprovalApproved
 	}
-	res, err := r.db.ExecContext(ctx, `
+	return approvalTransition(ctx, r.db, id, status, `
 		UPDATE agent_approval_requests SET status = ?, decided_at = ?, decided_by_device = ?, decided_choice = ?
-		WHERE id = ? AND status = 'pending' AND rendered_sha256 = ? AND expires_at > ?`,
+		WHERE id = ? AND status = 'pending' AND rendered_sha256 = ? AND expires_at > ? RETURNING namespace`,
 		status, sqliteTime(now), deviceID, sql.NullString{String: choice, Valid: choice != ""}, id, shownSHA256, sqliteTime(now))
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return fmt.Errorf("%w: %s", persistence.ErrApprovalNoTransition, id)
-	}
-	return nil
 }
 
 // CreateRequestCapped implements persistence.ApproverDeviceRepository. The
@@ -615,15 +635,25 @@ func (r *ApproverDeviceRepository) ClaimApply(ctx context.Context, id, holder st
 
 // MarkApplied implements persistence.ApproverDeviceRepository.
 func (r *ApproverDeviceRepository) MarkApplied(ctx context.Context, id string, now time.Time) error {
-	_, err := r.db.ExecContext(ctx, `UPDATE agent_approval_requests SET applied_at = ?, apply_holder = NULL, apply_lease_until = NULL WHERE id = ? AND applied_at IS NULL`, sqliteTime(now), id)
+	return ignoreNoTransition(approvalTransition(ctx, r.db, id, "applied",
+		`UPDATE agent_approval_requests SET applied_at = ?, apply_holder = NULL, apply_lease_until = NULL WHERE id = ? AND applied_at IS NULL RETURNING namespace`,
+		sqliteTime(now), id))
+}
+
+// ignoreNoTransition keeps MarkApplied and MarkApplyFailed idempotent: a
+// request already marked is not an error, and writes no second event.
+func ignoreNoTransition(err error) error {
+	if errors.Is(err, persistence.ErrApprovalNoTransition) {
+		return nil
+	}
 	return err
 }
 
 // MarkApplyFailed implements persistence.ApproverDeviceRepository.
 func (r *ApproverDeviceRepository) MarkApplyFailed(ctx context.Context, id, reason string, now time.Time) error {
-	_, err := r.db.ExecContext(ctx, `UPDATE agent_approval_requests SET applied_at = ?, apply_error = ?, apply_holder = NULL, apply_lease_until = NULL WHERE id = ? AND applied_at IS NULL`,
-		sqliteTime(now), reason, id)
-	return err
+	return ignoreNoTransition(approvalTransition(ctx, r.db, id, "apply_failed",
+		`UPDATE agent_approval_requests SET applied_at = ?, apply_error = ?, apply_holder = NULL, apply_lease_until = NULL WHERE id = ? AND applied_at IS NULL RETURNING namespace`,
+		sqliteTime(now), reason, id))
 }
 
 // ListApprovedUnapplied implements persistence.ApproverDeviceRepository.
@@ -651,22 +681,41 @@ func (r *ApproverDeviceRepository) ExpirePending(ctx context.Context, now time.T
 
 // ExpirePendingRows implements persistence.ApproverDeviceRepository: one
 // UPDATE ... RETURNING, so a row is reported by exactly the pass that
-// expired it.
+// expired it, then one expired event per row in the same transaction
+// (GitHub #1115, design section C.1).
 func (r *ApproverDeviceRepository) ExpirePendingRows(ctx context.Context, now time.Time) ([]persistence.AgentApprovalRequestRow, error) {
-	rows, err := r.db.QueryContext(ctx, `UPDATE agent_approval_requests SET status = 'expired' WHERE status = 'pending' AND expires_at <= ? RETURNING `+approvalRequestCols, sqliteTime(now))
+	var out []persistence.AgentApprovalRequestRow
+	err := persistence.RunInTx(ctx, r.db, func(x persistence.DBTX) error {
+		out = nil
+		rows, err := x.QueryContext(ctx, `UPDATE agent_approval_requests SET status = 'expired' WHERE status = 'pending' AND expires_at <= ? RETURNING `+approvalRequestCols, sqliteTime(now))
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			q, err := scanApprovalRequest(rows)
+			if err != nil {
+				_ = rows.Close()
+				return err
+			}
+			out = append(out, q)
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, q := range out {
+			if err := recordApprovalEvent(ctx, x, q.ID, q.Namespace, persistence.ApprovalExpired); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = rows.Close() }()
-	var out []persistence.AgentApprovalRequestRow
-	for rows.Next() {
-		q, err := scanApprovalRequest(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, q)
-	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // DismissApplyFailed implements persistence.ApproverDeviceRepository (GitHub #806).

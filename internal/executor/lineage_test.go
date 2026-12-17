@@ -39,8 +39,10 @@ func TestLineageWalks_TerminateWhenAnAncestorRowIsGone(t *testing.T) {
 		if err != nil {
 			t.Fatalf("a missing ancestor must end the walk, not fail it: %v", err)
 		}
-		if got != 0 {
-			t.Errorf("depth = %d, want 0", got)
+		// #1124: the child is itself a continuation and counts; the missing
+		// ancestor ends the walk there.
+		if got != 1 {
+			t.Errorf("depth = %d, want 1", got)
 		}
 	})
 

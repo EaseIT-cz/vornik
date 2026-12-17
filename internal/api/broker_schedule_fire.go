@@ -64,6 +64,10 @@ func (s *Server) FireScheduledBroker(ctx context.Context, workflowID, idempotenc
 		}
 		return "", err
 	}
+	// GitHub #1114 part 3: the schedule's push target. A repeat fire of a
+	// slot returns its first task from createBrokerTask; registering again
+	// writes the same row.
+	s.registerSchedulePush(ctx, task.ID, project, wf.Broker.Schedule.Notify)
 	return task.ID, nil
 }
 

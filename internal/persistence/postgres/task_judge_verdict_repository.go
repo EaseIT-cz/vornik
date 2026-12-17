@@ -21,12 +21,12 @@ func NewTaskJudgeVerdictRepository(db DBTX) *TaskJudgeVerdictRepository {
 	return &TaskJudgeVerdictRepository{db: db}
 }
 
-// Record persists a verdict row. Returns persistence.ErrAlreadyExists
-// when a verdict already exists for this task — the unique-by-task
-// invariant is enforced at the application layer (no UNIQUE
-// constraint on the column, since a future "re-judge" path may
-// want to write a second row tagged superseded). For now the
-// caller treats AlreadyExists as a no-op signal.
+// Record persists a verdict row. Returns persistence.ErrDuplicateKey
+// when the task already has a verdict: one verdict per task, enforced by
+// the unique index uq_task_judge_verdicts_task (migration 278, GitHub
+// #1090). ON CONFLICT DO NOTHING makes a lost race insert nothing and
+// leaves any enclosing transaction usable; the runner treats
+// ErrDuplicateKey as a no-op.
 func (r *TaskJudgeVerdictRepository) Record(ctx context.Context, v *persistence.TaskJudgeVerdict) error {
 	if v == nil {
 		return fmt.Errorf("nil verdict")
@@ -35,30 +35,28 @@ func (r *TaskJudgeVerdictRepository) Record(ctx context.Context, v *persistence.
 	if recordedAt.IsZero() {
 		recordedAt = time.Now().UTC()
 	}
-	// Cheap pre-insert idempotency check: a separate row already
-	// for this task short-circuits with ErrAlreadyExists. Race-
-	// safe enough for the async-judge path because the runner
-	// only fires once per task; the hot path is effectively
-	// single-writer.
-	var exists bool
-	if err := r.db.QueryRowContext(ctx,
-		`SELECT EXISTS(SELECT 1 FROM task_judge_verdicts WHERE task_id = $1)`, v.TaskID,
-	).Scan(&exists); err != nil {
-		return mapDBError(err)
-	}
-	if exists {
-		return persistence.ErrDuplicateKey
-	}
-	_, err := r.db.ExecContext(ctx, `
+	res, err := r.db.ExecContext(ctx, `
 		INSERT INTO task_judge_verdicts (
 		    id, project_id, task_id, role, model, verdict,
 		    confidence, signals, summary, cost_usd, recorded_at, failure_class
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+		ON CONFLICT (task_id) DO NOTHING`,
 		v.ID, v.ProjectID, v.TaskID, v.Role, v.Model, v.Verdict,
 		v.Confidence, nullableJSONB(v.Signals), v.Summary, v.CostUSD, recordedAt,
 		nullableStringIfEmpty(v.FailureClass),
 	)
-	return mapDBError(err)
+	if err != nil {
+		return mapDBError(err)
+	}
+	// Zero rows means the task_id conflict only while this statement has
+	// one conflict target and no WHERE clause; a change to either must
+	// revisit this mapping.
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return persistence.ErrDuplicateKey
+	}
+	return nil
 }
 
 // GetByTask fetches the single verdict for a task, or

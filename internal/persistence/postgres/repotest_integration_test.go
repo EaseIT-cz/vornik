@@ -5,11 +5,14 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/lib/pq"
 
 	"vornik.io/vornik/internal/auditredact"
 	"vornik.io/vornik/internal/persistence"
@@ -594,6 +597,8 @@ func TestTaskRepository_PostgresContract(t *testing.T) {
 func TestTaskRepository_PostgresCountMirrorsList(t *testing.T) {
 	db := newIntegrationDB(t)
 	repotest.RunTaskCountMirrorsListSuite(t, NewTaskRepository(db.DB))
+	repotest.RunTaskTypeFilterSuite(t, NewTaskRepository(db.DB))
+	repotest.RunTaskIdempotencySuite(t, NewTaskRepository(db.DB))
 }
 
 // TestAPIKeyRepository_PostgresContract — security-critical lookup
@@ -776,6 +781,125 @@ func TestTaskJudgeVerdictRepository_PostgresContract(t *testing.T) {
 		NewTaskJudgeVerdictRepository(db.DB),
 		NewTaskRepository(db.DB))
 }
+
+// GitHub #1090: the schema refuses a second verdict row for one task.
+// Failed here before migration 278; SQLite's schema always refused it.
+func TestTaskJudgeVerdictSchema_PostgresContract_1090(t *testing.T) {
+	db := newIntegrationDB(t)
+	repotest.RunTaskJudgeVerdictSchemaSuite(t, NewTaskRepository(db.DB),
+		func(ctx context.Context, id, taskID, projectID string) error {
+			_, err := db.ExecContext(ctx, `INSERT INTO task_judge_verdicts (id, project_id, task_id, role, model, verdict)
+				VALUES ($1, $2, $3, 'judge', 'm', 'pass')`, id, projectID, taskID)
+			var pqErr *pq.Error
+			if errors.As(err, &pqErr) && pqErr.Code == "23505" && pqErr.Constraint == "uq_task_judge_verdicts_task" {
+				return persistence.ErrDuplicateKey
+			}
+			return err
+		})
+}
+
+// GitHub #1090: migration 278, run whole, keeps per task the newest
+// recorded_at and, on a tie, the highest id, then builds the unique index
+// and drops the plain one. It runs against a transaction-local TEMP copy of
+// the table, carrying the pre-278 plain index, which shadows the real table
+// in search_path (pg_temp is searched first, so the migration's unqualified
+// names resolve to the copy); the transaction is rolled back, so the shared
+// integration database is never left with duplicates or without its index.
+func TestMigration278_DedupeKeepsNewestVerdict_1090(t *testing.T) {
+	db := newIntegrationDB(t)
+	ctx := context.Background()
+	var up string
+	for _, m := range persistence.DefaultMigrations {
+		if m.Name == "task_judge_verdicts_unique_task" {
+			up = m.Up
+		}
+	}
+	if up == "" {
+		t.Fatal("migration task_judge_verdicts_unique_task not found")
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, stmt := range []string{
+		`CREATE TEMP TABLE task_judge_verdicts
+			(LIKE public.task_judge_verdicts INCLUDING DEFAULTS) ON COMMIT DROP`,
+		`CREATE INDEX idx_task_judge_verdicts_task ON task_judge_verdicts(task_id)`,
+	} {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("temp table: %v", err)
+		}
+	}
+	older := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	newer := older.Add(time.Hour)
+	seed := func(id, task string, at time.Time) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO task_judge_verdicts
+			(id, project_id, task_id, role, model, verdict, recorded_at)
+			VALUES ($1, 'p', $2, 'judge', 'm', 'pass', $3)`, id, task, at)
+		return err
+	}
+	for _, r := range []struct {
+		id, task string
+		at       time.Time
+	}{
+		{"jv-a-old", "task-a", older}, {"jv-a-new", "task-a", newer},
+		{"jv-b-1", "task-b", older}, {"jv-b-2", "task-b", older}, // tie: highest id stays
+		{"jv-c", "task-c", older},
+	} {
+		if err := seed(r.id, r.task, r.at); err != nil {
+			t.Fatalf("seed %s: %v", r.id, err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, up); err != nil {
+		t.Fatalf("migration 278 Up over duplicates: %v", err)
+	}
+	repo := NewTaskJudgeVerdictRepository(tx)
+	for task, want := range map[string]string{"task-a": "jv-a-new", "task-b": "jv-b-2", "task-c": "jv-c"} {
+		got, err := repo.GetByTask(ctx, task)
+		if err != nil {
+			t.Fatalf("GetByTask(%s): %v", task, err)
+		}
+		if got.ID != want {
+			t.Errorf("GetByTask(%s) = %s, want %s", task, got.ID, want)
+		}
+	}
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM task_judge_verdicts`).Scan(&n); err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if n != 3 {
+		t.Errorf("rows after migration = %d, want 3 (one per task)", n)
+	}
+	var indexes []string
+	rows, err := tx.QueryContext(ctx, `SELECT indexname FROM pg_indexes
+		WHERE schemaname = (SELECT nspname FROM pg_namespace WHERE oid = pg_my_temp_schema())
+		  AND tablename = 'task_judge_verdicts' ORDER BY indexname`)
+	if err != nil {
+		t.Fatalf("pg_indexes: %v", err)
+	}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		indexes = append(indexes, name)
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatalf("rows: %v", err)
+	}
+	if strings.Join(indexes, ",") != "uq_task_judge_verdicts_task" {
+		t.Errorf("indexes on the copy after migration = %v, want only uq_task_judge_verdicts_task", indexes)
+	}
+	// The index now refuses a second verdict (the last statement: the
+	// error aborts the transaction, which is rolled back anyway).
+	err = seed("jv-a-again", "task-a", newer)
+	var pqErr *pq.Error
+	if !errors.As(err, &pqErr) || pqErr.Code != "23505" {
+		t.Errorf("second verdict after migration: err = %v, want unique violation 23505", err)
+	}
+}
+
 func TestTaskPostMortemRepository_PostgresContract(t *testing.T) {
 	db := newIntegrationDB(t)
 	repotest.RunTaskPostMortemSuite(t,
@@ -1237,11 +1361,37 @@ func TestApproverDevice_PostgresContract(t *testing.T) {
 				t.Fatalf("approver migrations in %s: %v", schema, err)
 			}
 		}
+		// A request's decision, expiry or withdrawal writes its #1115
+		// approval event in the same transaction, so the fresh schema holds
+		// the current event table too (the #1115 stack gate, 2026-12-16).
+		if _, err := pool.ExecContext(ctx, `CREATE TABLE companion_events (LIKE public.companion_events INCLUDING ALL)`); err != nil {
+			t.Fatal(err)
+		}
 		return NewApproverDeviceRepository(pool)
 	}
 	repotest.RunApproverDeviceSuite(t, NewApproverDeviceRepository(shared.DB), fresh)
 	// GitHub #163: Web Push subscriptions on the same fresh schemas.
 	t.Run("Push", func(t *testing.T) { repotest.RunApproverPushSuite(t, NewApproverDeviceRepository(shared.DB), fresh) })
+}
+
+// TestCompanionEvents_PostgresContract runs the GitHub #1115 event table and
+// subscription suite on the production lane. The concurrent-writer case is
+// TestCompanionEvents_LockOrdersCommits.
+func TestCompanionEvents_PostgresContract(t *testing.T) {
+	db := newIntegrationDB(t)
+	repotest.RunCompanionEventsSuite(t, db.DB, NewCompanionEventRepository(db.DB),
+		NewCompanionSubscriptionRepository(db.DB), NewAPIKeyRepository(db.DB))
+}
+
+// TestApprovalEventSites_PostgresContract runs the GitHub #1115 stage-2a
+// write sites (approval, credential, connection) on the production lane.
+func TestApprovalEventSites_PostgresContract(t *testing.T) {
+	db := newIntegrationDB(t)
+	repotest.RunApprovalEventSitesSuite(t, repotest.ApprovalEventSitesHarness{
+		DB: db.DB, Events: NewCompanionEventRepository(db.DB),
+		Approvals: NewApproverDeviceRepository(db.DB), Secrets: NewAgentSecretRepository(db.DB),
+		Transitions: NewAccountTransitionRepository(db.DB), Tokens: NewMCPOAuthTokenRepository(db.DB),
+	})
 }
 
 // TestCompanionPush_PostgresContract — the §7a outbox on the production lane.
@@ -1258,9 +1408,34 @@ func TestCompanionPush_PostgresContract(t *testing.T) {
 				t.Fatalf("seed task: %v", err)
 			}
 		},
+		SetCheckpoint: func(t *testing.T, id, checkpointID string) string {
+			t.Helper()
+			var v any
+			stored := ""
+			if checkpointID != "" {
+				// Postgres enforces open_checkpoint_id -> task_messages(id):
+				// the checkpoint is a real message row, unique per task.
+				msgID := id + "-" + checkpointID
+				if _, err := db.DB.Exec(`INSERT INTO task_messages (id, task_id, author_kind, message_kind, content, created_at)
+					VALUES ($1, $2, 'agent', 'checkpoint', 'q', NOW()) ON CONFLICT (id) DO NOTHING`, msgID, id); err != nil {
+					t.Fatal(err)
+				}
+				v, stored = msgID, msgID
+			}
+			if _, err := db.DB.Exec(`UPDATE tasks SET open_checkpoint_id = $1 WHERE id = $2`, v, id); err != nil {
+				t.Fatal(err)
+			}
+			return stored
+		},
 		SetStatus: func(t *testing.T, id, status string) {
 			t.Helper()
 			if _, err := db.DB.Exec(`UPDATE tasks SET status = $1 WHERE id = $2`, status, id); err != nil {
+				t.Fatal(err)
+			}
+		},
+		SetWorkflowID: func(t *testing.T, id, wf string) {
+			t.Helper()
+			if _, err := db.DB.Exec(`UPDATE tasks SET workflow_id = $1 WHERE id = $2`, wf, id); err != nil {
 				t.Fatal(err)
 			}
 		},
@@ -1645,4 +1820,17 @@ func TestTaskMessageAfter_679_PostgresContract(t *testing.T) {
 		_, _ = db.Exec(`DELETE FROM tasks WHERE id = $1`, id)
 	})
 	repotest.RunTaskMessageAfterSuite(t, NewTaskRepository(db.DB), NewTaskMessageRepository(db.DB), id)
+}
+
+// TestCompanionEventSites_PostgresContract runs the GitHub #1115 stage 2b
+// write sites (broker action, run and inbox events) on the production lane.
+func TestCompanionEventSites_PostgresContract(t *testing.T) {
+	db := newIntegrationDB(t)
+	repotest.RunCompanionEventSitesSuite(t, repotest.CompanionEventSitesHarness{
+		Events:  NewCompanionEventRepository(db.DB),
+		Actions: NewBrokerActionRepository(db.DB),
+		Grants:  NewBrokerGrantRepository(db.DB),
+		Epochs:  NewAccountTransitionRepository(db.DB),
+		Tasks:   NewTaskRepository(db.DB),
+	})
 }

@@ -25,36 +25,36 @@ const (
 // WorkflowAttempts declares N attempts at the same work: one branch per model
 // in Models, or Count branches on the role's own model.
 type WorkflowAttempts struct {
-	Role     string   `yaml:"role"`
-	Prompt   string   `yaml:"prompt,omitempty"` // empty: the step's prompt
-	Models   []string `yaml:"models,omitempty"`
-	Count    int      `yaml:"count,omitempty"`
-	Workflow string   `yaml:"workflow,omitempty"`
+	Role     string   `yaml:"role" doc:"Role that runs every attempt."`
+	Prompt   string   `yaml:"prompt,omitempty" doc:"The instruction given to each attempt; empty uses the step's prompt."` // empty: the step's prompt
+	Models   []string `yaml:"models,omitempty" doc:"Models to try the same work on, one attempt each."`
+	Count    int      `yaml:"count,omitempty" doc:"Number of attempts on the role's own model, when models is empty."`
+	Workflow string   `yaml:"workflow,omitempty" doc:"Sub-workflow each attempt runs under. Empty runs a single-agent attempt."`
 }
 
 // WorkflowDecide configures a decide step.
 type WorkflowDecide struct {
 	// Candidate is the file each branch writes to artifacts/out/.
-	Candidate string `yaml:"candidate"`
+	Candidate string `yaml:"candidate" doc:"Names the file under artifacts/out/ that each branch writes for the decide step."`
 	// Command is the evidence: run in each candidate's tree. Empty: the
 	// verifier role decides.
-	Command string `yaml:"command,omitempty"`
+	Command string `yaml:"command,omitempty" doc:"The evidence command to run in each candidate's tree. Empty means the verifier role decides instead."`
 	// Timeout bounds one candidate's command; "" = 10m.
-	Timeout string `yaml:"timeout,omitempty"`
+	Timeout string `yaml:"timeout,omitempty" doc:"Bounds one candidate's command. Empty defaults to 10 minutes."`
 	// MaxTotal bounds the whole step; "" = N × Timeout.
-	MaxTotal string `yaml:"max_total,omitempty"`
+	MaxTotal string `yaml:"max_total,omitempty" doc:"Bounds the whole decide step as a duration. Empty defaults to N times the per-candidate timeout."`
 	// Protected lists globs a candidate may not add, edit or delete; empty =
 	// DefaultDecideProtected.
-	Protected []string `yaml:"protected,omitempty"`
+	Protected []string `yaml:"protected,omitempty" doc:"Lists globs for files a candidate may not add, edit, or delete. Empty uses the default decide protection set."`
 	// VerifierRole decides when Command is empty.
-	VerifierRole string `yaml:"verifier_role,omitempty"`
+	VerifierRole string `yaml:"verifier_role,omitempty" doc:"Names the role that decides when command is empty."`
 	// Mode is "command" (the default: the candidates' trees run Command over
 	// protected tests) or "cross_test" (design §2.6: each candidate's
 	// implementation runs against the other candidates' tests).
-	Mode string `yaml:"mode,omitempty"`
+	Mode string `yaml:"mode,omitempty" doc:"Selects command (the default), where each candidate's tree runs command over protected tests, or cross_test, where each candidate's implementation runs against the other candidates' tests."`
 	// Tests lists the globs that make a changed file a test file in
 	// cross_test; empty = DefaultDecideTests.
-	Tests []string `yaml:"tests,omitempty"`
+	Tests []string `yaml:"tests,omitempty" doc:"Lists the globs that classify a changed file as a test file in cross_test mode. Empty uses the default decide test globs."`
 }
 
 // The decide modes.

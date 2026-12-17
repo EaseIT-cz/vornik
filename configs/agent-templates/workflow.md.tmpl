@@ -10,6 +10,9 @@ broker:
     output: "result.json"
     max_bytes: {{.MaxBytes}}
     schema: {{.EgressSchema}}
+{{- if .ExpectsReply}}
+    expects_reply: true
+{{- end}}
 {{- if .Artifacts}}
     artifacts: {{.Artifacts}}
 {{- end}}

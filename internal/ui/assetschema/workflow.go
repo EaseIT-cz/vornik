@@ -206,6 +206,7 @@ var WorkflowDeferredPaths = []string{
 	"broker.egress.schema",
 	"broker.egress.max_bytes",
 	"broker.egress.provenance",
+	"broker.egress.expects_reply", // #1126
 	// Additional whole-file reach (#318) stays YAML-only alongside the
 	// JSON egress contract and is approved through define_workflow.
 	"broker.egress.artifacts",
@@ -215,6 +216,9 @@ var WorkflowDeferredPaths = []string{
 	"broker.schedule.cron",
 	"broker.schedule.timezone",
 	"broker.schedule.inputs",
+	// #1114 part 3: the schedule's push target, approved with it.
+	"broker.schedule.notify.url",
+	"broker.schedule.notify.token_from",
 	// Part 24 (#920): written by define_workflow, approved on the phone.
 	"broker.hand_over.workflow",
 	"broker.hand_over.documents",

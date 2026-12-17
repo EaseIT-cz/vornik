@@ -13,6 +13,8 @@ pass=0; fail=0
 ok()  { pass=$((pass+1)); echo "PASS: $1"; }
 bad() { fail=$((fail+1)); echo "FAIL: $1" >&2; }
 
+# The tests set REGISTRY_AUTH_FILE themselves where they need one (#1116).
+unset REGISTRY_AUTH_FILE
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/bin"
@@ -23,9 +25,16 @@ AMD_ONLY='{"manifests":[{"digest":"sha256:'$AMD_HEX'","platform":{"os":"linux","
 
 # The stub registry answers "not found" for the first STUB_MISSING calls, then
 # STUB_BODY (default: both platforms). It counts calls in $STUB_COUNT.
+# Like the 2026.12.3 release runner (#1116), the stub refuses to read when
+# REGISTRY_AUTH_FILE is unset or unreadable: skopeo's default auth file there
+# was unreadable, and skopeo stops before an anonymous read.
 cat > "$TMP/bin/skopeo" <<'EOF'
 #!/usr/bin/env bash
 echo "skopeo $*" >> "$STUB_LOG"
+echo "auth=${REGISTRY_AUTH_FILE:-} content=$(cat "${REGISTRY_AUTH_FILE:-/nonexistent}" 2>/dev/null)" >> "$STUB_LOG"
+if [ -z "${REGISTRY_AUTH_FILE:-}" ] || [ ! -r "$REGISTRY_AUTH_FILE" ]; then
+  echo 'reading JSON file "/run/containers/1003/auth.json": open /run/containers/1003/auth.json: permission denied' >&2; exit 1
+fi
 n=$(( $(cat "$STUB_COUNT" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$STUB_COUNT"
 if [ "$n" -le "${STUB_MISSING:-0}" ]; then echo "manifest unknown" >&2; exit 1; fi
 printf '%s' "${STUB_BODY}"
@@ -58,6 +67,40 @@ BODY="$AMD_ONLY" digests ghcr.io/easeit-cz/vornik-agent:2026.12.3 2026.12.3 vorn
 digests ghcr.io/easeit-cz/vornik-agent:2026.12.3 2026.12.3
 [ "$rc" = 2 ] && ok "missing arguments are a usage error" || bad "usage: rc=$rc"
 
+# #1116: the 2026.12.3 job failed every read on the runner's unreadable
+# default auth file. With REGISTRY_AUTH_FILE unset, the read-back uses an
+# empty auth file of its own (an anonymous read of a public image).
+digests ghcr.io/easeit-cz/vornik-agent:2026.12.3 2026.12.3 vornik-agent
+[ "$rc" = 0 ] && grep -q '^auth=/.* content={"auths":{}}$' "$TMP/log" && ok "#1116: an unset REGISTRY_AUTH_FILE reads anonymously" || bad "#1116 anonymous read: rc=$rc log=$(cat "$TMP/log") err=$(cat "$TMP/err")"
+auth_used=$(sed -n 's/^auth=\([^ ]*\) .*/\1/p' "$TMP/log" | head -1)
+[ -n "$auth_used" ] && [ ! -e "$auth_used" ] && ok "#1116: its own auth file is removed afterwards" || bad "#1116 auth file left: $auth_used"
+echo '{"auths":{}}' > "$TMP/caller-auth.json"
+REGISTRY_AUTH_FILE="$TMP/caller-auth.json" digests ghcr.io/easeit-cz/vornik-agent:2026.12.3 2026.12.3 vornik-agent
+[ "$rc" = 0 ] && grep -q "^auth=$TMP/caller-auth.json " "$TMP/log" && ok "#1116: a caller's REGISTRY_AUTH_FILE is kept" || bad "#1116 caller auth: $(cat "$TMP/log")"
+# A caller's file that cannot be read is kept and fails loudly, never
+# replaced. A path that does not exist is unreadable for every user,
+# root included, so this runs on any runner (review 21a5).
+REGISTRY_AUTH_FILE="$TMP/no-such-dir/auth.json" digests ghcr.io/easeit-cz/vornik-agent:2026.12.3 2026.12.3 vornik-agent
+[ "$rc" != 0 ] && [ ! -s "$TMP/out" ] && grep -q "permission denied" "$TMP/err" && grep -q "^auth=$TMP/no-such-dir/auth.json " "$TMP/log" \
+  && ok "#1116: an unreadable caller's REGISTRY_AUTH_FILE is kept and fails loudly" || bad "#1116 unreadable caller file: rc=$rc out=$(cat "$TMP/out") log=$(cat "$TMP/log")"
+
+# agent-digests-tag.sh: the tag the job signs, resolved and validated (#1116).
+tagof() { # AGENT_TAG GITHUB_REF_NAME
+  AGENT_TAG="$1" GITHUB_REF_NAME="$2" bash "$HERE/agent-digests-tag.sh" > "$TMP/out" 2> "$TMP/err"; rc=$?
+}
+tagof 2026.12.3 main
+[ "$rc" = 0 ] && [ "$(cat "$TMP/out")" = 2026.12.3 ] && ok "#1116: a dispatch from main signs the named tag" || bad "#1116 named tag: rc=$rc $(cat "$TMP/out")"
+tagof "" 2026.12.4
+[ "$rc" = 0 ] && [ "$(cat "$TMP/out")" = 2026.12.4 ] && ok "#1116: a tag push signs its own tag" || bad "#1116 ref tag: rc=$rc $(cat "$TMP/out")"
+tagof "" v2026.12.4
+[ "$rc" = 0 ] && [ "$(cat "$TMP/out")" = 2026.12.4 ] && ok "#1116: a v-prefixed ref loses the v" || bad "#1116 v tag: rc=$rc $(cat "$TMP/out")"
+# shellcheck disable=SC2016 # '$(id)' is a literal input the script must refuse
+for bad_tag in "" main "2026.12.3; echo pwned" '$(id)' "2026.12.3
+X=1" "2026.12" "2026.12.3-rc1" "../2026.12.3" "refs/tags/2026.12.3"; do
+  tagof "$bad_tag" main
+  [ "$rc" != 0 ] && [ ! -s "$TMP/out" ] && grep -q "not a release tag" "$TMP/err" && ok "#1116: refuses tag $(printf '%q' "$bad_tag")" || bad "#1116 accepted tag $(printf '%q' "$bad_tag"): $(cat "$TMP/out")"
+done
+
 # agent-image-digests.sh: waits for the CE-built image, then reads it back.
 STUB_MISSING=2 agent 2026.12.3
 [ "$rc" = 0 ] && ok "it waits until the image exists" || bad "wait failed: rc=$rc $(cat "$TMP/err")"
@@ -83,6 +126,26 @@ printf '%s\n' "$cleanup" | grep -q "if: always()" && ok "its cleanup always runs
 # shellcheck disable=SC2016 # the workflow's literal text, not an expansion
 printf '%s\n' "$cleanup" | grep -q 'rm -rf "$RUNNER_TEMP/agent-gnupg" "$RUNNER_TEMP/agent-signing.asc"' && ok "its cleanup removes exactly its keyring and key file" || bad "cleanup paths"
 grep -q "published: \${{ steps.preflight.outputs.published }}" "$WF" && ok "the release job exports its preflight result" || bad "no published output"
+# #1116: a dispatch from main names the release to sign, so a fixed main can
+# sign an earlier tag; the tag reaches the shell only through the environment
+# and is validated.
+sed -n '/^  workflow_dispatch:/,/^permissions:/p' "$WF" | grep -q '^      tag:$' && ok "#1116: the dispatch takes a tag input" || bad "#1116 no tag input"
+# shellcheck disable=SC2016 # the workflow's literal text
+printf '%s\n' "$job" | grep -q 'AGENT_TAG: ${{ inputs.tag }}' && ok "#1116: the tag reaches the job through the environment" || bad "#1116 no AGENT_TAG env"
+# shellcheck disable=SC2016 # the workflow's literal text, not an expansion
+printf '%s\n' "$job" | grep -q 'tag="$(bash scripts/agent-digests-tag.sh)"' && ok "#1116: the job resolves the tag through agent-digests-tag.sh" || bad "#1116 no agent-digests-tag.sh call"
+# shellcheck disable=SC2016 # the workflow's literal text, not an expansion
+[ "$(grep -cF '${{ inputs.tag' "$WF")" = 1 ] && ok "#1116: inputs.tag appears once in the workflow, as the job's AGENT_TAG" || bad "#1116 inputs.tag used elsewhere"
+# The wait step resolves the tag before any use of it (review 21a5).
+# shellcheck disable=SC2016 # the patterns match the workflow's literal $tag
+{
+step=$(printf '%s\n' "$job" | awk '/name: Wait for the agent image/{f=1} f && /name: Sign and attach/{exit} f')
+first_use=$(printf '%s\n' "$step" | grep -n '\$tag' | grep -v 'tag="\$(bash scripts/agent-digests-tag.sh)"' | head -1 | cut -d: -f1)
+resolve=$(printf '%s\n' "$step" | grep -n 'tag="\$(bash scripts/agent-digests-tag.sh)"' | cut -d: -f1)
+[ -n "$resolve" ] && [ -n "$first_use" ] && [ "$resolve" -lt "$first_use" ] && ok "#1116: the step resolves the tag before its first use" || bad "#1116 tag used before it is resolved: resolve=$resolve first_use=$first_use"
+}
+# shellcheck disable=SC2016 # the workflow's literal text, not an expansion
+printf '%s\n' "$job" | grep -qF 'gh release upload "$tag"' && ok "#1116: it uploads to the named release" || bad "#1116 upload target"
 
 # release-audit.sh Gap 7: the signed file must equal what the tag names now.
 digests ghcr.io/easeit-cz/vornik-agent:2026.12.3 2026.12.3 vornik-agent

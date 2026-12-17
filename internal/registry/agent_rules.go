@@ -172,6 +172,14 @@ func checkAgentWorkflow(id string, wf *Workflow) error {
 			return fmt.Errorf("agent workflow %q references %q, outside its namespace %q", id, ref, ns)
 		}
 	}
+	// #1114 part 3: a schedule's push token is the namespace's own secret.
+	if wf.Broker != nil && wf.Broker.Schedule != nil && wf.Broker.Schedule.Notify != nil {
+		if ref := strings.TrimSpace(wf.Broker.Schedule.Notify.TokenFrom); ref != "" {
+			if err := mcpauth.CheckNamespace([]string{strings.TrimPrefix(ref, "secret://")}, ns); err != nil {
+				return fmt.Errorf("agent workflow %q broker.schedule.notify.token_from: %v", id, err)
+			}
+		}
+	}
 	return nil
 }
 

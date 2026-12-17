@@ -10412,4 +10412,168 @@ DROP INDEX IF EXISTS idx_memory_chunks_project_created;
 DROP INDEX IF EXISTS idx_tasks_project_status;
 `,
 	},
+	{
+		Version: 277,
+		Name:    "api_keys_allowed_tools",
+		// GitHub #1112 (LLD 26 §6): a key may carry a tool allowlist, a JSON
+		// array like allowed_workflows. NULL is no list, so no existing key
+		// changes. SQLite gets it through schemaSQL and sqliteAdditiveColumns.
+		Up: `
+ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS allowed_tools TEXT;
+`,
+		Down: `
+ALTER TABLE api_keys DROP COLUMN IF EXISTS allowed_tools;
+`,
+	},
+	{
+		Version: 278,
+		Name:    "task_judge_verdicts_unique_task",
+		// GitHub #1090 (hallucination-detection-design, amendment
+		// 2026-12-16): one verdict per task, enforced by the schema as
+		// SQLite's task_id UNIQUE always did. Migration 18 gave Postgres a
+		// plain index, so a judge writer that lost Record's pre-check race
+		// inserted a second row. Duplicates are removed first, keeping per
+		// task the newest recorded_at, the row GetByTask serves (it orders
+		// by recorded_at alone, so on a tie the highest id is kept); no
+		// table references task_judge_verdicts.id. Production 2026-12-11:
+		// 3,060 rows on 3,060 tasks, so the delete removes none. The
+		// version may be renumbered at merge: the unmerged replay branch
+		// (#1069, wreplay) also claims 276 and 277.
+		Up: `
+DELETE FROM task_judge_verdicts d
+ USING task_judge_verdicts k
+ WHERE d.task_id = k.task_id
+   AND (k.recorded_at, k.id) > (d.recorded_at, d.id);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_task_judge_verdicts_task ON task_judge_verdicts(task_id);
+DROP INDEX IF EXISTS idx_task_judge_verdicts_task;
+`,
+		Down: `
+CREATE INDEX IF NOT EXISTS idx_task_judge_verdicts_task ON task_judge_verdicts(task_id);
+DROP INDEX IF EXISTS uq_task_judge_verdicts_task;
+`,
+	},
+	{
+		Version: 279,
+		Name:    "drop_duplicate_indexes",
+		// GitHub #1105 (project-rag-memory-design.md, amendment 2026-12-16;
+		// written as 278, renumbered 279 at the batch merge after #1090):
+		// a database bootstrapped with 001_initial.sql and then migrated held
+		// project_memory_chunks' (project_id) and UNIQUE (project_id,
+		// content_hash) twice, once per source's name, and migration 140
+		// re-created migration 45's extracted_documents (source_artifact_id)
+		// under a new name. Every write maintained both copies. Keep the
+		// migration names (vornikctl doctor checks idx_memory_project and
+		// idx_memory_hash); drop each 001_initial.sql or later twin only
+		// while its kept twin exists, so no database loses its only index
+		// or the unique key ON CONFLICT infers. idx_memory_chunks_tsv covers
+		// a database where 001_initial.sql re-ran after migration 100.
+		// Plain DROP INDEX: applyMigration's transaction rules out
+		// CONCURRENTLY. It takes ACCESS EXCLUSIVE on the table for a
+		// catalogue change (milliseconds); the daemon migrates before its
+		// workers start. Down is empty: rebuilding a duplicate gives nothing
+		// back. SQLite has one schema source and no duplicate.
+		Up: `
+DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM pg_indexes
+               WHERE schemaname = current_schema() AND indexname = 'idx_memory_project') THEN
+        DROP INDEX IF EXISTS idx_memory_chunks_project;
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_indexes
+               WHERE schemaname = current_schema() AND indexname = 'idx_memory_hash') THEN
+        DROP INDEX IF EXISTS idx_memory_chunks_hash;
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_indexes
+               WHERE schemaname = current_schema() AND indexname = 'idx_memory_tsv') THEN
+        DROP INDEX IF EXISTS idx_memory_chunks_tsv;
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_indexes
+               WHERE schemaname = current_schema() AND indexname = 'idx_extdoc_source') THEN
+        DROP INDEX IF EXISTS idx_extdoc_source_artifact;
+    END IF;
+END $$;
+`,
+		Down: ``,
+	},
+	{
+		Version: 280,
+		Name:    "api_keys_remember_default_ttl_days",
+		// GitHub #1109 (LLD 22, amendment 2026-12-16; written as 278,
+		// renumbered 280 at the batch merge): a companion key may carry
+		// the expiry, in days, a remember call uses when it passes no ttl_days.
+		// NULL is the class default, so no existing key changes. SQLite gets it
+		// through schemaSQL and sqliteAdditiveColumns.
+		Up: `
+ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS remember_default_ttl_days INTEGER;
+`,
+		Down: `
+ALTER TABLE api_keys DROP COLUMN IF EXISTS remember_default_ttl_days;
+`,
+	},
+	{
+		Version: 281,
+		Name:    "companion_event_subscriptions",
+		// GitHub #1115 (2026-12-16-companion-event-subscriptions-design.md,
+		// amendment 2026-12-16, sections B and D): the event table a
+		// subscription reads after its cursor, the retention floor, and one
+		// subscription per companion key.
+		//
+		// companion_events ids must commit in id order, or a reader past a
+		// higher id skips a lower one that commits later. Every writer
+		// (Record, both drivers' companion_event_repository.go) first takes
+		// pg_advisory_xact_lock(persistence.CompanionEventsLockKey =
+		// 0x76636D7065766E74, "vcmpevnt") and only then draws the id, so the
+		// next writer draws its id after the first has committed. kind is the
+		// closed set of section C; state is checked in Go
+		// (internal/companionevents), as it is a closed set per kind.
+		// dedupe_key is NULL except for one-per-key events (budget_near_cap);
+		// NULLs never conflict.
+		//
+		// companion_events_floor holds one row (id = 1): the highest event id
+		// retention deleted. A subscription with cursor < retention_floor has
+		// lost events. No seed row: a missing row reads as 0.
+		//
+		// companion_subscriptions holds a target URL and a bearer (or the
+		// name of a namespace credential), so it must not outlive its key:
+		// ON DELETE CASCADE covers every hard delete of api_keys, and Revoke
+		// deletes the row in the revoking transaction. The age sweep never
+		// touches it.
+		Up: `
+CREATE TABLE IF NOT EXISTS companion_events (
+    id         BIGSERIAL PRIMARY KEY,
+    kind       TEXT NOT NULL CHECK (kind IN ('approval', 'action', 'run', 'inbox', 'credential', 'connection')),
+    subject_id TEXT NOT NULL,
+    state      TEXT NOT NULL,
+    project_id TEXT,
+    namespace  TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    dedupe_key TEXT UNIQUE
+);
+CREATE INDEX IF NOT EXISTS idx_companion_events_created ON companion_events (created_at);
+CREATE TABLE IF NOT EXISTS companion_events_floor (
+    id              INTEGER PRIMARY KEY CHECK (id = 1),
+    retention_floor BIGINT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS companion_subscriptions (
+    id                          BIGSERIAL PRIMARY KEY,
+    api_key_id                  TEXT NOT NULL UNIQUE REFERENCES api_keys(id) ON DELETE CASCADE,
+    url                         TEXT NOT NULL,
+    token                       TEXT,
+    token_from                  TEXT,
+    kinds                       TEXT NOT NULL,
+    cursor                      BIGINT NOT NULL DEFAULT 0,
+    state                       TEXT NOT NULL CHECK (state IN ('pending_approval', 'active', 'disabled')),
+    approval_request_id         TEXT,
+    pending_url                 TEXT,
+    pending_approval_request_id TEXT,
+    created_at                  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    last_delivered_at           TIMESTAMPTZ,
+    failing_since               TIMESTAMPTZ
+);
+`,
+		Down: `
+DROP TABLE IF EXISTS companion_subscriptions;
+DROP TABLE IF EXISTS companion_events_floor;
+DROP TABLE IF EXISTS companion_events;
+`,
+	},
 }

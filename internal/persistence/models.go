@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"vornik.io/vornik/internal/agentns"
 )
 
 // GenerateID creates a unique ID with the given prefix.
@@ -1566,12 +1568,41 @@ type APIKey struct {
 	// Set by `vornikctl companion grant --no-delegate`. Broker design
 	// (https://docs.vornik.io) §8.
 	DelegateDisabled bool `json:"delegate_disabled,omitempty"`
+	// AllowedTools, when non-nil, is the only companion tools this key is
+	// offered and may call (GitHub #1112; LLD 26 §6). The gate applies it
+	// last; nil is no list. Set by `vornikctl companion grant --tools` and
+	// the OAuth mint (an entry's tools).
+	AllowedTools []string `json:"allowed_tools,omitempty"`
+	// RememberDefaultTTLDays is the expiry, in days, a remember call on this key
+	// uses when it passes no ttl_days (GitHub #1109; LLD 22, amendment
+	// 2026-12-16). 0 keeps the class default; at most 3650. It changes only
+	// the expiry, never the class or the verification state.
+	RememberDefaultTTLDays int `json:"remember_default_ttl_days,omitempty"`
 	// AgentAdmin marks the agent admin key of an agent namespace
 	// (agent-administered Vornik design §5): it may call the admin verbs on
 	// the companion endpoint for AgentNamespace, and nothing on /ui/* or any
 	// admin route. Set only by the companion grant, never by rotation alone.
 	AgentAdmin     bool   `json:"agent_admin,omitempty"`
 	AgentNamespace string `json:"agent_namespace,omitempty"`
+}
+
+// CoversProject reports whether the key reaches project: its own project,
+// or, for an agent admin key, any project of its namespace (agent-
+// administered design §5). The companion endpoint's task reads and the
+// event-subscription pusher (GitHub #1115, design section E) both ask here,
+// so the two cannot disagree on a key's reach.
+func (k *APIKey) CoversProject(project string) bool {
+	if k == nil {
+		return false
+	}
+	if project == k.ProjectID {
+		return true
+	}
+	if !k.AgentAdmin {
+		return false
+	}
+	ns, ok := agentns.FromID(project)
+	return ok && ns == k.AgentNamespace
 }
 
 // RotatedCopy returns the replacement key for a rotation: a brand-new
@@ -1591,27 +1622,28 @@ type APIKey struct {
 // 2026-06-27). Centralising the carry-over here removes the divergence.
 func (k *APIKey) RotatedCopy(id, keyHash, keyPrefix, createdBy string, now time.Time) *APIKey {
 	fresh := &APIKey{
-		ID:               id,
-		ProjectID:        k.ProjectID,
-		Name:             k.Name,
-		KeyHash:          keyHash,
-		KeyPrefix:        keyPrefix,
-		CreatedAt:        now,
-		ExpiresAt:        k.ExpiresAt,
-		CreatedBy:        createdBy,
-		AllowedWorkflows: append([]string(nil), k.AllowedWorkflows...),
-		ClientKind:       k.ClientKind,
-		SessionLabel:     k.SessionLabel,
-		DefaultRepoScope: k.DefaultRepoScope,
-		MemoryRead:       k.MemoryRead,
-		MemoryWrite:      k.MemoryWrite,
-		SkillRead:        k.SkillRead,
-		SkillWrite:       k.SkillWrite,
-		SkillAdmin:       k.SkillAdmin,
-		AllowPush:        k.AllowPush,
-		DelegateDisabled: k.DelegateDisabled,
-		AgentAdmin:       k.AgentAdmin,
-		AgentNamespace:   k.AgentNamespace,
+		ID:                     id,
+		ProjectID:              k.ProjectID,
+		Name:                   k.Name,
+		KeyHash:                keyHash,
+		KeyPrefix:              keyPrefix,
+		CreatedAt:              now,
+		ExpiresAt:              k.ExpiresAt,
+		CreatedBy:              createdBy,
+		AllowedWorkflows:       append([]string(nil), k.AllowedWorkflows...),
+		ClientKind:             k.ClientKind,
+		SessionLabel:           k.SessionLabel,
+		DefaultRepoScope:       k.DefaultRepoScope,
+		RememberDefaultTTLDays: k.RememberDefaultTTLDays,
+		MemoryRead:             k.MemoryRead,
+		MemoryWrite:            k.MemoryWrite,
+		SkillRead:              k.SkillRead,
+		SkillWrite:             k.SkillWrite,
+		SkillAdmin:             k.SkillAdmin,
+		AllowPush:              k.AllowPush,
+		DelegateDisabled:       k.DelegateDisabled,
+		AgentAdmin:             k.AgentAdmin,
+		AgentNamespace:         k.AgentNamespace,
 	}
 	// Pointer-valued fields: copy the pointee so the rotated row never
 	// aliases the prior row's storage.
@@ -1626,6 +1658,12 @@ func (k *APIKey) RotatedCopy(id, keyHash, keyPrefix, createdBy string, now time.
 	if k.BudgetCapUSD != nil {
 		v := *k.BudgetCapUSD
 		fresh.BudgetCapUSD = &v
+	}
+	// #1112: the tool list survives rotation, nil-ness included: an empty
+	// non-nil list (a malformed stored list decodes to one) offers nothing,
+	// and nil would offer every tool.
+	if k.AllowedTools != nil {
+		fresh.AllowedTools = append([]string{}, k.AllowedTools...)
 	}
 	return fresh
 }
@@ -2865,6 +2903,12 @@ type TaskFilter struct {
 	CreatedByAPIKeyID *string
 	WorkflowID        *string
 	CreatedSince      *time.Time
+	// TaskType matches a top-level "taskType" in the payload that is a JSON
+	// string equal to the value; any other payload never matches (GitHub
+	// #1110, LLD 21 amendment 2026-12-15). CreationSource matches the
+	// task's creation_source.
+	TaskType       *string
+	CreationSource *TaskCreationSource
 	// UpdatedSince is the lower bound on tasks.updated_at. Nil = no bound.
 	//
 	// Added 2026-08-14 for the dashboard's "N failed in last 24h" card, which

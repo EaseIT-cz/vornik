@@ -11,7 +11,7 @@ sources:
     - path: internal/api/forge_issues.go
       sha256: ef375714642f013eb692ed3601c0ddde345dd9e04f13ef3add304aad1e0b9a12
     - path: internal/registry/project_forge_issues.go
-      sha256: dd58aa37c8738a4e82bf6fade83ecb2c4a64158b8f5a8d04dfa94031e7481a5a
+      sha256: 5a5f5ed8c75a76c6b18eabc4294df112c2067e3bb6d59493a9a548971c60d2b4
 ---
 # Forge — GitHub automation
 

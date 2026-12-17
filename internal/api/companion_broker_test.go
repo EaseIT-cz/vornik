@@ -55,7 +55,7 @@ func callTool(t *testing.T, srv *Server, raw, tool string, args map[string]any) 
 }
 
 func TestBrokerProjectToolAllowlist_ExactSetBothDirections(t *testing.T) {
-	want := []string{"cancel", "catalog", "daemon_log", "delegate", "doctor", "list", "list_artifacts", "read_artifact", "result", "status", "task_explain", "task_logs", "whoami"}
+	want := []string{"cancel", "catalog", "daemon_log", "delegate", "doctor", "list", "list_artifacts", "read_artifact", "result", "status", "subscribe", "task_explain", "task_logs", "unsubscribe", "whoami"}
 	var got []string
 	for k := range brokerProjectTools {
 		got = append(got, k)
@@ -440,7 +440,9 @@ func TestBrokerList_RowsCarryNoContent(t *testing.T) {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	assert.Equal(t, []string{"created_at", "status", "task_id", "workflow"}, keys)
+	// task_type (GitHub #1110) is the client's own label for the run, not
+	// task content, so it is not a leak.
+	assert.Equal(t, []string{"created_at", "status", "task_id", "task_type", "workflow"}, keys)
 }
 
 // Review H1 (review-20260929-388f): a broker-project key reading an ORDINARY

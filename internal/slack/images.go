@@ -174,44 +174,46 @@ func parseImageChannelRef(ref string) (teamID, downloadURL string, err error) {
 	return teamID, downloadURL, nil
 }
 
-// isConfiguredAPIHost reports whether host is the same host as the channel's configured
-// Slack API base URL.
-//
-// This is the plaintext-http seam, and it is deliberately narrow: it admits exactly the
-// stub server a test injected via Config.APIBaseURL, because that server also serves the
-// file download. In production APIBaseURL is https://slack.com/api and real file URLs
-// live on files.slack.com, so nothing plaintext ever qualifies.
-// isSlackHost reports whether host is slack.com or one of its subdomains.
 // checkSlackFileURL refuses a file URL the bot token must not be sent to.
 // Every fetch that carries the token calls it first (the image attachment
 // and the voice download). The host is pinned: an https Slack host
 // (slack.com or a subdomain, such as files.slack.com), or the configured
-// API host (tests, enterprise grids). Before 2026-12-06 any https host
-// passed (CodeQL go/request-forgery, CE alert #115); the voice download
-// was pinned only on 2026-12-07.
+// API host under the configured API scheme (tests, enterprise grids).
+// Before 2026-12-06 any https host passed (CodeQL go/request-forgery, CE
+// alert #115); the voice download was pinned only on 2026-12-07. Before
+// 2026-12-16 the configured host passed under any scheme, so
+// http://slack.com/... passed in production (GitHub #1108).
 func (c *Channel) checkSlackFileURL(raw string) error {
 	parsed, err := url.Parse(raw)
 	if err != nil {
 		return fmt.Errorf("slack channel: file URL %q: %w", raw, err)
 	}
-	allowed := c.isConfiguredAPIHost(parsed.Host) || (parsed.Scheme == "https" && isSlackHost(parsed.Hostname()))
+	allowed := c.isConfiguredAPIURL(parsed) || (parsed.Scheme == "https" && isSlackHost(parsed.Hostname()))
 	if parsed.Host == "" || !allowed {
 		return fmt.Errorf("slack channel: file URL %q is not an https Slack URL", raw)
 	}
 	return nil
 }
 
+// isSlackHost reports whether host is slack.com or one of its subdomains.
 func isSlackHost(host string) bool {
 	host = strings.ToLower(host)
 	return host == "slack.com" || strings.HasSuffix(host, ".slack.com")
 }
 
-func (c *Channel) isConfiguredAPIHost(host string) bool {
+// isConfiguredAPIURL reports whether u has the scheme and host of the
+// channel's configured Slack API base URL.
+//
+// This is the plaintext-http seam, and it is deliberately narrow: it admits
+// exactly the stub server a test injected via Config.APIBaseURL, because
+// that server also serves the file download. In production APIBaseURL is
+// https://slack.com/api, so only https URLs qualify.
+func (c *Channel) isConfiguredAPIURL(u *url.URL) bool {
 	base, err := url.Parse(c.apiBaseURL)
 	if err != nil || base.Host == "" {
 		return false
 	}
-	return base.Host == host
+	return strings.EqualFold(base.Scheme, u.Scheme) && base.Host == u.Host
 }
 
 // dispatchImageFile turns a file_shared image into a ChannelMessage carrying one

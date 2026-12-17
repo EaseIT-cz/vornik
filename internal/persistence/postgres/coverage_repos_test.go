@@ -211,19 +211,16 @@ func TestTaskJudgeVerdictRepository_RecordAndQuery(t *testing.T) {
 		ID: "tv-1", ProjectID: "p1", TaskID: "t1", Role: "judge",
 		Model: "m", Verdict: "pass", Confidence: 0.9, Summary: "ok",
 	}
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT EXISTS(SELECT 1 FROM task_judge_verdicts WHERE task_id = $1)")).
-		WithArgs("t1").
-		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO task_judge_verdicts")).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	if err := repo.Record(context.Background(), v); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
 
-	// Duplicate detection.
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT EXISTS(SELECT 1 FROM task_judge_verdicts WHERE task_id = $1)")).
-		WithArgs("t1").
-		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+	// Duplicate detection: the unique index (migration 278, GitHub #1090)
+	// makes ON CONFLICT insert nothing; zero rows is ErrDuplicateKey.
+	mock.ExpectExec(regexp.QuoteMeta("ON CONFLICT (task_id) DO NOTHING")).
+		WillReturnResult(sqlmock.NewResult(0, 0))
 	if err := repo.Record(context.Background(), v); err != persistence.ErrDuplicateKey {
 		t.Errorf("dup = %v, want ErrDuplicateKey", err)
 	}

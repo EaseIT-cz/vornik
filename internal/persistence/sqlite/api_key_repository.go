@@ -16,6 +16,12 @@ import (
 // name. Kept duplicated rather than hoisted into the parent
 // persistence package because both sql.NullString flavours
 // (database/sql) are identical — the duplication is one-liners.
+// rememberTTLArg stores a key's default remember expiry (GitHub #1109); 0, the
+// class default, is stored as NULL so a key without one reads as before.
+func rememberTTLArg(days int) sql.NullInt64 {
+	return sql.NullInt64{Int64: int64(days), Valid: days != 0}
+}
+
 func encodeAllowedWorkflows(wfs []string) sql.NullString {
 	if wfs == nil {
 		return sql.NullString{}
@@ -47,6 +53,10 @@ func NewAPIKeyRepository(db DBTX) *APIKeyRepository { return &APIKeyRepository{d
 
 // Create persists a new key row. Caller pre-hashes the key.
 func (r *APIKeyRepository) Create(ctx context.Context, k *persistence.APIKey) error {
+	return createAPIKey(ctx, r.db, k)
+}
+
+func createAPIKey(ctx context.Context, q persistence.DBTX, k *persistence.APIKey) error {
 	if k.CreatedAt.IsZero() {
 		k.CreatedAt = time.Now().UTC()
 	}
@@ -66,15 +76,15 @@ func (r *APIKeyRepository) Create(ctx context.Context, k *persistence.APIKey) er
 	if k.DefaultRepoScope != "" {
 		defaultRepoScope = sql.NullString{String: k.DefaultRepoScope, Valid: true}
 	}
-	_, err := r.db.ExecContext(ctx, `
+	_, err := q.ExecContext(ctx, `
 		INSERT INTO api_keys (
 			id, project_id, name, key_hash, key_prefix,
 			created_at, last_used_at, expires_at, revoked_at, created_by,
 			rate_limit_rps, rate_limit_burst,
 			allowed_workflows, budget_cap_usd, client_kind, session_label,
 			memory_read, memory_write, allow_push, default_repo_scope,
-			skill_read, skill_write, skill_admin, delegate_disabled, agent_admin, agent_namespace
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			skill_read, skill_write, skill_admin, delegate_disabled, agent_admin, agent_namespace, allowed_tools, remember_default_ttl_days
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		k.ID, k.ProjectID, k.Name, k.KeyHash, k.KeyPrefix,
 		sqliteTime(k.CreatedAt), sqliteTimePtr(k.LastUsedAt), sqliteTimePtr(k.ExpiresAt),
 		sqliteTimePtr(k.RevokedAt), k.CreatedBy, k.RateLimitRPS, k.RateLimitBurst,
@@ -82,12 +92,32 @@ func (r *APIKeyRepository) Create(ctx context.Context, k *persistence.APIKey) er
 		boolToInt(k.MemoryRead), boolToInt(k.MemoryWrite), boolToInt(k.AllowPush), defaultRepoScope,
 		boolToInt(k.SkillRead), boolToInt(k.SkillWrite), boolToInt(k.SkillAdmin),
 		boolToInt(k.DelegateDisabled), boolToInt(k.AgentAdmin), k.AgentNamespace,
+		encodeAllowedWorkflows(k.AllowedTools),
+		rememberTTLArg(k.RememberDefaultTTLDays),
 	)
 	if err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed") {
 		// e.g. a second live agent admin key for one namespace (migration 210)
 		return persistence.ErrDuplicateKey
 	}
 	return err
+}
+
+// CreateRotated implements persistence.APIKeyRotationCreator (GitHub #1115
+// stage 3); the SQLite mirror of the Postgres transaction.
+func (r *APIKeyRepository) CreateRotated(ctx context.Context, fresh *persistence.APIKey, priorID string) error {
+	return persistence.RunInTx(ctx, r.db, func(q persistence.DBTX) error {
+		if fresh.AgentAdmin {
+			if _, err := q.ExecContext(ctx, `UPDATE api_keys SET revoked_at = ?
+				WHERE id = ? AND agent_admin = 1 AND revoked_at IS NULL`, sqliteTime(time.Now().UTC()), priorID); err != nil {
+				return err
+			}
+		}
+		if err := createAPIKey(ctx, q, fresh); err != nil {
+			return err
+		}
+		_, err := q.ExecContext(ctx, `UPDATE companion_subscriptions SET api_key_id = ? WHERE api_key_id = ?`, fresh.ID, priorID)
+		return err
+	})
 }
 
 // boolToInt maps Go bools to SQLite's 0/1 storage. INTEGER 0/1 keeps
@@ -111,7 +141,7 @@ func (r *APIKeyRepository) LookupActiveByHash(ctx context.Context, keyHash strin
 		       rate_limit_rps, rate_limit_burst,
 		       allowed_workflows, budget_cap_usd, client_kind, session_label,
 		       memory_read, memory_write, allow_push, default_repo_scope,
-		       skill_read, skill_write, skill_admin, delegate_disabled, agent_admin, agent_namespace
+		       skill_read, skill_write, skill_admin, delegate_disabled, agent_admin, agent_namespace, allowed_tools, remember_default_ttl_days
 		FROM api_keys
 		WHERE key_hash = ?
 		  AND revoked_at IS NULL
@@ -141,7 +171,7 @@ func (r *APIKeyRepository) GetByID(ctx context.Context, keyID string) (*persiste
 		       rate_limit_rps, rate_limit_burst,
 		       allowed_workflows, budget_cap_usd, client_kind, session_label,
 		       memory_read, memory_write, allow_push, default_repo_scope,
-		       skill_read, skill_write, skill_admin, delegate_disabled, agent_admin, agent_namespace
+		       skill_read, skill_write, skill_admin, delegate_disabled, agent_admin, agent_namespace, allowed_tools, remember_default_ttl_days
 		FROM api_keys
 		WHERE id = ?`,
 		keyID)
@@ -164,7 +194,7 @@ func (r *APIKeyRepository) ListByProject(ctx context.Context, projectID string) 
 		       rate_limit_rps, rate_limit_burst,
 		       allowed_workflows, budget_cap_usd, client_kind, session_label,
 		       memory_read, memory_write, allow_push, default_repo_scope,
-		       skill_read, skill_write, skill_admin, delegate_disabled, agent_admin, agent_namespace
+		       skill_read, skill_write, skill_admin, delegate_disabled, agent_admin, agent_namespace, allowed_tools, remember_default_ttl_days
 		FROM api_keys WHERE project_id = ?
 		ORDER BY created_at DESC`, projectID)
 	if err != nil {
@@ -192,7 +222,7 @@ func (r *APIKeyRepository) ListAttributable(ctx context.Context) ([]*persistence
 		       rate_limit_rps, rate_limit_burst,
 		       allowed_workflows, budget_cap_usd, client_kind, session_label,
 		       memory_read, memory_write, allow_push, default_repo_scope,
-		       skill_read, skill_write, skill_admin, delegate_disabled, agent_admin, agent_namespace
+		       skill_read, skill_write, skill_admin, delegate_disabled, agent_admin, agent_namespace, allowed_tools, remember_default_ttl_days
 		FROM api_keys
 		WHERE substr(name, 1, length(?)) <> ?
 		ORDER BY created_at DESC`, persistence.TaskKeyNamePrefix, persistence.TaskKeyNamePrefix)
@@ -221,7 +251,7 @@ func (r *APIKeyRepository) ListCompanionByProject(ctx context.Context, projectID
 		       rate_limit_rps, rate_limit_burst,
 		       allowed_workflows, budget_cap_usd, client_kind, session_label,
 		       memory_read, memory_write, allow_push, default_repo_scope,
-		       skill_read, skill_write, skill_admin, delegate_disabled, agent_admin, agent_namespace
+		       skill_read, skill_write, skill_admin, delegate_disabled, agent_admin, agent_namespace, allowed_tools, remember_default_ttl_days
 		FROM api_keys
 		WHERE project_id = ?
 		  AND client_kind IS NOT NULL
@@ -249,24 +279,32 @@ func (r *APIKeyRepository) TouchLastUsed(ctx context.Context, keyID string) erro
 	return err
 }
 
-// Revoke sets revoked_at to NOW. Idempotent.
+// Revoke sets revoked_at to NOW. Idempotent. The key's event subscription
+// (a target URL and a bearer) is deleted in the same transaction (GitHub
+// #1115, design section D): a revoked key's webhook must not outlive it.
 func (r *APIKeyRepository) Revoke(ctx context.Context, keyID string) error {
-	_, err := r.db.ExecContext(ctx,
-		`UPDATE api_keys SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`,
-		sqliteTime(time.Now().UTC()), keyID)
-	return err
+	return persistence.RunInTx(ctx, r.db, func(q persistence.DBTX) error {
+		if _, err := q.ExecContext(ctx,
+			`UPDATE api_keys SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`,
+			sqliteTime(time.Now().UTC()), keyID); err != nil {
+			return err
+		}
+		_, err := q.ExecContext(ctx, `DELETE FROM companion_subscriptions WHERE api_key_id = ?`, keyID)
+		return err
+	})
 }
 
-// DeleteRetired implements persistence.APIKeyRepository (GitHub #489).
+// DeleteRetired implements persistence.APIKeyRepository (GitHub #489). The
+// delete applies persistence.SQLiteCascadeGraph's api_keys edges, as
+// Postgres's ON DELETE CASCADE does: SQLite runs with foreign_keys(OFF), and
+// a plain DELETE left the key's OAuth rows and event subscription (GitHub
+// #1115) behind.
 func (r *APIKeyRepository) DeleteRetired(ctx context.Context, projectID, keyID string, now time.Time) error {
-	res, err := r.db.ExecContext(ctx,
-		`DELETE FROM api_keys WHERE id = ? AND project_id = ?
+	n, err := persistence.SQLiteDeleteCascadingTx(ctx, r.db, "api_keys",
+		`id = ? AND project_id = ?
 		   AND (revoked_at IS NOT NULL OR (expires_at IS NOT NULL AND expires_at <= ?))`,
 		keyID, projectID, sqliteTime(now.UTC()))
-	if err != nil {
-		return err
-	}
-	if n, err := res.RowsAffected(); err != nil || n == 1 {
+	if err != nil || n == 1 {
 		return err
 	}
 	var one int
@@ -283,11 +321,19 @@ func (r *APIKeyRepository) DeleteRetired(ctx context.Context, projectID, keyID s
 // RevokeByName sets revoked_at to NOW for the key row whose name
 // matches. Idempotent — zero rows affected is not an error. SQLite
 // mirror of the postgres impl.
+// The keys' event subscriptions are deleted in the same transaction (GitHub
+// #1115), as Revoke does.
 func (r *APIKeyRepository) RevokeByName(ctx context.Context, name string) error {
-	_, err := r.db.ExecContext(ctx,
-		`UPDATE api_keys SET revoked_at = ? WHERE name = ? AND revoked_at IS NULL`,
-		sqliteTime(time.Now().UTC()), name)
-	return err
+	return persistence.RunInTx(ctx, r.db, func(q persistence.DBTX) error {
+		if _, err := q.ExecContext(ctx,
+			`UPDATE api_keys SET revoked_at = ? WHERE name = ? AND revoked_at IS NULL`,
+			sqliteTime(time.Now().UTC()), name); err != nil {
+			return err
+		}
+		_, err := q.ExecContext(ctx,
+			`DELETE FROM companion_subscriptions WHERE api_key_id IN (SELECT id FROM api_keys WHERE name = ?)`, name)
+		return err
+	})
 }
 
 // UpdateAllowedWorkflows replaces the allowed_workflows JSON-encoded
@@ -329,7 +375,8 @@ func scanAPIKey(scanner interface{ Scan(dest ...any) error }) (*persistence.APIK
 	)
 	var memRead, memWrite, allowPush sql.NullInt64
 	var skillRead, skillWrite, skillAdmin, delegateDisabled, agentAdmin sql.NullInt64
-	var agentNamespace sql.NullString
+	var agentNamespace, allowedTools sql.NullString
+	var rememberTTL sql.NullInt64
 	err := scanner.Scan(
 		&k.ID, &k.ProjectID, &k.Name, &k.KeyHash, &k.KeyPrefix,
 		&createdAt, &lastUsed, &expiresAt, &revokedAt, &createdBy,
@@ -337,6 +384,7 @@ func scanAPIKey(scanner interface{ Scan(dest ...any) error }) (*persistence.APIK
 		&allowedWF, &budget, &clientKind, &sessionLabel,
 		&memRead, &memWrite, &allowPush, &defaultRepoScope,
 		&skillRead, &skillWrite, &skillAdmin, &delegateDisabled, &agentAdmin, &agentNamespace,
+		&allowedTools, &rememberTTL,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -369,6 +417,8 @@ func scanAPIKey(scanner interface{ Scan(dest ...any) error }) (*persistence.APIK
 		k.RateLimitBurst = &v
 	}
 	k.AllowedWorkflows = decodeAllowedWorkflows(allowedWF)
+	k.AllowedTools = decodeAllowedWorkflows(allowedTools) // same JSON list codec (#1112)
+	k.RememberDefaultTTLDays = int(rememberTTL.Int64)     // NULL reads as 0, the class default (#1109)
 	if budget.Valid {
 		v := budget.Float64
 		k.BudgetCapUSD = &v

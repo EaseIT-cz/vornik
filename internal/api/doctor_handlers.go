@@ -17,6 +17,7 @@ import (
 	"vornik.io/vornik/internal/auditredact"
 	"vornik.io/vornik/internal/chat"
 	"vornik.io/vornik/internal/config"
+	"vornik.io/vornik/internal/executor"
 	"vornik.io/vornik/internal/featuredoctor"
 	"vornik.io/vornik/internal/mcp"
 	"vornik.io/vornik/internal/mcpconnect"
@@ -192,6 +193,13 @@ type DoctorHandlers struct {
 	// agentTiers and agentRoles are runtime.agent_llm.tiers and .roles, for
 	// the model_tiers check (GitHub #880).
 	agentTiers, agentRoles map[string]config.ModelChoice
+	// agentMaxTokens (runtime.agent_llm.max_tokens, else chat.max_tokens),
+	// agentModel, agentModelLimits and chatRouteMaxTokens feed
+	// role_output_cap (GitHub #1074).
+	agentMaxTokens     int
+	agentModel         string
+	agentModelLimits   map[string]executor.ModelLimit
+	chatRouteMaxTokens func(route string) int
 	// modelChecker probes a model before a save (GitHub #881). Nil: saves
 	// are not checked.
 	modelChecker     *modelcheck.Checker
@@ -338,6 +346,10 @@ type DoctorHandlers struct {
 	// brokerActions backs stuck_broker_actions (broker write-actions design
 	// §5.4). Nil → the check reports SKIPPED.
 	brokerActions persistence.BrokerActionRepository
+	// companionSubs and companionSubRequests back companion_subscriptions
+	// (GitHub #1115 stage 3).
+	companionSubs        persistence.CompanionSubscriptionRepository
+	companionSubRequests persistence.ApproverDeviceRepository
 	// brokerTargets backs broker_audit_channel (trading-broker-design.md,
 	// amendment 2026-10-23). Nil leaves the check SKIPPED.
 	brokerTargets func() []BrokerTarget
@@ -563,6 +575,10 @@ func (h *DoctorHandlers) SetServerConfig(cfg *config.Config) {
 	h.unixSocketPath = cfg.DaemonSocketPath()
 	h.chatEndpoint = cfg.Chat.Endpoint
 	h.agentTiers, h.agentRoles = cfg.Runtime.AgentLLM.Tiers, cfg.Runtime.AgentLLM.Roles
+	agentLLM := cfg.ResolvedAgentLLM()
+	h.agentMaxTokens, h.agentModel = agentLLM.MaxTokens, agentLLM.Model
+	h.agentModelLimits = agentModelLimits(cfg.Runtime.AgentLLM.ModelLimits)
+	h.chatRouteMaxTokens = cfg.Chat.RouteMaxTokens
 	h.chatAPIKey = cfg.Chat.APIKey
 	h.chatProvider = cfg.Chat.Provider
 	h.chatModel = cfg.Chat.Model
@@ -775,6 +791,7 @@ func (h *DoctorHandlers) RunReportReadOnly(ctx context.Context) DoctorReport {
 	report.Checks = append(report.Checks, h.checkAgentPrivateHostsUnused(ctx))
 	report.Checks = append(report.Checks, h.checkProvenanceClone())
 	report.Checks = append(report.Checks, h.checkStuckBrokerActions(ctx))
+	report.Checks = append(report.Checks, h.checkCompanionSubscriptions(ctx))
 	report.Checks = append(report.Checks, h.checkBrokerAuditChannel(ctx))
 	report.Checks = append(report.Checks, h.checkMCPProjectConnections())
 	report.Checks = append(report.Checks, h.checkMCPCallFailures(time.Now()))
@@ -864,6 +881,7 @@ func (h *DoctorHandlers) RunDoctor(w http.ResponseWriter, r *http.Request) {
 	report.Checks = append(report.Checks, h.checkRedactionSeams())
 	report.Checks = append(report.Checks, h.checkDispatcherRole(fix))
 	report.Checks = append(report.Checks, h.runModelTiersCheck())
+	report.Checks = append(report.Checks, h.checkRoleOutputCap())
 	report.Checks = append(report.Checks, h.checkWorkspaceCanonical())
 	report.Checks = append(report.Checks, h.checkCostAttribution())
 	report.Checks = append(report.Checks, h.checkLeaderLocksHealth())
@@ -906,6 +924,7 @@ func (h *DoctorHandlers) RunDoctor(w http.ResponseWriter, r *http.Request) {
 	report.Checks = append(report.Checks, h.checkAgentPrivateHostsUnused(ctx))
 	report.Checks = append(report.Checks, h.checkProvenanceClone())
 	report.Checks = append(report.Checks, h.checkStuckBrokerActions(ctx))
+	report.Checks = append(report.Checks, h.checkCompanionSubscriptions(ctx))
 	report.Checks = append(report.Checks, h.checkBrokerAuditChannel(ctx))
 	report.Checks = append(report.Checks, h.checkMCPProjectConnections())
 	report.Checks = append(report.Checks, h.checkMCPCallFailures(time.Now()))

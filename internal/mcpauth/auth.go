@@ -61,35 +61,35 @@ const SecretRefPrefix = "secret://"
 // without leaking anything.
 type Auth struct {
 	// Mode is none | oauth | static | env.
-	Mode string `yaml:"mode" json:"mode,omitempty"`
+	Mode string `yaml:"mode" json:"mode,omitempty" doc:"How the daemon authenticates to this server: none (default), oauth, static (a fixed header) or env (secrets in a stdio subprocess's environment)."`
 
 	// --- mode: oauth ---
 
 	// Scopes requested at authorization. Empty means the protected-resource
 	// metadata's advertised scopes_supported.
-	Scopes []string `yaml:"scopes,omitempty" json:"scopes,omitempty"`
+	Scopes []string `yaml:"scopes,omitempty" json:"scopes,omitempty" doc:"OAuth scopes to request. Empty requests the scopes the server advertises. Mode oauth."`
 	// ClientID is set when the authorization server offers no dynamic client
 	// registration (Slack, GitHub, Box) or when an operator prefers a
 	// pre-registered client. Empty means attempt DCR.
-	ClientID string `yaml:"client_id,omitempty" json:"client_id,omitempty"`
+	ClientID string `yaml:"client_id,omitempty" json:"client_id,omitempty" doc:"OAuth client ID registered with the server's authorization server. Empty tries dynamic client registration. Mode oauth."`
 	// ClientSecretFrom is required for a confidential client (Slack's AS
 	// accepts only client_secret_post).
-	ClientSecretFrom string `yaml:"client_secret_from,omitempty" json:"client_secret_from,omitempty"`
+	ClientSecretFrom string `yaml:"client_secret_from,omitempty" json:"client_secret_from,omitempty" doc:"Secret reference (secret://…) holding the OAuth client secret, required for a confidential client. Mode oauth."`
 	// AuthorizationEndpoint and TokenEndpoint override discovery entirely,
 	// for a server that publishes no protected-resource metadata at any
 	// well-known path (Intercom). Both must be set together.
-	AuthorizationEndpoint string `yaml:"authorization_endpoint,omitempty" json:"authorization_endpoint,omitempty"`
-	TokenEndpoint         string `yaml:"token_endpoint,omitempty" json:"token_endpoint,omitempty"`
+	AuthorizationEndpoint string `yaml:"authorization_endpoint,omitempty" json:"authorization_endpoint,omitempty" doc:"OAuth authorization endpoint, for a server that publishes no discovery metadata; set it together with token_endpoint. Mode oauth."`
+	TokenEndpoint         string `yaml:"token_endpoint,omitempty" json:"token_endpoint,omitempty" doc:"OAuth token endpoint, for a server that publishes no discovery metadata; set it together with authorization_endpoint. Mode oauth."`
 	// Issuer and IssParameterSupported describe a manual-endpoint server's
 	// authorization server for RFC 9207 (design §16.5 C2): its issuer, and
 	// whether it sends iss in the authorization response. A discovered
 	// server's come from its metadata instead.
-	Issuer                string `yaml:"issuer,omitempty" json:"issuer,omitempty"`
-	IssParameterSupported bool   `yaml:"iss_parameter_supported,omitempty" json:"iss_parameter_supported,omitempty"`
+	Issuer                string `yaml:"issuer,omitempty" json:"issuer,omitempty" doc:"Issuer identifier of the authorization server, for a server with manual endpoints; checked against the response (RFC 9207). Mode oauth."`
+	IssParameterSupported bool   `yaml:"iss_parameter_supported,omitempty" json:"iss_parameter_supported,omitempty" doc:"Whether the authorization server sends iss in its authorization response (RFC 9207), for a server with manual endpoints. Mode oauth."`
 	// RouterProvider is the server's name in the EaseIT OAuth router's
 	// provider allowlist (design §16.5 C1): a managed instance starts its
 	// flows at <router>/oauth/start?provider=<this>.
-	RouterProvider string `yaml:"router_provider,omitempty" json:"router_provider,omitempty"`
+	RouterProvider string `yaml:"router_provider,omitempty" json:"router_provider,omitempty" internal:"Managed hosting only: names the server in the hosting operator's OAuth router; a self-hosted install does not use it."`
 
 	// Provider options of a REST API connected with OAuth 2.0 (GitHub #963,
 	// agent-administered design part 6, §6.14), copied to the flow's
@@ -104,18 +104,18 @@ type Auth struct {
 
 	// Header is the header to carry the credential. Empty means
 	// "Authorization".
-	Header string `yaml:"header,omitempty" json:"header,omitempty"`
+	Header string `yaml:"header,omitempty" json:"header,omitempty" doc:"Header that carries the credential. Empty means Authorization. Mode static."`
 	// ValueFrom is the secret:// reference holding the credential.
-	ValueFrom string `yaml:"value_from,omitempty" json:"value_from,omitempty"`
+	ValueFrom string `yaml:"value_from,omitempty" json:"value_from,omitempty" doc:"Secret reference (secret://…) holding the credential. Mode static."`
 	// ValuePrefix is prepended to the resolved value, e.g. "Bearer ".
-	ValuePrefix string `yaml:"value_prefix,omitempty" json:"value_prefix,omitempty"`
+	ValuePrefix string `yaml:"value_prefix,omitempty" json:"value_prefix,omitempty" doc:"Text put in front of the credential, for example \"Bearer \". Mode static."`
 
 	// --- mode: env (stdio only) ---
 
 	// EnvFrom maps subprocess environment variable name -> secret://
 	// reference. Values are resolved immediately before exec and never
 	// written to config.
-	EnvFrom map[string]string `yaml:"env_from,omitempty" json:"env_from,omitempty"`
+	EnvFrom map[string]string `yaml:"env_from,omitempty" json:"env_from,omitempty" doc:"Environment variables for the server's subprocess, each mapped to a secret reference (secret://…). Values are resolved just before the process starts and never written to config. Mode env, stdio servers only."`
 }
 
 // EffectiveMode returns the configured mode, resolving the empty string to

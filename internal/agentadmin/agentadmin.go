@@ -217,7 +217,12 @@ type IntegrationRef struct {
 
 // Result is a mutating verb's outcome as the agent sees it (§6).
 type Result struct {
-	ChangeID    string `json:"change_id,omitempty"`
+	ChangeID string `json:"change_id,omitempty"`
+	// RequestID is the approval request's id (apr…), the id approval_url
+	// ends in and the subject_id of its companion approval events (GitHub
+	// #1115, event-subscriptions design section C.1). Set with
+	// awaiting_approval; ChangeID stays the proposal id.
+	RequestID   string `json:"request_id,omitempty"`
 	Effect      string `json:"effect"` // applied | awaiting_approval | refused
 	ApprovalURL string `json:"approval_url,omitempty"`
 	Reason      string `json:"reason,omitempty"`

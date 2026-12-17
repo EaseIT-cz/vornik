@@ -211,12 +211,24 @@ func TestReplay_ChildrenAreReplays_1076(t *testing.T) {
 	}
 }
 
-// Review 7b8b: a child of a replay is a replay even when its payload cannot
-// be decoded (fail closed).
-func TestInheritReplay_FailsClosed_1076(t *testing.T) {
+// Review 7b8b, then GitHub #1108 item 10: a child of a replay whose payload
+// (or payload context) is not a JSON object is refused, not inserted with a
+// string-wrapped copy no reader can parse. Refusing creates nothing, so it
+// still fails closed. A child of an ordinary task is never refused.
+func TestInheritReplay_RefusesAnUndecodableChild_1108Item10(t *testing.T) {
+	for _, payload := range []string{`not json`, `["a"]`, `{"context":"not an object"}`} {
+		child := &persistence.Task{ID: "c", Payload: []byte(payload)}
+		err := inheritReplay(replayTask("par"), child)
+		require.Error(t, err, "payload %s", payload)
+		assert.ErrorIs(t, err, errReplayRefused)
+		assert.Equal(t, payload, string(child.Payload), "a refused child is left as it was")
+	}
+	ordinary := &persistence.Task{ID: "p", Payload: []byte(`{}`)}
 	child := &persistence.Task{ID: "c", Payload: []byte(`not json`)}
-	inheritReplay(replayTask("par"), child)
-	assert.True(t, isReplayTask(child), "an undecodable child payload still becomes a replay: %s", child.Payload)
+	assert.NoError(t, inheritReplay(ordinary, child), "a child of an ordinary task is not inspected")
+	ok := &persistence.Task{ID: "c", Payload: []byte(`{"context":{"prompt":"x"}}`)}
+	require.NoError(t, inheritReplay(replayTask("par"), ok))
+	assert.True(t, isReplayTask(ok))
 }
 
 // Review 7b8b: every place the executor inserts a task either refuses in a

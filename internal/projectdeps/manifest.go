@@ -36,16 +36,16 @@ const (
 
 // Entry is one ecosystem's declaration inside a project's manifest.
 type Entry struct {
-	Ecosystem Ecosystem `yaml:"ecosystem"`
+	Ecosystem Ecosystem `yaml:"ecosystem" doc:"Package ecosystem: pip, npm or go."`
 	// Lockfile is a path WITHIN the project tree. A lockfile rather than
 	// a requirements list because the cache key must identify the exact
 	// bytes that will be installed (design §5.1).
-	Lockfile string `yaml:"lockfile"`
+	Lockfile string `yaml:"lockfile" doc:"Path of the lockfile within the project tree; the exact files it pins are what gets installed."`
 	// Install is declared only so it can be REFUSED. It is not a field
 	// this schema supports; an implementer or operator who adds one gets
 	// a validation error naming the 2026-08-03 ruling instead of a
 	// silently ignored key that looks like it works.
-	Install string `yaml:"install"`
+	Install string `yaml:"install" doc:"Refused with a validation error: dependencies are installed from the lockfile, never by an install command."`
 }
 
 // Manifest is a project's full dependency declaration.

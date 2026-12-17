@@ -2,6 +2,7 @@ package sqlitetest
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -179,5 +180,81 @@ func TestContext469_FollowsTheBinaryDeadline(t *testing.T) {
 		if got < tc.min || got > tc.max {
 			t.Errorf("%s: bound %s, want between %s and %s", name, got, tc.min, tc.max)
 		}
+	}
+}
+
+// GitHub #1098. Found at executor-e2e: TestHeldRetries492_RejectedAttemptsKeepTheirBudget
+// failed under -race on a loaded host with "begin lease tx: database is
+// locked (SQLITE_BUSY)" and "failed to mark execution as RUNNING: database is
+// locked". Instrumented (2026-12-16, load average 33 on 16 cores), both
+// writers had waited the full busy_timeout (5.007 s and 5.026 s): one commit
+// held the write lock for longer than that. Under synchronous(FULL) a commit
+// fsyncs the WAL while it holds the lock, and on this btrfs volume one fsync
+// can stall for seconds (as in the 2026-10-03 slow opens). A fixture needs
+// no power-loss durability, so every file fixture (File, Connect, Open of an
+// existing file) commits without fsync. The template build opens through the
+// same connect (FixtureConfig, template.go), so the template is written
+// without fsync too. Memory is not checked: sqlite3_deserialize reopens its
+// main schema at the default level (it reads 2 = FULL, measured 2026-12-16),
+// but an in-memory database has no file, so its commits never fsync. An fsync
+// stall cannot be made on demand, so the test pins the setting that removes
+// the fsync from the lock.
+//
+// The daemon keeps FULL. Its guard is storage.TestSQLiteOpensWithSynchronousFull,
+// which opens through storage.Open (sqliteConfig) and requires synchronous >= 2;
+// the last block here pins only that Connect defaults to FULL without NoSync.
+func TestFixtures_CommitWithoutFsync1098(t *testing.T) {
+	ctx := context.Background()
+	syncLevel := func(t *testing.T, q interface {
+		QueryRowContext(context.Context, string, ...any) *sql.Row
+	}) int {
+		t.Helper()
+		var v int
+		if err := q.QueryRowContext(ctx, `PRAGMA synchronous`).Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	// The first Open copies the template; the second takes Open's
+	// existing-file branch (Connect, then Migrate in place, a no-op here).
+	existing := filepath.Join(t.TempDir(), "existing.db")
+	Open(t, existing)
+	for _, f := range []struct {
+		name string
+		db   *sqlite.DB
+		pool int // Connect's default pool for a file
+	}{
+		{"File", File(t, "file.db"), 5},
+		{"Connect", Connect(t, filepath.Join(t.TempDir(), "connect.db")), 5},
+		{"Open of an existing file", Open(t, existing), 5},
+	} {
+		// Each pooled connection applies the DSN, so hold every connection
+		// the pool allows and read each one.
+		if n := f.db.Stats().MaxOpenConnections; n != f.pool {
+			t.Fatalf("%s: pool of %d connections, want %d", f.name, n, f.pool)
+		}
+		conns := make([]*sql.Conn, f.pool)
+		for i := range conns {
+			c, err := f.db.Conn(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			conns[i] = c
+			if v := syncLevel(t, c); v != 0 {
+				t.Errorf("%s: connection %d has synchronous=%d, want 0 (OFF): a commit would fsync under the write lock", f.name, i, v)
+			}
+		}
+		for _, c := range conns {
+			_ = c.Close()
+		}
+	}
+	// Connect without NoSync keeps FULL.
+	full, err := sqlite.Connect(ctx, sqlite.Config{Path: filepath.Join(t.TempDir(), "full.db"), ConnectTimeout: sqlite.FixtureConnectTimeout})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = full.Close() })
+	if v := syncLevel(t, full); v != 2 {
+		t.Fatalf("Config without NoSync: synchronous=%d, want 2 (FULL)", v)
 	}
 }

@@ -10,22 +10,22 @@ import (
 // Dollar risk is planned loss at the submitted stop, not a guaranteed loss cap:
 // gaps, slippage and commissions can increase the actual loss.
 type EntryPolicy struct {
-	Enabled             bool     `yaml:"enabled" json:"enabled"`
-	AllowedSymbols      []string `yaml:"allowed_symbols" json:"allowed_symbols"`
-	LongOnly            bool     `yaml:"long_only" json:"long_only"`
-	NoPositionAdditions bool     `yaml:"no_position_additions" json:"no_position_additions"`
-	MaxRiskUSD          float64  `yaml:"max_risk_usd" json:"max_risk_usd"`
-	MinNotionalUSD      float64  `yaml:"min_notional_usd" json:"min_notional_usd"`
-	MaxEntriesPerTick   int      `yaml:"max_entries_per_tick" json:"max_entries_per_tick"`
+	Enabled             bool     `yaml:"enabled" json:"enabled" internal:"Part of the trading feature, which is withheld from the public documentation."`
+	AllowedSymbols      []string `yaml:"allowed_symbols" json:"allowed_symbols" internal:"Part of the trading feature, which is withheld from the public documentation."`
+	LongOnly            bool     `yaml:"long_only" json:"long_only" internal:"Part of the trading feature, which is withheld from the public documentation."`
+	NoPositionAdditions bool     `yaml:"no_position_additions" json:"no_position_additions" internal:"Part of the trading feature, which is withheld from the public documentation."`
+	MaxRiskUSD          float64  `yaml:"max_risk_usd" json:"max_risk_usd" internal:"Part of the trading feature, which is withheld from the public documentation."`
+	MinNotionalUSD      float64  `yaml:"min_notional_usd" json:"min_notional_usd" internal:"Part of the trading feature, which is withheld from the public documentation."`
+	MaxEntriesPerTick   int      `yaml:"max_entries_per_tick" json:"max_entries_per_tick" internal:"Part of the trading feature, which is withheld from the public documentation."`
 	// Portfolio gates (2026-09-10), broker-only because the workflow filter
 	// never sees holdings. Zero is off. Gross exposure counts held market
 	// value plus working non-child order notional plus the order at hand;
 	// positions count distinct held plus pending symbols; the daily-loss
 	// pause refuses opens once the session's realised P&L is at or below
 	// the negated value.
-	MaxGrossExposureUSD float64 `yaml:"max_gross_exposure_usd" json:"max_gross_exposure_usd"`
-	MaxPositions        int     `yaml:"max_positions" json:"max_positions"`
-	DailyLossPauseUSD   float64 `yaml:"daily_loss_pause_usd" json:"daily_loss_pause_usd"`
+	MaxGrossExposureUSD float64 `yaml:"max_gross_exposure_usd" json:"max_gross_exposure_usd" internal:"Part of the trading feature, which is withheld from the public documentation."`
+	MaxPositions        int     `yaml:"max_positions" json:"max_positions" internal:"Part of the trading feature, which is withheld from the public documentation."`
+	DailyLossPauseUSD   float64 `yaml:"daily_loss_pause_usd" json:"daily_loss_pause_usd" internal:"Part of the trading feature, which is withheld from the public documentation."`
 	// PullbackAdditions allows ONE bounded addition to a winning long on a
 	// pullback (amendment 2026-09-25). Mutually exclusive with
 	// NoPositionAdditions: an enabled policy answers "additions" exactly once.
@@ -36,10 +36,10 @@ type EntryPolicy struct {
 // is configurable; one add per position, no larger than the original entry,
 // is the operator's decision and lives in code.
 type PullbackAdditions struct {
-	Enabled        bool    `yaml:"enabled" json:"enabled" since:"2026.9.7"`
-	MaxDistanceATR float64 `yaml:"max_distance_atr" json:"max_distance_atr" since:"2026.9.7"`
-	RSIMin         float64 `yaml:"rsi_min" json:"rsi_min" since:"2026.9.7"`
-	RSIMax         float64 `yaml:"rsi_max" json:"rsi_max" since:"2026.9.7"`
+	Enabled        bool    `yaml:"enabled" json:"enabled" since:"2026.9.7" internal:"Part of the trading feature, which is withheld from the public documentation."`
+	MaxDistanceATR float64 `yaml:"max_distance_atr" json:"max_distance_atr" since:"2026.9.7" internal:"Part of the trading feature, which is withheld from the public documentation."`
+	RSIMin         float64 `yaml:"rsi_min" json:"rsi_min" since:"2026.9.7" internal:"Part of the trading feature, which is withheld from the public documentation."`
+	RSIMax         float64 `yaml:"rsi_max" json:"rsi_max" since:"2026.9.7" internal:"Part of the trading feature, which is withheld from the public documentation."`
 }
 
 // AddEvidence is the canonical `add_evidence` block an `intent: add`

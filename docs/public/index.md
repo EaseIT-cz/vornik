@@ -104,9 +104,12 @@ support: [editions](editions.md).
   this page, and how to enable it.
 - **[Guides](guides/index.md)**: how-tos for running Vornik day to day.
 - **[Reference](reference/index.md)**: every
-  [configuration key](reference/configuration.md) and
+  [configuration key](reference/configuration.md), every key of the
+  [project](reference/project-file.md), [swarm](reference/swarm-file.md)
+  and [workflow](reference/workflow-file.md) files, every
+  [environment variable](reference/environment.md) and every
   [`vornikctl` command](reference/vornikctl.md).
 - **[Troubleshooting](troubleshooting/index.md)**: when something will not
   start or a task gets stuck.
 
-<!-- summary-reviewed-through: 2026.12.3 -->
+<!-- summary-reviewed-through: 2026.12.4 -->

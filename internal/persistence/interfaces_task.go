@@ -123,6 +123,11 @@ type TaskRepository interface {
 
 	// ReleaseLease releases a task lease, returning it to the queue.
 	// Sets status to the provided newStatus (typically QUEUED or a terminal state).
+	// Matches on id AND lease_id only. Returns ErrLeaseNotFound when no row
+	// matched (the lease expired and was re-leased, was cleared by a cancel or
+	// close, or was already released); the row is then unchanged. Two
+	// callers treat that miss as done: the scheduler's putBackHeld and its
+	// expired-lease recovery loop (05-scheduler, amendment 2026-12-16).
 	ReleaseLease(ctx context.Context, taskID, leaseID string, newStatus TaskStatus, opts ReleaseOptions) error
 
 	// FindExpiredLeases finds tasks with expired leases for recovery.

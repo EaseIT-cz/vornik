@@ -187,3 +187,21 @@ func TestPushNotifier_SkipsCompanionTasks(t *testing.T) {
 		t.Fatalf("the A2A pusher sent %d pushes for a companion task", got.count)
 	}
 }
+
+// GitHub #1114 part 3 (push design, amendment 2026-12-15, change 5): a
+// SCHEDULED task's config (a schedule's target, or one an A2A caller set on
+// a reminder's task) is served by the companion outbox too. One config, one
+// pusher.
+func TestPushNotifier1114p3_SkipsScheduledTasks(t *testing.T) {
+	allowLoopbackForTest(t)
+	got := &capturedPush{}
+	srv := pushServer(t, got)
+	defer srv.Close()
+	n := NewPushNotifier(fakePushRepo{cfg: &persistence.A2APushConfig{TaskID: "t1", URL: srv.URL}}, zerolog.Nop())
+	task := &persistence.Task{ID: "t1", CreationSource: persistence.TaskCreationSourceScheduled}
+	n.NotifyTaskCompleted(context.Background(), task, true, "done")
+	n.NotifySteeringRequired(context.Background(), task, "AWAITING_INPUT")
+	if got.count != 0 {
+		t.Fatalf("the A2A pusher sent %d pushes for a scheduled task", got.count)
+	}
+}

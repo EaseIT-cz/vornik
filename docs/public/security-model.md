@@ -41,7 +41,7 @@ sources:
 ---
 # Security model
 
-**Last reviewed:** 5 December 2026, against `main`.
+**Last reviewed:** 16 December 2026, against `main`.
 
 **In short:** models run in locked-down containers and only propose. The
 daemon decides what takes effect, holds the credentials, and scans
@@ -830,6 +830,13 @@ flowchart TB
   A key is offered only the tools its scopes allow: memory read and write,
   skill read, write and approval, and delegation. A call outside them is
   refused before its handler runs, and each handler checks the scope again.
+  The operator can narrow a key to named tools (`vornikctl companion grant
+  --tools`, or `tools:` on an OAuth member entry); any other call answers
+  `TOOL_NOT_ALLOWED`. An OAuth member entry that lists no `workflows` mints
+  a key that cannot start tasks. An app's approval mints a member key only
+  for the entry the consent page showed: the form must carry that entry's
+  hash, and a form without it, or for an entry changed since, mints
+  nothing.
   An AWS DevOps Agent investigation is one such client. Its recommended key
   reads memory and approved skills only, and AWS asks customers to allowlist
   read-only tools as well. What it remembers, with a wider key, lands as a
@@ -887,8 +894,28 @@ flowchart TB
   different OS user. Every credential and every widening of reach is approved
   on the phone; the assistant never sees a credential. Refused calls are
   recorded and shown.
-- Completion pushes to an assistant carry only ids and closed states, and
-  refuse loopback, link-local and unlisted private addresses.
+- **Pushes to an assistant carry only ids and closed states**, and refuse
+  loopback, link-local and unlisted private addresses. A delegated task
+  with a `notify` URL pushes when it ends, when it asks a question (with the question's id) and
+  when it waits for an approval. A schedule's push target is approved on the
+  phone with the schedule. `reply` answers only a question asked by a task
+  the key started; it cannot answer an approval, a budget or an
+  untrusted-content decision, and it does not reach broker tasks.
+- **Event subscriptions are for agent admin keys only.** Such a key may
+  register one webhook for its namespace's approvals, broker actions, runs,
+  inbox items, credentials and connections. A new URL or credential is
+  approved on the phone, and nothing is sent to a URL before that. The
+  bearer is named as a credential of the namespace; a token value is
+  refused. A key never receives another namespace's events. Each POST
+  carries ids and closed states, has a 10-second timeout, refuses
+  redirects and dials through the same address guard as other pushes.
+  With the retention sweeper on, events are kept 7 days, and a stored push
+  target and its bearer token are deleted 7 days after no push can still
+  use them.
+- **A broker answer that asks the person something says so**
+  (`expects_reply`), so a voice client listens without its wake word. An
+  agent that sets it through `define_workflow` widens what its workflow
+  does, so the change is approved on the phone.
 
 ### Data protection
 
@@ -1007,4 +1034,4 @@ flowchart TB
 See [Security policy](security.md) for how to report a vulnerability and
 which versions are supported.
 
-<!-- summary-reviewed-through: 2026.12.3 -->
+<!-- summary-reviewed-through: 2026.12.4 -->

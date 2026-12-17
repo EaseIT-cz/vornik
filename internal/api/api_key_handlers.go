@@ -279,7 +279,9 @@ func (s *Server) RotateAPIKey(w http.ResponseWriter, r *http.Request, keyID stri
 		callerForAudit(r),
 		time.Now().UTC(),
 	)
-	if err := s.apiKeyRepo.Create(r.Context(), fresh); err != nil {
+	// GitHub #1115 stage 3: the event subscription moves to fresh in the
+	// same transaction, before the old key's revoke would delete it.
+	if err := persistence.CreateRotatedKey(r.Context(), s.apiKeyRepo, fresh, prior.ID); err != nil {
 		s.logger.Warn().Err(err).Str("project", projectID).
 			Msg("api-key: rotate-create failed")
 		respondError(w, http.StatusInternalServerError, "DB_ERROR",

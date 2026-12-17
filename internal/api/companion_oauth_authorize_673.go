@@ -466,7 +466,13 @@ func (s *Server) oauthConsentPage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	page.User, page.Project = who.display, entry.Project
-	page.Rights = memberDefaultRights(entry.Workflows, entry.BudgetUSD, entry.MemoryRead, entry.MemoryWrite, entry.SkillRead)
+	if entry.GrantsNothing() {
+		// GitHub #1112: an entry with no workflows and no memory or skill
+		// right would mint a key that can do nothing.
+		s.oauthPage(w, http.StatusForbidden, "This project's connect settings grant nothing; ask the administrator.")
+		return
+	}
+	page.Rights = memberDefaultRights(entry.Workflows, len(entry.Workflows) == 0, entry.Tools, entry.BudgetUSD, entry.MemoryRead, entry.MemoryWrite, entry.SkillRead)
 	page.RepoScope, page.RepoScopeEditable = entry.DefaultRepoScope, true
 	page.EntryHash = memberEntryHash(entry)
 	if k, err := s.existingConnectorKey(r.Context(), who, entry.Project); err == nil && k != nil {
@@ -476,7 +482,7 @@ func (s *Server) oauthConsentPage(w http.ResponseWriter, r *http.Request) {
 		if k.BudgetCapUSD != nil {
 			budget = *k.BudgetCapUSD
 		}
-		page.Rights = memberDefaultRights(k.AllowedWorkflows, budget, k.MemoryRead, k.MemoryWrite, k.SkillRead)
+		page.Rights = memberDefaultRights(k.AllowedWorkflows, k.DelegateDisabled, k.AllowedTools, budget, k.MemoryRead, k.MemoryWrite, k.SkillRead)
 		page.RepoScope, page.RepoScopeEditable = k.DefaultRepoScope, false
 	}
 	if len(offered) > 1 {
@@ -709,9 +715,8 @@ func (s *Server) existingConnectorKey(ctx context.Context, who *oauthMember, pro
 // mints one from that project's entry (member_default or a member_projects
 // entry, GitHub #1085) with the repo scope chosen at consent. Under the mint
 // lock it re-reads the live entry: one removed, changed since the page showed
-// it (shownHash; empty from a form without one, which skips only that check),
-// or no longer allowed to the user is refused, never replaced by
-// member_default.
+// it (shownHash; a form without one is refused, GitHub #1108 item 7), or no
+// longer allowed to the user is refused, never replaced by member_default.
 func (s *Server) connectorKeyFor(ctx context.Context, who *oauthMember, project, scope, shownHash string) (string, error) {
 	s.oauthMintMu.Lock()
 	defer s.oauthMintMu.Unlock()
@@ -734,8 +739,11 @@ func (s *Server) connectorKeyFor(ctx context.Context, who *oauthMember, project,
 	if existing != nil {
 		return existing.ID, nil // its own rights, as the page showed
 	}
-	if shownHash != "" && memberEntryHash(md) != shownHash {
+	if memberEntryHash(md) != shownHash {
 		return "", errMemberEntryChanged
+	}
+	if md.GrantsNothing() {
+		return "", errMemberEntryChanged // the page refuses it too (#1112)
 	}
 	now := time.Now().UTC()
 	secret, err := apikey.Generate(project)
@@ -753,6 +761,12 @@ func (s *Server) connectorKeyFor(ctx context.Context, who *oauthMember, project,
 		CreatedBy: "oauth-connector:user:" + who.userID, AllowedWorkflows: md.Workflows, BudgetCapUSD: budget,
 		ClientKind: connectorClientKind, SessionLabel: "connector: " + who.display, DefaultRepoScope: scope,
 		MemoryRead: md.MemoryRead || md.MemoryWrite, MemoryWrite: md.MemoryWrite, SkillRead: md.SkillRead,
+		// GitHub #1112: no workflows means no delegation (nil AllowedWorkflows
+		// alone would mean every workflow), and the entry's tools are the
+		// key's tool list.
+		DelegateDisabled: len(md.Workflows) == 0, AllowedTools: md.Tools,
+		// GitHub #1109: the entry's default remember expiry.
+		RememberDefaultTTLDays: md.RememberDefaultTTLDays,
 	}
 	if err := s.apiKeyRepo.Create(ctx, row); err != nil {
 		return "", err
@@ -807,10 +821,20 @@ func (s *Server) oauthCommunityKey(w http.ResponseWriter, r *http.Request, fl *o
 
 // memberDefaultRights lists what a connector key may do, in the page's words,
 // from the configuration, never from the client.
-func memberDefaultRights(workflows []string, budget float64, memRead, memWrite, skillRead bool) []string {
+func memberDefaultRights(workflows []string, delegateDisabled bool, tools []string, budget float64, memRead, memWrite, skillRead bool) []string {
 	var out []string
-	if len(workflows) > 0 {
+	switch {
+	case delegateDisabled:
+		out = append(out, "start no tasks")
+	case len(workflows) > 0:
 		out = append(out, "run these workflows: "+strings.Join(workflows, ", "))
+	default:
+		// A key minted before #1112 from an entry with no workflows: nil
+		// AllowedWorkflows means every workflow, so the page says so.
+		out = append(out, "run any workflow")
+	}
+	if tools != nil {
+		out = append(out, "use only these tools: "+strings.Join(tools, ", "))
 	}
 	if budget > 0 {
 		out = append(out, "spend up to $"+strconv.FormatFloat(budget, 'f', -1, 64))

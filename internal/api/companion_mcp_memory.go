@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/counterfactual"
 	"vornik.io/vornik/internal/firstvalue"
 	"vornik.io/vornik/internal/mcp"
@@ -844,9 +845,12 @@ type rememberArgs struct {
 // at the first rememberMaxTags entries. Bounding here keeps the
 // source_name suffix small.
 const (
-	rememberMaxTags            = 10
-	rememberMaxTagLen          = 32
-	rememberMaxTTLDays         = 3650
+	rememberMaxTags   = 10
+	rememberMaxTagLen = 32
+	// rememberMaxTTLDays is the one 3650-day ceiling for a call's ttl_days and
+	// for a key's default (grant and OAuth config), so the two cannot drift
+	// apart (GitHub #1109, review round 1 F2).
+	rememberMaxTTLDays         = config.MaxRememberDefaultTTLDays
 	rememberMaxSourceNameBytes = 512
 	// rememberMaxRepoScopeBytes bounds a repo_scope value on BOTH the per-call
 	// remember() path and the operator-configured key default (admin grant). It
@@ -1055,7 +1059,7 @@ func (s *Server) companionToolRemember(ctx context.Context, key *persistence.API
 		SourceName: sourceName,
 		Content:    args.Content,
 		Class:      className,
-		TTLDays:    args.TTLDays,
+		TTLDays:    effectiveRememberTTLDays(key, args.TTLDays),
 		RepoScope:  repoScope,
 		EventTime:  eventTime,
 	})
@@ -1065,6 +1069,17 @@ func (s *Server) companionToolRemember(ctx context.Context, key *persistence.API
 	out := rememberResult(res)
 	b, _ := json.MarshalIndent(out, "", "  ")
 	return string(b), nil
+}
+
+// effectiveRememberTTLDays resolves a remember call's expiry (GitHub #1109;
+// LLD 22, amendment 2026-12-16): the call's own ttl_days when positive, else
+// the key's RememberDefaultTTLDays. 0 leaves the class default. Only the
+// expiry changes; the class and the authority cap do not.
+func effectiveRememberTTLDays(key *persistence.APIKey, argDays int) int {
+	if argDays > 0 || key == nil {
+		return argDays
+	}
+	return key.RememberDefaultTTLDays
 }
 
 // ---- tool: memory_correct ------------------------------------------

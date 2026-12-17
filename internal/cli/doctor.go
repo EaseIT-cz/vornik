@@ -123,6 +123,9 @@ Models:
   model_tiers           What each model tier roles name resolves to; warns on
                         a tier or role mapping that cannot take effect. A role
                         on the setup model is never a warning
+  role_output_cap       A role model with a declared reasoning level, or a
+                        fallback with no model_limits entry of its own, whose
+                        output cap (after the route's cap) is under 32768
 
 Cost & budget:
   pricing_coverage      Models in swarm configs missing from pricing.yaml

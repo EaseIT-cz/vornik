@@ -25,22 +25,13 @@ func UnknownKeys(raw []byte) ([]string, error) {
 		return nil, err
 	}
 	known := map[string]bool{}
-	var collect func(key string, f reflect.StructField, v reflect.Value)
-	collect = func(key string, f reflect.StructField, v reflect.Value) {
+	// WalkKeys enters doc-tagged sections too: their keys are still keys, so
+	// a misspelt key under one is reported. This replaces a hand-written
+	// descent that did the same inline. Lists and maps stay closed: their
+	// entries are the operator's names, not config keys.
+	WalkKeys(reflect.ValueOf(DefaultConfig()).Elem(), false, func(key string, _ reflect.StructField, _ reflect.Value) {
 		known[key] = true
-		// WalkLeaves treats a doc-tagged struct section as one value (that is
-		// right for the docs). Its keys are still keys, so walk into it, or a
-		// misspelt key under it would read as declared.
-		ft := f.Type
-		for ft.Kind() == reflect.Pointer {
-			ft = ft.Elem()
-		}
-		if ft.Kind() == reflect.Struct && !IsLeafStruct(ft) {
-			delete(known, key)
-			walkLeaves(v, key, collect)
-		}
-	}
-	WalkLeaves(reflect.ValueOf(DefaultConfig()).Elem(), collect)
+	})
 	opaque := map[string]bool{}
 	customSections(reflect.TypeOf(Config{}), "", opaque)
 

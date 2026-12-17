@@ -29,7 +29,8 @@ func TestOAuthConsent1032_TheScopeIsChosenWhenTheKeyIsCreated(t *testing.T) {
 		if editable := strings.Contains(page, `name="repo_scope"`); editable != wantEditable {
 			t.Fatalf("repo scope editable = %v, want %v: %s", editable, wantEditable, page)
 		}
-		q := codeFrom673(t, b.post(url.Values{"flow": {flow}, "decision": {"approve"}, "repo_scope": {scope}}, origin673))
+		hash := entryHashField.FindStringSubmatch(page)[1] // #1108 item 7: the mint needs it
+		q := codeFrom673(t, b.post(url.Values{"flow": {flow}, "decision": {"approve"}, "repo_scope": {scope}, "entry_hash": {hash}}, origin673))
 		at, err := e.repo.ActiveOAuthAccessToken(context.Background(),
 			auth.HashOAuthToken(decode673(t, e.exchange(client, q.Get("code")))["access_token"].(string)), time.Now())
 		if err != nil {

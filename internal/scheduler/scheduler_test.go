@@ -38,6 +38,7 @@ type MockTaskRepository struct {
 	// Error injection
 	leaseTaskErr    error
 	releaseLeaseErr error
+	renewLeaseErr   error
 	findExpiredErr  error
 }
 
@@ -150,6 +151,9 @@ func (m *MockTaskRepository) RenewLease(ctx context.Context, taskID, leaseID str
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.renewLeaseCalls++
+	if m.renewLeaseErr != nil {
+		return m.renewLeaseErr
+	}
 
 	task, ok := m.tasks[taskID]
 	if !ok {
@@ -193,6 +197,11 @@ func (m *MockTaskRepository) ReleaseLease(ctx context.Context, taskID, leaseID s
 	task, ok := m.tasks[taskID]
 	if !ok {
 		return persistence.ErrNotFound
+	}
+	// Both drivers match on id AND lease_id and, since GitHub #1066, return
+	// ErrLeaseNotFound when that matches no row; the double does the same.
+	if task.LeaseID == nil || *task.LeaseID != leaseID {
+		return persistence.ErrLeaseNotFound
 	}
 
 	task.Status = newStatus
@@ -920,6 +929,7 @@ func TestScheduler_TaskCompleted(t *testing.T) {
 	now := time.Now()
 	task := &persistence.Task{
 		ID:        "task-1",
+		LeaseID:   strp("lease-1"),
 		ProjectID: "project-1",
 		Status:    persistence.TaskStatusLeased,
 		Priority:  5,
@@ -957,6 +967,7 @@ func TestScheduler_TaskCompletedFailure(t *testing.T) {
 	now := time.Now()
 	task := &persistence.Task{
 		ID:        "task-1",
+		LeaseID:   strp("lease-1"),
 		ProjectID: "project-1",
 		Status:    persistence.TaskStatusLeased,
 		Priority:  5,
@@ -1260,6 +1271,7 @@ func TestScheduler_TaskCompletedDoesNotUnderflowRunningCount(t *testing.T) {
 	mockRepo := NewMockTaskRepository()
 	mockRepo.AddTask(&persistence.Task{
 		ID:          "task-underflow",
+		LeaseID:     strp("lease-1"),
 		ProjectID:   "project-1",
 		Status:      persistence.TaskStatusLeased,
 		Attempt:     1,
@@ -1278,6 +1290,7 @@ func TestScheduler_TaskCompletedWithRetry(t *testing.T) {
 	now := time.Now()
 	task := &persistence.Task{
 		ID:          "task-retry",
+		LeaseID:     strp("lease-1"),
 		ProjectID:   "project-1",
 		Status:      persistence.TaskStatusLeased,
 		Attempt:     1,
@@ -1313,6 +1326,7 @@ func TestScheduler_TaskCompletedRetriesExhausted(t *testing.T) {
 	now := time.Now()
 	task := &persistence.Task{
 		ID:          "task-exhausted",
+		LeaseID:     strp("lease-1"),
 		ProjectID:   "project-1",
 		Status:      persistence.TaskStatusLeased,
 		Attempt:     3,
@@ -1344,6 +1358,7 @@ func TestScheduler_TaskCompleted_NilMetrics(t *testing.T) {
 	mockRepo := NewMockTaskRepository()
 	task := &persistence.Task{
 		ID:          "task-nm",
+		LeaseID:     strp("lease-1"),
 		ProjectID:   "p1",
 		Status:      persistence.TaskStatusLeased,
 		Attempt:     1,
@@ -1359,7 +1374,7 @@ func TestScheduler_TaskCompleted_NilMetrics(t *testing.T) {
 	s.runningCount = 1
 	s.mu.Unlock()
 
-	err := s.TaskCompleted("task-nm", "", true, "")
+	err := s.TaskCompleted("task-nm", "lease-1", true, "")
 	require.NoError(t, err)
 }
 

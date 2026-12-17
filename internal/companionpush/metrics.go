@@ -13,6 +13,8 @@ import (
 type Metrics struct {
 	mu    sync.Mutex
 	total *prometheus.CounterVec
+	// subs is vornik_companion_subscription_push_total (GitHub #1115).
+	subs *prometheus.CounterVec
 }
 
 // NewMetrics returns an unattached holder.
@@ -37,6 +39,15 @@ func (m *Metrics) Attach(registerer prometheus.Registerer) {
 			"reach guard: not public and not in the project's companion_push.allowed_cidrs), and " +
 			"abandoned (10 failed passes; dropped on this node until it restarts).",
 	}, []string{"kind", "result"})
+	m.subs = promauto.With(registerer).NewCounterVec(prometheus.CounterOpts{
+		Namespace: "vornik",
+		Subsystem: "companion",
+		Name:      "subscription_push_total",
+		Help: "Companion event-subscription pushes (GitHub #1115) by event kind (approval|action|run|inbox|" +
+			"credential|connection, or none for a gap) and result: delivered, failed (non-2xx or no connection; " +
+			"retried next pass, the subscription stalls), refused (the reach guard), and gap (events lost to " +
+			"retention were named to the subscriber).",
+	}, []string{"kind", "result"})
 }
 
 // Record counts one outcome.
@@ -46,6 +57,19 @@ func (m *Metrics) Record(kind, result string) {
 	}
 	m.mu.Lock()
 	c := m.total
+	m.mu.Unlock()
+	if c != nil {
+		c.WithLabelValues(kind, result).Inc()
+	}
+}
+
+// RecordSubscription counts one subscription push outcome.
+func (m *Metrics) RecordSubscription(kind, result string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	c := m.subs
 	m.mu.Unlock()
 	if c != nil {
 		c.WithLabelValues(kind, result).Inc()

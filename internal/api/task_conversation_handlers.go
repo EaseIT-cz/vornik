@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"vornik.io/vornik/internal/taskanswer"
+
 	"vornik.io/vornik/internal/auditredact"
 	"vornik.io/vornik/internal/budget"
 	"vornik.io/vornik/internal/executor"
@@ -475,33 +477,19 @@ func (s *Server) AnswerCheckpoint(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	answer := &persistence.TaskMessage{
-		TaskID:      taskID,
-		ParentID:    &checkpointID,
-		AuthorKind:  persistence.TaskMessageAuthorOperator,
-		MessageKind: persistence.TaskMessageKindAnswer,
-		Content:     content,
-		Metadata:    metaBytes,
-		CreatedAt:   time.Now().UTC(),
-	}
-	// The server names the author; the caller's authorId is only a label
-	// (task-lifecycle design §17, GitHub #432).
-	if principal != "" {
-		answer.AuthorID = &principal
-	}
-	if err := s.taskMessageRepo.Insert(r.Context(), answer); err != nil {
+	// The one answer write path (GitHub #1114 part 2): insert, cut to 64
+	// KiB, resolve. The server names the author; the caller's authorId is
+	// only a label (task-lifecycle design §17, GitHub #432).
+	answerID, err := taskanswer.Record(r.Context(), s.taskMessageRepo, taskanswer.Input{
+		TaskID: taskID, CheckpointID: checkpointID, Content: content, Metadata: metaBytes, Principal: principal})
+	if err != nil {
+		if errors.Is(err, taskanswer.ErrResolve) {
+			s.logger.Error().Err(err).Str("taskId", taskID).Msg("AnswerCheckpoint: resolve failed")
+			respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "answer recorded but checkpoint resolution failed")
+			return
+		}
 		s.logger.Error().Err(err).Str("taskId", taskID).Msg("AnswerCheckpoint: insert failed")
 		respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to write answer")
-		return
-	}
-
-	// Mark the checkpoint resolved (idempotent on retry).
-	if err := s.taskMessageRepo.MarkCheckpointResolved(r.Context(), taskID, checkpointID); err != nil {
-		s.logger.Error().Err(err).Str("taskId", taskID).Msg("AnswerCheckpoint: resolve failed")
-		// We've already written the answer; surface the resolve
-		// error but report the message id so the caller knows
-		// what to expect.
-		respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "answer recorded but checkpoint resolution failed")
 		return
 	}
 
@@ -529,7 +517,7 @@ func (s *Server) AnswerCheckpoint(w http.ResponseWriter, r *http.Request) {
 		}
 		s.logger.Info().Str("taskId", taskID).Float64("budget_usd", budgetNewUSD).Msg("AnswerCheckpoint: per-task budget raised & resumed")
 		respondJSON(w, http.StatusOK, map[string]any{
-			"messageId": answer.ID,
+			"messageId": answerID,
 			"requeued":  true,
 			"budgetUsd": budgetNewUSD,
 		})
@@ -561,7 +549,7 @@ func (s *Server) AnswerCheckpoint(w http.ResponseWriter, r *http.Request) {
 				Msg("AnswerCheckpoint: " + what + ": container did not stop — it may still be running")
 		}
 		respondJSON(w, http.StatusOK, map[string]any{
-			"messageId": answer.ID,
+			"messageId": answerID,
 			"cancelled": true,
 		})
 		return
@@ -580,11 +568,7 @@ func (s *Server) AnswerCheckpoint(w http.ResponseWriter, r *http.Request) {
 	// concurrently (another operator answered first; daemon picked
 	// it back up), report 409 with the live status. This is also the
 	// budget "reduce scope" path — resumes without raising the budget.
-	ok, err := s.taskRepo.TransitionConditional(r.Context(), taskID,
-		[]persistence.TaskStatus{persistence.TaskStatusAwaitingInput},
-		persistence.TaskStatusQueued,
-		persistence.TransitionOpts{ClearLease: true},
-	)
+	ok, err := taskanswer.Resume(r.Context(), s.taskRepo, taskID)
 	if err != nil {
 		s.logger.Error().Err(err).Str("taskId", taskID).Msg("AnswerCheckpoint: transition failed")
 		respondError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to re-queue task")
@@ -606,7 +590,7 @@ func (s *Server) AnswerCheckpoint(w http.ResponseWriter, r *http.Request) {
 		s.rescheduler.Wake()
 	}
 	respondJSON(w, http.StatusOK, map[string]any{
-		"messageId": answer.ID,
+		"messageId": answerID,
 		"requeued":  true,
 	})
 }

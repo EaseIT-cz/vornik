@@ -425,7 +425,7 @@ func (r *Renderer) renderInstallFiles(st *State, plan *installPlan, next *Projec
 	if err := yaml.Unmarshal([]byte(out.projectYAML), &loadedProject); err != nil {
 		return nil, "", fmt.Errorf("rendered project does not parse: %w", err)
 	}
-	schedule, why := renderSchedule(plan.schedule)
+	schedule, why := renderSchedule(plan.schedule, ns)
 	if why != "" {
 		return nil, why, nil
 	}

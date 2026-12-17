@@ -29,6 +29,7 @@ var doctorCheckConfigPointer = map[string]string{
 	"checkWorkflowSwarmCompat":   "workflow_swarm_compat",
 	"checkDispatcherRole":        "dispatcher_role",
 	"checkRoleLibrary":           "role_library",
+	"checkRoleOutputCap":         "role_output_cap", // names a role's model, reasoning level and maxTokens (#1074)
 
 	// Do not report on the content of a deployed config file (runtime state,
 	// the database, images, secrets, the host, or config.yaml itself).
@@ -112,6 +113,7 @@ var doctorCheckConfigPointer = map[string]string{
 	"checkAgentModelCatalogue":     "", // config.yaml (agent_admin.models), not a deployed config file
 	"checkProvenanceClone":         "", // project memory.provenance_clone; a daemon-only clone, not a deployed config file
 	"checkStuckBrokerActions":      "",
+	"checkCompanionSubscriptions":  "", // GitHub #1115: subscription rows, never config content
 	"checkBrokerAuditChannel":      "", // a running broker's /health, not deployed config content
 	"checkMCPProjectConnections":   "",
 	"checkMCPCallFailures":         "", // #1010: call outcomes, not deployed config

@@ -13,7 +13,6 @@ contrib/codex-companion/scripts/vornik-backlog-deposit_test.sh  # 14: 14 note
 contrib/systemd/vornik-gateway-render.sh  # 1: 1 warning
 deployments/podman/quickstart.sh  # 2: 1 note, 1 warning
 deployments/podman/quickstart_test.sh  # 22: 22 note
-docs/marketing/brand/tools/sheet.sh  # 2: 2 error
 images/vornik-agent/entrypoint.sh  # 13: 13 note
 images/vornik-agent/test-entrypoint-mount-preflight.sh  # 1: 1 warning
 images/vornik-agent/test-entrypoint-prompt-token-budget.sh  # 1: 1 warning

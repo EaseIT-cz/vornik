@@ -18,24 +18,24 @@ import (
 // Swarm represents a swarm definition loaded from swarms/*.md
 type Swarm struct {
 	// ID is the unique identifier for the swarm (required)
-	ID string `yaml:"swarmId"`
+	ID string `yaml:"swarmId" doc:"Unique identifier for the swarm; required."`
 	// DisplayName is a human-readable name for the swarm
-	DisplayName string `yaml:"displayName"`
+	DisplayName string `yaml:"displayName" doc:"Human-readable name for the swarm."`
 	// Roles defines the agent roles in this swarm
 	Roles []SwarmRole `yaml:"roles"`
 	// LeadRole specifies which role acts as the lead agent (optional)
-	LeadRole string `yaml:"leadRole"`
+	LeadRole string `yaml:"leadRole" doc:"The role that acts as the lead agent. Optional."`
 	// RolePrelude is operator-authored text prepended to every role's
 	// system prompt in this swarm. Lives here (not repeated per-role)
 	// so a single clause — "this project ships production services,
 	// never fabricate commit hashes" — covers every role at once.
 	// BuildEffectiveRolePrompt composes this with the daemon's
 	// BuiltinRolePrelude and the role's own SystemPrompt.
-	RolePrelude string `yaml:"rolePrelude"`
+	RolePrelude string `yaml:"rolePrelude" doc:"Operator-authored text prepended to every role's system prompt in this swarm, so a shared instruction does not need to be repeated per role. It is combined with the daemon's built-in prelude and the role's own system prompt."`
 	// ConfigAssistantEnabled is the configuration assistant's per-subject
 	// kill switch for this swarm (design §8.2): explicit false disables;
 	// absent leaves it enabled.
-	ConfigAssistantEnabled *bool `yaml:"config_assistant_enabled,omitempty"`
+	ConfigAssistantEnabled *bool `yaml:"config_assistant_enabled,omitempty" doc:"Boolean per-swarm kill switch for the configuration assistant. Only an explicit false disables it; leaving it unset keeps the assistant enabled."`
 	// SuppressedGuidanceBlocks names daemon-authored ADVISORY guidance
 	// blocks this swarm's agents should not receive (LLD 09 §13.3.1).
 	// Compiling guidance into the binary is what makes an upgrade reach
@@ -51,7 +51,7 @@ type Swarm struct {
 	// additive and needs no override mechanism.
 	//
 	// Invariant blocks cannot be listed: see validateSuppressedGuidance.
-	SuppressedGuidanceBlocks []string `yaml:"suppressedGuidanceBlocks"`
+	SuppressedGuidanceBlocks []string `yaml:"suppressedGuidanceBlocks" doc:"Names daemon-authored advisory guidance blocks that this swarm's agents should not receive, rather than accepting replacement prose. Invariant blocks cannot be listed; unknown names warn and suppress nothing."`
 }
 
 // SuppressesGuidanceBlock reports whether this swarm has switched off the named
@@ -234,22 +234,22 @@ func BuildEffectiveRolePrompt(swarm *Swarm, role SwarmRole) string {
 // SwarmRole defines an agent role within a swarm
 type SwarmRole struct {
 	// Name is the unique name for this role within the swarm (required)
-	Name string `yaml:"name"`
+	Name string `yaml:"name" doc:"Unique name for this role within the swarm; required."`
 	// Description is a one-line summary of this role's purpose; injected into
 	// the lead agent's planning prompt as a role catalog for adaptive workflows.
-	Description string `yaml:"description"`
+	Description string `yaml:"description" doc:"One-line summary of the role's purpose, injected into the lead agent's planning prompt as part of the role catalog for adaptive workflows."`
 	// Count is the number of agents for this role (default: 1)
-	Count int `yaml:"count"`
+	Count int `yaml:"count" doc:"Number of agents for this role. Default 1."`
 	// SuppressedGuidanceBlocks names ADVISORY guidance blocks this role's
 	// agents should not receive, on top of the swarm's own list (GitHub #633;
 	// reviewable-output design §6.1). Same rules as the swarm field: names,
 	// never text; an invariant name fails the file; an unknown name warns.
-	SuppressedGuidanceBlocks []string `yaml:"suppressedGuidanceBlocks,omitempty"`
+	SuppressedGuidanceBlocks []string `yaml:"suppressedGuidanceBlocks,omitempty" doc:"Names daemon-authored advisory guidance blocks that this role's agents should not receive, in addition to the swarm-level list. Entries must be block names, not prose; an invariant name fails the file and an unknown name produces a warning."`
 	// RuntimePolicy defines container lifecycle: "ephemeral" or "warm"
-	RuntimePolicy string `yaml:"runtimePolicy"`
+	RuntimePolicy string `yaml:"runtimePolicy" doc:"Defines the container lifecycle for this role: ephemeral or warm."`
 	// Model overrides the daemon-level LLM model for this role.
 	// When empty, the daemon's configured model is used.
-	Model string `yaml:"model"`
+	Model string `yaml:"model" doc:"Overrides the daemon-level LLM model for this role. Empty uses the daemon's configured model."`
 	// ModelFallback names a backup model the executor switches to
 	// when a step fails on Model and the failure looks model-shaped
 	// (schema violation, plausibility violation, iteration limit).
@@ -260,13 +260,13 @@ type SwarmRole struct {
 	// the retry doesn't just hit the same provider's quirk twice.
 	// The fallback runs at most once per step — if it also fails,
 	// the executor reports the most recent error.
-	ModelFallback string `yaml:"modelFallback"`
+	ModelFallback string `yaml:"modelFallback" doc:"Names a backup model the executor switches to when the primary model fails in a model-shaped way, such as a schema or plausibility violation or an iteration-limit failure. Empty disables fallback; it is tried at most once per step, and if it also fails the most recent error is reported."`
 	// ModelTier states what the role needs from a model without naming one:
 	// trivial, standard, complex, coding or vision (rolelibrary). The
 	// instance's runtime.agent_llm.tiers map turns it into Model and
 	// ModelFallback at load (ResolveRoleModels); unmapped, the role uses the
 	// setup model. Shipped swarms name a tier, never a model (GitHub #880).
-	ModelTier string `yaml:"modelTier,omitempty"`
+	ModelTier string `yaml:"modelTier,omitempty" doc:"Declares the capability the role needs instead of naming a model: trivial, standard, complex, coding or vision. The instance's runtime.agent_llm.tiers map resolves it to a model and fallback at load; if unmapped, the role uses the setup model."`
 	// ModelSource records where Model came from after resolution: "explicit"
 	// (the file named it), "role" (runtime.agent_llm.roles), "tier:<name>"
 	// (runtime.agent_llm.tiers) or "" (no model; the setup model applies).
@@ -295,24 +295,24 @@ type SwarmRole struct {
 	// went undetected until it happened in production.
 	//
 	// see LLD § https://docs.vornik.io §4.5
-	RequiredModalities []string `yaml:"requiredModalities"`
+	RequiredModalities []string `yaml:"requiredModalities" doc:"Declares what the role's work needs to perceive, such as vision for images or audio for sound. Validation rejects a primary or fallback model that lacks a declared modality; empty skips the check entirely."`
 	// MaxTokens overrides the daemon-level max output tokens for this role.
 	// 0 = use daemon default (or model_limits entry if the model is overridden).
-	MaxTokens int `yaml:"maxTokens"`
+	MaxTokens int `yaml:"maxTokens" doc:"Overrides the daemon-level maximum output tokens for this role. 0 uses the daemon default, or the model's model_limits entry when the role overrides the model."`
 	// ContextSize overrides the daemon-level context window for this role.
 	// 0 = use daemon default (or model_limits entry if the model is overridden).
-	ContextSize int `yaml:"contextSize"`
+	ContextSize int `yaml:"contextSize" doc:"Overrides the daemon-level context window for this role. 0 uses the daemon default, or the model's model_limits entry when the role overrides the model."`
 	// Reasoning sets how much the role's model reasons: off, low, medium or
 	// high (GitHub #869, reasoning control design B1). Empty uses the model's
 	// model_limits entry, else sends nothing. Each provider maps the level to
 	// its own field.
-	Reasoning string `yaml:"reasoning"`
+	Reasoning string `yaml:"reasoning" doc:"Sets how much the role's model reasons: off, low, medium or high. Empty uses the model's model_limits entry, or sends no reasoning setting if none exists; each provider maps the level to its own field."`
 	// SystemPrompt is the LLM system message for this role.
 	// When set, it overrides the agent's default role-based system prompt.
 	// The effective prompt the executor sends is built by
 	// BuildEffectiveRolePrompt — it prepends the always-on hardening
 	// prelude (BuiltinRolePrelude) and any swarm.rolePrelude.
-	SystemPrompt string `yaml:"systemPrompt"`
+	SystemPrompt string `yaml:"systemPrompt" doc:"System message for this role; when set, it replaces the agent's default role-based system prompt. The effective prompt still includes the daemon's always-on hardening prelude and any swarm rolePrelude."`
 	// RequiredOutputKeys lists top-level JSON keys the role's result.json
 	// MUST contain. Checked by the executor after each step; a missing
 	// key fails the step with an INVALID_OUTPUT classification rather
@@ -324,7 +324,7 @@ type SwarmRole struct {
 	// prompt ("approved" for reviewer, "implementation" for coder)
 	// and extend once the failure-class dashboard shows where output
 	// shape is actually drifting.
-	RequiredOutputKeys []string `yaml:"requiredOutputKeys"`
+	RequiredOutputKeys []string `yaml:"requiredOutputKeys" doc:"Top-level JSON keys that the role's result.json must contain; the executor checks them after each step, and a missing key fails the step as INVALID_OUTPUT. An empty list disables this validation."`
 	// ResponseFormat constrains the LLM's output shape at the
 	// gateway level. Currently supported value: "json_object" —
 	// instructs the gateway to enforce a parseable JSON envelope
@@ -337,7 +337,7 @@ type SwarmRole struct {
 	// Empty = no constraint (default). Unknown values are passed
 	// through to the gateway, which responds with a 400; the
 	// failing step then surfaces a descriptive error.
-	ResponseFormat string `yaml:"responseFormat"`
+	ResponseFormat string `yaml:"responseFormat" doc:"Constrains the role's output shape at the gateway; currently json_object enforces a parseable JSON envelope. Empty applies no constraint and leaves free-form text; an unknown value is passed to the gateway, which returns a 400 and fails the step with a descriptive error."`
 	// Aliases lists alternate names the lead's adaptive plan
 	// may use that should resolve to this role. Closes a class
 	// of failures where the lead's training data biases it
@@ -351,7 +351,7 @@ type SwarmRole struct {
 	// Empty list (default) preserves strict-name behaviour.
 	// Operators add aliases incrementally as observed
 	// failure modes accumulate.
-	Aliases []string `yaml:"aliases"`
+	Aliases []string `yaml:"aliases" doc:"Lists alternate names that the lead's adaptive plan may use for this role; a listed alias resolves to the canonical role name instead of being rejected. Empty (the default) preserves strict name matching."`
 	// ShapeRetryHint customises the corrective text appended
 	// when this role's shape retry fires. The retry layer's
 	// generic priorAttemptAnchor template re-feeds the prior
@@ -364,7 +364,7 @@ type SwarmRole struct {
 	// Empty (default) means the retry layer uses only the
 	// generic anchor + the schema error. Encodes empirical
 	// knowledge as data without recompilation.
-	ShapeRetryHint string `yaml:"shapeRetryHint"`
+	ShapeRetryHint string `yaml:"shapeRetryHint" doc:"Custom role-specific corrective text appended when this role's shape retry fires, in addition to the generic prior-attempt anchor and schema error. Empty uses only the generic anchor and schema error."`
 	// PlausibilityRules layer on top of RequiredOutputKeys: instead
 	// of just checking that keys exist, each rule expresses
 	// "when these field values match, these other fields must be
@@ -401,7 +401,7 @@ type SwarmRole struct {
 	// validation-side change; flip on per-role as you migrate the
 	// systemPrompt to drop its inline example. Phase 2 of the
 	// deterministic-output-schema delivery plan.
-	InjectSchemaIntoPrompt bool `yaml:"injectSchemaIntoPrompt,omitempty"`
+	InjectSchemaIntoPrompt bool `yaml:"injectSchemaIntoPrompt,omitempty" doc:"When true, appends the output schema's rendered prose to the role's step prompt at runtime. Off by default, so adding an output schema only affects validation until this is enabled."`
 	// Runtime specifies container runtime configuration
 	Runtime SwarmRoleRuntime `yaml:"runtime"`
 	// Permissions defines what this role can do
@@ -411,13 +411,13 @@ type SwarmRole struct {
 // SwarmRoleRuntime defines runtime configuration for a role
 type SwarmRoleRuntime struct {
 	// Image is the container image to use for this role (required)
-	Image string `yaml:"image"`
+	Image string `yaml:"image" doc:"Container image to use for this role; required."`
 	// CPU limit for the container (e.g., "2")
-	CPU string `yaml:"cpu"`
+	CPU string `yaml:"cpu" doc:"CPU limit for the role's container, for example \"2\"."`
 	// Memory limit for the container (e.g., "4Gi")
-	Memory string `yaml:"memory"`
+	Memory string `yaml:"memory" doc:"Memory limit for the role's container, for example \"4Gi\"."`
 	// EnvVars are environment variables to pass to the container
-	EnvVars map[string]string `yaml:"envVars"`
+	EnvVars map[string]string `yaml:"envVars" doc:"Map of environment variable names to values passed to the role's container."`
 	// Network selects the container's network policy. Empty preserves
 	// the historical permissive default (rootless podman slirp4netns
 	// egress). Valid values: "" | host | none | daemon-only. See
@@ -425,7 +425,7 @@ type SwarmRoleRuntime struct {
 	// finding #1 / mitigation plan §7.1. Step A (this surface) is
 	// additive; the default stays permissive pending the Step B
 	// per-role rollout.
-	Network string `yaml:"network,omitempty"`
+	Network string `yaml:"network,omitempty" doc:"The container's network: empty (outbound access through rootless Podman, the default), none, daemon-only (only the daemon) or host. host is refused unless the daemon runs with VORNIK_ALLOW_NETWORK_HOST set."`
 }
 
 // PlausibilityRule expresses a conditional non-empty requirement on
@@ -457,7 +457,7 @@ type PlausibilityRule struct {
 	// audit. Optional but strongly recommended; without it,
 	// violations are reported as "rule[i]" which makes log triage
 	// awkward when a role has several rules.
-	Name string `yaml:"name"`
+	Name string `yaml:"name" doc:"Short identifier surfaced in error messages and audit output. Optional but strongly recommended; without it, violations are reported as rule[i], which makes log triage harder when a role has several rules."`
 	// When is the activation condition: a map of top-level
 	// result.json key → expected literal value. The rule fires
 	// when EVERY entry matches — empty When means the rule is
@@ -465,60 +465,60 @@ type PlausibilityRule struct {
 	// Comparison is by go's reflect.DeepEqual on the JSON-decoded
 	// values; YAML "false" / 0 / "" all decode the way humans
 	// expect for bools / numbers / strings.
-	When map[string]any `yaml:"when"`
+	When map[string]any `yaml:"when" doc:"Activation condition mapping top-level result.json keys to expected literal values; the rule fires only when every entry matches. An empty map makes the rule unconditional."`
 	// Require lists top-level keys that MUST be present AND
 	// non-empty when When matches. "Non-empty" means: not the
 	// JSON literal null, not "" for strings, not [] for arrays,
 	// not {} for objects, not 0 for numbers (yes, this rejects
 	// "feedback":"0" — that's deliberate, an LLM that returns
 	// a literal zero in a feedback field is broken).
-	Require []string `yaml:"require"`
+	Require []string `yaml:"require" doc:"Lists top-level result.json keys that must be present and non-empty when the rule's when condition matches. Non-empty excludes null, empty strings, empty arrays and objects, and zero numbers."`
 	// WarnOnly turns the rule into an advisory log line instead
 	// of a step-failing gate. Useful when staging in a new rule
 	// against historical data: operator runs warn-only for a
 	// week, sees how often it'd have fired, then promotes to a
 	// real gate when comfortable.
-	WarnOnly bool `yaml:"warnOnly"`
+	WarnOnly bool `yaml:"warnOnly" doc:"When true, turns the rule into an advisory log entry instead of a gate that fails the step. Useful for staging a rule against historical data before enforcing it."`
 }
 
 // SwarmRolePermissions defines what a role can do
 type SwarmRolePermissions struct {
 	// AllowedTools restricts which tools this role can use
-	AllowedTools []string `yaml:"allowedTools"`
+	AllowedTools []string `yaml:"allowedTools" doc:"Lists the tools this role is allowed to use, restricting its tool set."`
 	// DelegationAllowed allows this role to delegate work to other roles
-	DelegationAllowed bool `yaml:"delegationAllowed"`
+	DelegationAllowed bool `yaml:"delegationAllowed" doc:"Allows this role to delegate work to other roles when true."`
 	// AutonomousTaskCreation allows this role to create tasks autonomously
-	AutonomousTaskCreation bool `yaml:"autonomousTaskCreation"`
+	AutonomousTaskCreation bool `yaml:"autonomousTaskCreation" doc:"Allows this role to create tasks autonomously when true."`
 	// MaxDelegations limits how many tasks this role can delegate
-	MaxDelegations int `yaml:"maxDelegations"`
+	MaxDelegations int `yaml:"maxDelegations" doc:"Limits how many tasks this role can delegate."`
 }
 
 // MemorySearchPolicy is a role's pinned retrieval policy (SwarmRole.MemorySearch).
 type MemorySearchPolicy struct {
 	// RepoScope limits hits to one repository's scope (or '*'). Required
 	// whenever StrictScope or Authority is set.
-	RepoScope string `yaml:"repoScope"`
+	RepoScope string `yaml:"repoScope" doc:"Limits memory-search hits to one repository scope, or to all scopes with '*'. Required whenever strictScope or authority is set."`
 	// StrictScope drops NULL-scoped chunks (the migration-grace bucket).
-	StrictScope bool `yaml:"strictScope"`
+	StrictScope bool `yaml:"strictScope" doc:"When true, drops memory chunks with no repository scope, which are the migration-grace bucket."`
 	// Authority is MemorySearchAuthorityAny (default) or
 	// MemorySearchAuthorityProvenance: only chunks the daemon checked against
 	// the trusted branch.
-	Authority string `yaml:"authority"`
+	Authority string `yaml:"authority" doc:"Which memory chunks search returns: any (the default) or provenance, only chunks the daemon checked against the trusted branch."`
 	// Limit is the default hit count when the tool call names none, and the
 	// ceiling a call may not exceed. 0 = the tool's default.
-	Limit int `yaml:"limit"`
+	Limit int `yaml:"limit" doc:"Default number of memory-search hits returned when the tool call names none, and the maximum a call may request. 0 uses the tool's default."`
 	// SourcePrefixes, when set, admits only chunks whose source_name begins
 	// with one of them, e.g. [docs/architect/, docs/public/] for the A2A
 	// architect (#614 C3, architect design §4.2). Applied by the daemon to
 	// the role's own key; the model cannot widen it.
-	SourcePrefixes []string `yaml:"sourcePrefixes,omitempty"`
+	SourcePrefixes []string `yaml:"sourcePrefixes,omitempty" doc:"When set, admits only memory chunks whose source name begins with one of the listed prefixes. The daemon applies this to the role's own key, so the model cannot widen it."`
 	// MaxSensitivity caps the sensitivity tier a returned chunk may carry:
 	// public, internal or confidential; empty for no cap (#618; firewall
 	// design, "Amendment 2026-11-06 (#618)"). A chunk with no tier counts
 	// as confidential unless it is a provenance-verified file under the
 	// daemon's memory.public_source_prefixes. Applied by the daemon to the
 	// role's own key; the model cannot widen it.
-	MaxSensitivity string `yaml:"maxSensitivity,omitempty"`
+	MaxSensitivity string `yaml:"maxSensitivity,omitempty" doc:"Caps the sensitivity tier of memory chunks returned to this role at public, internal or confidential; empty applies no cap. Untiered chunks count as confidential unless they are provenance-verified files under the daemon's memory.public_source_prefixes, and the daemon enforces the cap on the role's key so the model cannot widen it."`
 }
 
 // Memory-search authority values (MemorySearchPolicy.Authority). They are the

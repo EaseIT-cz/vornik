@@ -315,26 +315,15 @@ func TestRecoverExpiredLeases_EmptyBatchIsNoop(t *testing.T) {
 }
 
 // TestRecoverExpiredLeases_RenewFailureFallsBackToRecovery — when the
-// executor is active but RenewLease fails (e.g. the lease really did
-// vanish under us), the loop must fall through to the recovery path
-// rather than leaving the task stuck LEASED. With attempts remaining it
-// re-queues.
+// executor is active but RenewLease fails (here a database error), the loop
+// must fall through to the recovery path rather than leaving the task stuck
+// LEASED. With attempts remaining it re-queues. A renewal that fails because
+// the lease moved is a different case: the release then misses too and
+// nothing is recovered (TestRecoverExpiredLeasesLeaseMovedIsAMiss_1066).
 func TestRecoverExpiredLeases_RenewFailureFallsBackToRecovery(t *testing.T) {
 	repo := NewMockTaskRepository()
-	// The batch entry (returned by FindExpiredLeases, source of
-	// taskLeaseID) and the stored row (consulted by RenewLease) must be
-	// distinct pointers carrying different lease IDs so RenewLease's
-	// ownership check returns ErrLeaseNotFound — modelling a lease that
-	// vanished under us. AddExpiredLease aliases one pointer into both,
-	// so we wire the two maps by hand.
-	batchTask := newLeasedExpiredTask("task-renewfail", 1, 3)
-	storedTask := newLeasedExpiredTask("task-renewfail", 1, 3)
-	stolen := "lease-stolen"
-	storedTask.LeaseID = &stolen
-	repo.mu.Lock()
-	repo.expiredLeases = append(repo.expiredLeases, batchTask)
-	repo.tasks["task-renewfail"] = storedTask
-	repo.mu.Unlock()
+	repo.AddExpiredLease(newLeasedExpiredTask("task-renewfail", 1, 3))
+	repo.renewLeaseErr = errors.New("database is locked")
 
 	exec := &recoveryExecutor{executing: map[string]bool{"task-renewfail": true}}
 	s := NewWithOptions(repo, &Config{RecoveryBatchSize: 10}, WithExecutor(exec))

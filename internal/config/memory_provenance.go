@@ -23,24 +23,24 @@ type MemoryProvenanceConfig struct {
 
 // ProvenanceForgeConfig is one memory.provenance.forges entry.
 type ProvenanceForgeConfig struct {
-	Name string `yaml:"name" json:"name"`
-	Kind string `yaml:"kind" json:"kind"`
+	Name string `yaml:"name" json:"name" doc:"A name for this forge entry, used in logs and errors."`
+	Kind string `yaml:"kind" json:"kind" doc:"The forge's software: github, gitlab, gitea, forgejo or git. An API kind is also checked through its API; git only clones."`
 	// ScopePrefix is the leading segments of the repository scopes this forge
 	// serves, as memoryscope.NormalizeRemote writes them (a port becomes a
 	// segment: gitlab.corp/8443).
-	ScopePrefix string `yaml:"scope_prefix" json:"scope_prefix"`
+	ScopePrefix string `yaml:"scope_prefix" json:"scope_prefix" doc:"Leading segments of the repository scopes this forge serves, in the normalised remote form (a port becomes its own segment, as in gitlab.corp/8443)."`
 	// BaseURL is the https URL repositories are cloned under.
-	BaseURL string `yaml:"base_url" json:"base_url"`
+	BaseURL string `yaml:"base_url" json:"base_url" doc:"HTTPS URL under which repositories on this forge are cloned."`
 	// Token is a read-only forge token (${VAR} expanded at load). Never
 	// serialised: json "-" keeps it out of config dumps.
-	Token string `yaml:"token" json:"-"`
+	Token string `yaml:"token" json:"-" doc:"Read-only forge token; ${VAR} is expanded at load. Never written to config output."`
 	// TokenFile is an absolute path read at daemon start instead of Token.
-	TokenFile string `yaml:"token_file" json:"token_file"`
+	TokenFile string `yaml:"token_file" json:"token_file" doc:"Absolute path of a file holding the token, read at daemon start, instead of token."`
 	// AllowedProjects may use the token; empty = every project.
-	AllowedProjects []string `yaml:"allowed_projects" json:"allowed_projects"`
+	AllowedProjects []string `yaml:"allowed_projects" json:"allowed_projects" doc:"Projects that may use this forge's token. Empty: every project."`
 	// MaxRepoDepth is the most scope segments after the prefix (2 to 8;
 	// 0 = 2, owner/repo). GitLab subgroups need more.
-	MaxRepoDepth int `yaml:"max_repo_depth" json:"max_repo_depth"`
+	MaxRepoDepth int `yaml:"max_repo_depth" json:"max_repo_depth" doc:"Most scope segments after the prefix, from 2 to 8. 0 means 2 (owner/repo); GitLab subgroups need more."`
 }
 
 // provenanceSegment is the scope segment rule the automatic clones use.

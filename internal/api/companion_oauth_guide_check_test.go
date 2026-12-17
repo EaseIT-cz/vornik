@@ -60,6 +60,9 @@ func guideRowFor(p conformanceProfile) guideRow {
 	if p.cimd {
 		r.registers = "metadata document"
 	}
+	if p.byHand {
+		r.registers = "registered by hand"
+	}
 	var settings []string
 	if p.loopback {
 		settings = append(settings, "`allow_loopback_redirects: true`")
@@ -117,6 +120,14 @@ func TestConnectorGuide_CheckCatchesDrift(t *testing.T) {
 		},
 		"reported stated as documented": func(s string) string {
 			return strings.Replace(s, "| VS Code | metadata document | `allow_loopback_redirects: true` | reported |", "| VS Code | metadata document | `allow_loopback_redirects: true` | documented |", 1)
+		},
+		// GitHub #1111: the Home Assistant row missing, or its by-hand
+		// registration stated as dynamic, each fail the check.
+		"missing app": func(s string) string {
+			return strings.Replace(s, "| Home Assistant | registered by hand | `redirect_presets: [home-assistant]` | reported |\n", "", 1)
+		},
+		"by-hand registration stated as dynamic": func(s string) string {
+			return strings.Replace(s, "| Home Assistant | registered by hand |", "| Home Assistant | dynamic registration |", 1)
 		},
 		"extra app": func(s string) string {
 			return strings.Replace(s, "<!-- connector-table:end -->", "| Windsurf | dynamic registration | none | reported |\n<!-- connector-table:end -->", 1)

@@ -11,14 +11,29 @@ import "context"
 // and the pusher loop sends the difference. Both kinds are for
 // companion-created tasks only.
 
-// TaskPushDue is a terminal companion task whose status was not yet pushed.
+// TaskPushDue is a companion task whose current state was not yet pushed:
+// terminal, or waiting (#1114 part 1, push design amendment 2026-12-15).
 type TaskPushDue struct {
-	TaskID      string
-	ProjectID   string
-	State       string // the task status to push
-	URL         string
-	Token       string
-	PushedState *string // the value to compare-and-set against
+	TaskID    string
+	ProjectID string
+	// State is what the body says: the terminal status, or input-required /
+	// approval-required for a waiting task.
+	State string
+	// PushedName is what the row is due against, what MarkTaskPushed records
+	// and what the retry count is keyed on: the status for a terminal row,
+	// input-required:<checkpoint id> for a question, input-required for a
+	// park without one, approval-required for an approval wait.
+	PushedName string
+	// CheckpointID is the open question's id, "" for none.
+	CheckpointID string
+	URL          string
+	Token        string
+	PushedState  *string // the value to compare-and-set against
+	// WorkflowID is the task's workflow; the body names it as schedule
+	// for a SCHEDULED task (#1114 part 3).
+	WorkflowID string
+	// Source is the task's creation_source (COMPANION or SCHEDULED).
+	Source string
 }
 
 // ActionPushDue is a broker action whose front state (§6 names) was not yet
@@ -37,10 +52,16 @@ type ActionPushDue struct {
 
 // CompanionPushOutbox reads what is due and records what was delivered.
 type CompanionPushOutbox interface {
-	// DueTaskPushes lists terminal (COMPLETED, FAILED, CANCELLED)
-	// companion tasks with a push config whose pushed_state differs from
-	// their status, oldest first.
+	// DueTaskPushes lists companion tasks with a push config, terminal
+	// (COMPLETED, FAILED, CANCELLED) or waiting (AWAITING_INPUT,
+	// AWAITING_APPROVAL), whose pushed_state differs from their PushedName;
+	// waiting rows first, then oldest config first.
 	DueTaskPushes(ctx context.Context, limit int) ([]TaskPushDue, error)
+	// ClearResumedSteeringPushes sets pushed_state to NULL, sending nothing,
+	// for companion tasks whose pushed_state is a steering name and whose
+	// status is neither waiting nor terminal (they resumed), so a later park
+	// is pushed again (#1114, step 1b). Returns how many it cleared.
+	ClearResumedSteeringPushes(ctx context.Context) (int64, error)
 	// MarkTaskPushed sets the config's pushed_state to state if it still
 	// equals prev (nil = NULL). True when this call set it.
 	MarkTaskPushed(ctx context.Context, taskID string, prev *string, state string) (bool, error)

@@ -77,6 +77,7 @@ import (
 	"vornik.io/vornik/internal/brokeractions"
 	"vornik.io/vornik/internal/brokergrants"
 	"vornik.io/vornik/internal/companionpush"
+	"vornik.io/vornik/internal/companionsub"
 	"vornik.io/vornik/internal/egressscan"
 	"vornik.io/vornik/internal/firstvalue"
 	"vornik.io/vornik/internal/integrations/dialguard"
@@ -956,6 +957,10 @@ type Container struct {
 	// brokerActionWorker. companionPushMetrics is attached in initHTTPServer.
 	companionPusher      *companionpush.Pusher
 	companionPushMetrics *companionpush.Metrics
+	// companionSubs is the event-subscription state machine (GitHub #1115
+	// stage 3), built once by companionSubscriptions.
+	companionSubs        *companionsub.Service
+	companionSubsOnce    sync.Once
 	agentWritesAllWarned bool
 	taintWriteMetrics    *api.TaintWriteMetrics
 	chainMetrics         *api.AuthChainMetrics

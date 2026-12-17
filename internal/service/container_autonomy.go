@@ -172,8 +172,9 @@ func (c *Container) initAutonomy() {
 				Msg("invalid autonomy.default_evaluate_timeout in config — using compiled default")
 		}
 	}
-	if c.TelegramBot != nil {
-		autonomyOpts = append(autonomyOpts, autonomy.WithBudgetNotifier(c.TelegramBot))
+	// Budget breaches: the #1115 budget_near_cap event, then Telegram.
+	if n := c.budgetNotifier(); n != nil {
+		autonomyOpts = append(autonomyOpts, autonomy.WithBudgetNotifier(n))
 	}
 	if workspacePath != "" {
 		autonomyOpts = append(autonomyOpts, autonomy.WithWorkspacePath(workspacePath))

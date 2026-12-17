@@ -918,32 +918,50 @@ func (s *Scheduler) putBackHeld(ctx context.Context, task *persistence.Task) err
 	if task.LastError != nil {
 		opts.Error = *task.LastError
 	}
-	return s.repo.ReleaseLease(ctx, task.ID, taskLeaseID(task), persistence.TaskStatusQueued, opts)
+	err := s.repo.ReleaseLease(ctx, task.ID, taskLeaseID(task), persistence.TaskStatusQueued, opts)
+	if errors.Is(err, persistence.ErrLeaseNotFound) {
+		// The lease it would put back is gone (recovery moved the task, or an
+		// earlier attempt landed): nothing is left to do, and a retry cannot
+		// change that (05-scheduler, amendment 2026-12-16, GitHub #1066).
+		return nil
+	}
+	return err
 }
 
-// heldPutBackWaits are the pauses before the 2nd and 3rd put-back attempts
-// (permanent-failure design, amendment 2026-12-10 #1055).
-var heldPutBackWaits = []time.Duration{50 * time.Millisecond, 150 * time.Millisecond}
+// releaseRetryWaits are the pauses before the 2nd and 3rd attempts of a
+// release the scheduler retries: a held retry's put-back and the release of
+// a failed attempt (permanent-failure design, amendments 2026-12-10 and
+// 2026-12-16, GitHub #1055).
+var releaseRetryWaits = []time.Duration{50 * time.Millisecond, 150 * time.Millisecond}
 
-// putBackHeldRetrying puts back a retry leased inside its hold, with up to
-// three attempts. Each releases by the lease id the lease just returned, so
-// an attempt after one that landed, or after recovery moved the task,
-// changes nothing. A done context stops it. When every attempt fails, the
-// task is left to lease recovery, as before (GitHub #1055).
-func (s *Scheduler) putBackHeldRetrying(ctx context.Context, task *persistence.Task) error {
-	err := s.putBackHeld(ctx, task)
+// retryRelease calls release up to three times, waiting releaseRetryWaits
+// in between, and returns the attempts made and the last error. It stops at
+// the first success, at ErrLeaseNotFound (another writer moved the row, or an
+// earlier attempt landed: a retry cannot change that), and when ctx is done.
+// Each release matches the lease id it was given, so a repeat after one that
+// landed changes nothing.
+func retryRelease(ctx context.Context, release func() error) (int, error) {
+	err := release()
 	attempts := 1
-	for _, wait := range heldPutBackWaits {
-		if err == nil || ctx.Err() != nil {
+	for _, wait := range releaseRetryWaits {
+		if err == nil || errors.Is(err, persistence.ErrLeaseNotFound) || ctx.Err() != nil {
 			break
 		}
 		select {
 		case <-ctx.Done():
 		case <-time.After(wait):
 			attempts++
-			err = s.putBackHeld(ctx, task)
+			err = release()
 		}
 	}
+	return attempts, err
+}
+
+// putBackHeldRetrying puts back a retry leased inside its hold, with up to
+// three attempts (retryRelease). When every attempt fails, the task is left
+// to lease recovery, as before (GitHub #1055).
+func (s *Scheduler) putBackHeldRetrying(ctx context.Context, task *persistence.Task) error {
+	attempts, err := retryRelease(ctx, func() error { return s.putBackHeld(ctx, task) })
 	if err == nil {
 		outcome := "ok"
 		if attempts > 1 {
@@ -958,6 +976,30 @@ func (s *Scheduler) putBackHeldRetrying(ctx context.Context, task *persistence.T
 	s.metrics.RecordHeldPutBack("failed")
 	s.logger.Warn().Err(err).Str("task_id", task.ID).Int("attempts", attempts).
 		Msg("scheduler: could not put back a retry leased inside its hold; lease recovery will requeue it")
+	return err
+}
+
+// releaseFailedAttempt is taskFailed's release, with up to three attempts
+// (retryRelease). Before 2026-12-16 one write error left the task LEASED with
+// nothing logged until lease recovery, a full lease later (GitHub #1055, lead
+// 2). A miss (ErrLeaseNotFound) is returned as itself, neither logged nor
+// counted: the row is another writer's.
+func (s *Scheduler) releaseFailedAttempt(taskID, leaseID string, status persistence.TaskStatus, opts persistence.ReleaseOptions) error {
+	ctx := s.baseContext()
+	attempts, err := retryRelease(ctx, func() error {
+		return s.repo.ReleaseLease(ctx, taskID, leaseID, status, opts)
+	})
+	switch {
+	case err == nil && attempts == 1:
+		s.metrics.RecordFailedAttemptRelease("ok")
+	case err == nil:
+		s.metrics.RecordFailedAttemptRelease("retried_ok")
+	case !errors.Is(err, persistence.ErrLeaseNotFound):
+		s.metrics.RecordFailedAttemptRelease("failed")
+		s.logger.Warn().Err(err).Str("task_id", taskID).Str("lease_id", leaseID).Str("status", string(status)).
+			Int("attempts", attempts).
+			Msg(failedAttemptReleaseGaveUp(status))
+	}
 	return err
 }
 
@@ -1417,6 +1459,14 @@ func (s *Scheduler) recoverExpiredLeases() {
 		}
 
 		err := s.repo.ReleaseLease(ctx, task.ID, taskLeaseID(task), newStatus, releaseOpts)
+		if errors.Is(err, persistence.ErrLeaseNotFound) {
+			// The lease moved between FindExpiredLeases and this release (its
+			// dispatch released it, a cancel cleared it). Nothing was
+			// recovered, so no recovery is counted (GitHub #1066).
+			s.logger.Info().Str("task_id", task.ID).
+				Msg("scheduler: lease moved since it was found expired; nothing recovered")
+			continue
+		}
 		if err != nil {
 			s.logger.Error().Err(err).Str("task_id", task.ID).Msg("scheduler: failed to release expired lease")
 			continue
@@ -1500,7 +1550,7 @@ func (s *Scheduler) taskFailed(taskID, leaseID, note, detail string) error {
 	if retry {
 		// The hold is taken before the release, which makes the task leasable.
 		held := s.holdRetry(taskID)
-		err := s.repo.ReleaseLease(s.baseContext(), taskID, leaseID, persistence.TaskStatusQueued, persistence.ReleaseOptions{
+		err := s.releaseFailedAttempt(taskID, leaseID, persistence.TaskStatusQueued, persistence.ReleaseOptions{
 			Attempt:     nextAttempt,
 			MaxAttempts: maxAttempts,
 			Error:       detail + held,
@@ -1518,7 +1568,7 @@ func (s *Scheduler) taskFailed(taskID, leaseID, note, detail string) error {
 	// drivers), which erased the executor's class until 2026-10-03 (permanent-failure
 	// design, amendment 2026-10-03). "" is the classifier's only defer signal.
 	cls := classifySchedulerFailure(task, errorMsg)
-	err = s.repo.ReleaseLease(s.baseContext(), taskID, leaseID, persistence.TaskStatusFailed, persistence.ReleaseOptions{
+	err = s.releaseFailedAttempt(taskID, leaseID, persistence.TaskStatusFailed, persistence.ReleaseOptions{
 		Error:          detail,
 		ErrorClass:     cls,
 		KeepErrorClass: cls == "",
@@ -1747,4 +1797,15 @@ func (s *Scheduler) IsStarted() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.started
+}
+
+// failedAttemptReleaseGaveUp says what happens to a failed attempt whose
+// release could not be written (#1055 review fe86 finding 5): a retry stays
+// LEASED until lease recovery requeues it; a terminal one keeps the FAILED
+// status handleFailure wrote, and its lease columns stay as they were.
+func failedAttemptReleaseGaveUp(status persistence.TaskStatus) string {
+	if status == persistence.TaskStatusFailed {
+		return "scheduler: could not release a terminally failed attempt; the task stays FAILED, with its lease columns as they were"
+	}
+	return "scheduler: could not release a failed attempt; lease recovery will requeue it"
 }

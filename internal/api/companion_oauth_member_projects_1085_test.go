@@ -209,22 +209,25 @@ func TestOAuthMemberProjects1085_ADeviceSignsInToTheMembersOwnProject(t *testing
 	}
 }
 
-// Code review 90f9: a form without entry_hash (the page shape before #1085)
-// still mints, with the live entry's rights, after the project checks.
-func TestOAuthMemberProjects1085_AFormWithoutAHashMintsTheLiveEntry(t *testing.T) {
+// Code review 90f9 let a form without entry_hash (the page shape before
+// #1085) mint with the live entry's rights. GitHub #1108 item 7 (2026.12.3
+// audit) reverses it: a mint needs the hash of the entry the page showed,
+// so a form without one is refused and mints nothing. Every page since
+// #1085 carries the hash, and a consent flow lives minutes, so no page from
+// before an upgrade is still open.
+func TestOAuthMemberProjects1108Item7_AFormWithoutAHashMintsNothing(t *testing.T) {
 	e := newMemberProjectsEnv1085(t)
 	client := e.register()
 	b := e.browser()
 	signIn1085(b, "tok-jane")
 	flow, _, _, _ := consent1085(t, b, client, "proj-j")
-	q := codeFrom673(t, b.post(url.Values{"flow": {flow}, "decision": {"approve"}, "project": {"proj-j"}}, origin673))
-	tok := e.exchange(client, q.Get("code"))
-	at, err := e.repo.ActiveOAuthAccessToken(context.Background(), auth.HashOAuthToken(decode673(t, tok)["access_token"].(string)), time.Now())
-	if err != nil {
-		t.Fatal(err)
+	rec := b.post(url.Values{"flow": {flow}, "decision": {"approve"}, "project": {"proj-j"}}, origin673)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("a form without a hash: %d %s", rec.Code, rec.Body.String())
 	}
-	if k, err := e.keys.GetByID(context.Background(), at.KeyID); err != nil || k.ProjectID != "proj-j" || !k.MemoryWrite {
-		t.Fatalf("a form without a hash: key %+v %v", k, err)
+	keys, err := e.keys.ListByProject(context.Background(), "proj-j")
+	if err != nil || len(keys) != 0 {
+		t.Fatalf("a form without a hash minted %d keys (%v)", len(keys), err)
 	}
 }
 

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"vornik.io/vornik/internal/taskanswer"
+
 	"vornik.io/vornik/internal/api"
 	"vornik.io/vornik/internal/auditredact"
 	"vornik.io/vornik/internal/auth"
@@ -576,23 +578,13 @@ func (s *Server) uiAnswerCheckpoint(ctx context.Context, task *persistence.Task,
 		answerMeta[api.ClientSuppliedAuthorKey] = authorLabel
 	}
 	meta, _ := json.Marshal(answerMeta)
-	answer := &persistence.TaskMessage{
-		TaskID:      task.ID,
-		ParentID:    &checkpointID,
-		AuthorKind:  persistence.TaskMessageAuthorOperator,
-		MessageKind: persistence.TaskMessageKindAnswer,
-		Content:     content,
-		Metadata:    meta,
-		CreatedAt:   time.Now().UTC(),
-	}
-	if authorID != "" {
-		answer.AuthorID = &authorID
-	}
-	if err := s.taskMessageRepo.Insert(ctx, answer); err != nil {
+	// The one answer write path (GitHub #1114 part 2). A failed resolve now
+	// stops here, as the REST answer does, instead of resuming a task whose
+	// checkpoint is still open.
+	if _, err := taskanswer.Record(ctx, s.taskMessageRepo, taskanswer.Input{
+		TaskID: task.ID, CheckpointID: checkpointID, Content: content, Metadata: meta, Principal: authorID}); err != nil {
+		s.logger.Error().Err(err).Str("task_id", task.ID).Msg("uiAnswerCheckpoint: answer write failed")
 		return "answer-failed"
-	}
-	if err := s.taskMessageRepo.MarkCheckpointResolved(ctx, task.ID, checkpointID); err != nil {
-		s.logger.Error().Err(err).Str("task_id", task.ID).Msg("uiAnswerCheckpoint: resolve failed")
 	}
 
 	// Budget "increase & resume": clamped, strictly-increasing raise + guarded
@@ -644,10 +636,12 @@ func (s *Server) uiAnswerCheckpoint(ctx context.Context, task *persistence.Task,
 		}
 	}
 
-	ok, _ := s.taskRepo.TransitionConditional(ctx, task.ID,
-		[]persistence.TaskStatus{persistence.TaskStatusAwaitingInput},
-		persistence.TaskStatusQueued,
-		persistence.TransitionOpts{ClearLease: true})
+	ok, err := taskanswer.Resume(ctx, s.taskRepo, task.ID)
+	if err != nil {
+		// A database error, not a lost race (GitHub #1114 part 2).
+		s.logger.Error().Err(err).Str("task_id", task.ID).Msg("uiAnswerCheckpoint: transition failed")
+		return "answer-failed"
+	}
 	if !ok {
 		return "checkpoint-stale"
 	}

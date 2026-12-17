@@ -141,7 +141,7 @@ func (n *CompletionNotifier) NotifyTaskCompleted(ctx context.Context, task *pers
 		n.undeliverable(ctx, rem, task.ID, "no_resolver", "no channel resolver wired")
 		return
 	}
-	ch := n.resolver.ResolveChannel(rem.Channel)
+	ch := conversation.ResolveForSession(n.resolver, rem.Channel, rem.ChannelRef)
 	if ch == nil {
 		n.undeliverable(ctx, rem, task.ID, "channel_not_configured", "channel "+rem.Channel+" not configured")
 		return

@@ -61,6 +61,10 @@ func TestTaskKeyMinter_MintTaskKey_CreatesKeyAndReturnsRaw(t *testing.T) {
 			false,
 			// agent_admin, agent_namespace (agent-administered Vornik §5): a task key is never one
 			false, "",
+			// allowed_tools (#1112): a task key carries no tool list
+			sql.NullString{},
+			// remember_default_ttl_days (#1109): a task key has none (NULL)
+			sql.NullInt64{},
 		).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 

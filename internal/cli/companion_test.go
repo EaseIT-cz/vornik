@@ -27,6 +27,9 @@ func resetCompanionFlags() {
 	companionGrantJSON = false
 	companionGrantMemoryRead = false
 	companionGrantNoDelegate = false
+	companionGrantToolsCSV = ""
+	companionGrantRememberTTLDays = 0
+	companionGrantMemoryWrite = false
 	companionKeysProject = ""
 	companionKeysJSON = false
 }
@@ -452,4 +455,63 @@ func TestCompanionGrant_HermesTailFollowsTheDaemonsClientKind(t *testing.T) {
 		"secret":"sk-vornik-x.SECRET","keyPrefix":"sk-vornik-x","createdAt":"2026-10-08T10:00:00Z"}`, nil)
 	assert.NotContains(t, out, "VORNIK_BROKER_TOKEN=")
 	assert.Contains(t, out, ".mcp.json")
+}
+
+// GitHub #1112: --tools reaches the daemon as allowedTools and is printed.
+func TestRunCompanionGrant1112_ToolsForwardedAndPrinted(t *testing.T) {
+	t.Cleanup(resetCompanionFlags)
+	srv, captured := captureGrantRequest(t, `{
+		"id":"k1","projectId":"household","clientKind":"claude-code",
+		"secret":"sk-vornik-household.xxx","keyPrefix":"sk-vornik-ho",
+		"memoryRead":true,"memoryWrite":true,"allowedTools":["recall","remember"],
+		"createdAt":"2026-12-15T10:00:00Z"
+	}`)
+	defer srv.Close()
+	t.Setenv("VORNIK_API_URL", srv.URL)
+	t.Setenv("VORNIK_API_KEY", "test-admin-key")
+
+	companionGrantProject = "household"
+	companionGrantClient = "claude-code"
+	companionGrantMemoryRead = true
+	companionGrantToolsCSV = "recall, remember"
+
+	out, err := captureStdoutFunc(t, func() error { return runCompanionGrant(nil, nil) })
+	require.NoError(t, err)
+	var got map[string]any
+	require.NoError(t, json.Unmarshal(*captured, &got))
+	assert.Equal(t, []any{"recall", "remember"}, got["allowedTools"])
+	assert.Contains(t, out, "tools:      recall, remember")
+}
+
+// Mixed versions: a daemon older than #1112 ignores allowedTools and mints a
+// key offered every tool its scopes allow. The CLI revokes it and fails.
+func TestRunCompanionGrant1112_ToolsRevokesWhenDaemonIgnoresIt(t *testing.T) {
+	t.Cleanup(resetCompanionFlags)
+	var deleted string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			deleted = r.URL.Path
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":"k-old","projectId":"household","clientKind":"claude-code",
+			"secret":"sk-vornik-household.xxx","keyPrefix":"sk-vornik-ho","memoryRead":true,
+			"createdAt":"2026-12-15T10:00:00Z"}`))
+	}))
+	defer srv.Close()
+	t.Setenv("VORNIK_API_URL", srv.URL)
+	t.Setenv("VORNIK_API_KEY", "test-admin-key")
+
+	companionGrantProject = "household"
+	companionGrantClient = "claude-code"
+	companionGrantMemoryRead = true
+	companionGrantToolsCSV = "recall,remember"
+
+	out, err := captureStdoutFunc(t, func() error { return runCompanionGrant(nil, nil) })
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "does not support --tools")
+	assert.Equal(t, "/api/v1/projects/household/keys/k-old", deleted)
+	assert.NotContains(t, out, "sk-vornik-household.xxx")
 }

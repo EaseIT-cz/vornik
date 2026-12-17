@@ -49,8 +49,25 @@ const connectorActorKind = "device"
 // recorded as the actor and the approver, never as the proposer.
 func connectorProposer(name string) string { return "connector:" + name }
 
-// connectorPages implements approverdevice.ConnectorPages.
-type connectorPages struct{ s *agentAdminService }
+// connectorPages implements approverdevice.ConnectorPages. r is the
+// renderer one operation uses throughout: each exported method pins it once
+// (pinned), so a template reload during the operation cannot make its check
+// and its render read different catalogues (GitHub #1108 item 11).
+type connectorPages struct {
+	s *agentAdminService
+	r *agentadmin.Renderer
+}
+
+// pinned returns p with the current renderer loaded into r. The only
+// constructor leaves r nil, so each page call loads it once; an r already
+// set is kept so a pinned method that calls another exported one
+// (renderConnector calls Namespaces) stays on the same renderer.
+func (p connectorPages) pinned() connectorPages {
+	if p.r == nil {
+		p.r = p.s.rend()
+	}
+	return p
+}
 
 // lazyConnectorPages resolves the agent admin service on each call, so the
 // page works once the agent templates are installed (see agentAdmin).
@@ -131,6 +148,7 @@ func (l lazyConnectorPages) Finish(ctx context.Context, d *approverdevice.Device
 // List is the vetted connectors with what each reads and returns, and
 // every workflow installed from it in any namespace.
 func (p connectorPages) List(_ context.Context) ([]approverdevice.ConnectorView, error) {
+	p = p.pinned()
 	s := p.s
 	installs := map[string][]string{}
 	for _, wf := range s.c.Registry.ListWorkflows() {
@@ -142,7 +160,7 @@ func (p connectorPages) List(_ context.Context) ([]approverdevice.ConnectorView,
 		}
 	}
 	var out []approverdevice.ConnectorView
-	for _, rec := range s.rend().Catalogue().Connectors() {
+	for _, rec := range p.r.Catalogue().Connectors() {
 		v := approverdevice.ConnectorView{Name: rec.Name, Title: rec.Connector.Title, ReturnsPlain: rec.Returns,
 			Returns: rec.ReturnsLines(), Installed: installs[rec.Name]}
 		sort.Strings(v.Installed)
@@ -175,6 +193,7 @@ func hostOfURL(raw string) string {
 // Namespaces is every agent namespace with a project, and its projects
 // except home, which is the assistant's own scratch.
 func (p connectorPages) Namespaces(_ context.Context) ([]approverdevice.ConnectorNamespace, error) {
+	p = p.pinned()
 	byNS := map[string][]string{}
 	for _, pr := range p.s.c.Registry.ListProjects() {
 		if pr == nil {
@@ -237,7 +256,7 @@ type connectorRender struct {
 // only. The caller holds s.mu.
 func (p connectorPages) renderConnector(ctx context.Context, name string, c approverdevice.ConnectorChoice) (connectorRender, error) {
 	s := p.s
-	rec := s.rend().Catalogue().Get(name)
+	rec := p.r.Catalogue().Get(name)
 	out := connectorRender{rec: rec}
 	if !rec.IsConnector() {
 		// Re-read at every render, so a connector demoted since the page
@@ -258,7 +277,7 @@ func (p connectorPages) renderConnector(ctx context.Context, name string, c appr
 		out.refused = fmt.Sprintf("there is no project %q in %s", slug, c.Namespace)
 		return out, nil
 	}
-	raw, why := s.rend().ConnectorInstallInput(name, slug, c.Account, c.Variables)
+	raw, why := p.r.ConnectorInstallInput(name, slug, c.Account, c.Variables)
 	if why != "" {
 		out.refused = why
 		return out, nil
@@ -267,7 +286,7 @@ func (p connectorPages) renderConnector(ctx context.Context, name string, c appr
 	if err != nil {
 		return out, err
 	}
-	ch, err := s.rend().Render(st, agentadmin.VerbInstallRecipe, raw)
+	ch, err := p.r.Render(st, agentadmin.VerbInstallRecipe, raw)
 	if err != nil {
 		return out, err
 	}
@@ -283,8 +302,9 @@ func (p connectorPages) renderConnector(ctx context.Context, name string, c appr
 
 // Preview renders the sentence a choice's confirm approves.
 func (p connectorPages) Preview(ctx context.Context, name string, c approverdevice.ConnectorChoice) (approverdevice.ConnectorPreview, error) {
+	p = p.pinned()
 	s := p.s
-	if s.rend().Catalogue().Get(name) == nil {
+	if p.r.Catalogue().Get(name) == nil {
 		return approverdevice.ConnectorPreview{}, approverdevice.ErrNotAConnector
 	}
 	s.mu.Lock()
@@ -314,11 +334,12 @@ func (p connectorPages) Preview(ctx context.Context, name string, c approverdevi
 // CreateProject creates the connector's own project in ns (design §19.14.8
 // item 5a): create_project, inert as an agent's is, proposed by the device.
 func (p connectorPages) CreateProject(ctx context.Context, d *approverdevice.Device, name, ns string) error {
+	p = p.pinned()
 	s := p.s
 	if d == nil {
 		return approverdevice.ErrNoDevice
 	}
-	rec := s.rend().Catalogue().Get(name)
+	rec := p.r.Catalogue().Get(name)
 	if !rec.IsConnector() {
 		return approverdevice.ErrNotAConnector
 	}
@@ -332,7 +353,7 @@ func (p connectorPages) CreateProject(ctx context.Context, d *approverdevice.Dev
 	if err != nil {
 		return err
 	}
-	ch, err := s.rend().Render(st, agentadmin.VerbCreateProject, raw)
+	ch, err := p.r.Render(st, agentadmin.VerbCreateProject, raw)
 	if err != nil {
 		return err
 	}
@@ -366,6 +387,7 @@ func (s *agentAdminService) step(name string) error {
 
 // Confirm is the one submission (design §19.14.2 item 3, §19.14.8 item 5).
 func (p connectorPages) Confirm(ctx context.Context, d *approverdevice.Device, name string, c approverdevice.ConnectorChoice, shown string, creds map[string][]byte) (approverdevice.ConnectorOutcome, error) {
+	p = p.pinned()
 	s := p.s
 	if d == nil {
 		return approverdevice.ConnectorOutcome{}, approverdevice.ErrNoDevice
@@ -492,7 +514,7 @@ func (p connectorPages) startSignIn(ctx context.Context, d *approverdevice.Devic
 		s.mu.Unlock()
 		return approverdevice.ConnectorOutcome{}, err
 	}
-	ch, err := s.rend().Render(st, agentadmin.VerbRequestCredential, raw)
+	ch, err := p.r.Render(st, agentadmin.VerbRequestCredential, raw)
 	switch {
 	case err != nil:
 	case ch.Slot != nil:
@@ -530,7 +552,7 @@ func (p connectorPages) startSignIn(ctx context.Context, d *approverdevice.Devic
 // in the choice's project and account, or nil when the device has none.
 func (p connectorPages) installServers(ctx context.Context, name string, c approverdevice.ConnectorChoice) (string, []string) {
 	s := p.s
-	rec := s.rend().Catalogue().Get(name)
+	rec := p.r.Catalogue().Get(name)
 	if !rec.IsConnector() || !agentns.Valid(c.Namespace) {
 		return "", nil
 	}
@@ -597,7 +619,7 @@ func (p connectorPages) pendingOf(ctx context.Context, name string, c approverde
 			}
 		}
 		raw, _ := json.Marshal(agentadmin.ApproveServerToolsInput{Project: pid, Server: server, Tools: tools, Reads: readsByName(tools)}) // design §6.4 item 2
-		ch, err := s.rend().Render(st, agentadmin.VerbApproveServerTools, raw)
+		ch, err := p.r.Render(st, agentadmin.VerbApproveServerTools, raw)
 		if err != nil {
 			return "", nil, nil, err
 		}
@@ -619,6 +641,7 @@ func shownOfAll(chs []agentadmin.Change) string {
 
 // Pending is what the device's install of name still waits for.
 func (p connectorPages) Pending(ctx context.Context, name string, c approverdevice.ConnectorChoice) (approverdevice.ConnectorPending, error) {
+	p = p.pinned()
 	p.s.mu.Lock()
 	_, signIn, ready, err := p.pendingOf(ctx, name, c)
 	p.s.mu.Unlock()
@@ -639,6 +662,7 @@ func (p connectorPages) Pending(ctx context.Context, name string, c approverdevi
 
 // SignIn starts the sign-in for one server the install waits on.
 func (p connectorPages) SignIn(ctx context.Context, d *approverdevice.Device, name string, c approverdevice.ConnectorChoice, server string) (approverdevice.ConnectorOutcome, error) {
+	p = p.pinned()
 	if d == nil {
 		return approverdevice.ConnectorOutcome{}, approverdevice.ErrNoDevice
 	}
@@ -659,6 +683,7 @@ func (p connectorPages) SignIn(ctx context.Context, d *approverdevice.Device, na
 // Finish is the second confirm: the tools approvals the page showed, then
 // the connection check (design §19.14.10).
 func (p connectorPages) Finish(ctx context.Context, d *approverdevice.Device, name string, c approverdevice.ConnectorChoice, shown string) (approverdevice.ConnectorOutcome, error) {
+	p = p.pinned()
 	if d == nil {
 		return approverdevice.ConnectorOutcome{}, approverdevice.ErrNoDevice
 	}
@@ -775,7 +800,7 @@ func (p connectorPages) storeCredential(ctx context.Context, d *approverdevice.D
 		s.mu.Unlock()
 		return "the setup could not be read; try again"
 	}
-	ch, err := s.rend().Render(st, agentadmin.VerbRequestCredential, raw)
+	ch, err := p.r.Render(st, agentadmin.VerbRequestCredential, raw)
 	if err != nil || ch.Slot == nil {
 		s.mu.Unlock()
 		why := "a request for " + f.Name + " is already waiting on your Approvals page; enter it there"
@@ -818,7 +843,7 @@ func (p connectorPages) approveTools(ctx context.Context, d *approverdevice.Devi
 		}
 	}
 	raw, _ := json.Marshal(agentadmin.ApproveServerToolsInput{Project: projectID, Server: server, Tools: tools, Reads: readsByName(tools)}) // design §6.4 item 2
-	ch, err := s.rend().Render(st, agentadmin.VerbApproveServerTools, raw)
+	ch, err := p.r.Render(st, agentadmin.VerbApproveServerTools, raw)
 	if err != nil || ch.Class != agentadmin.Widening {
 		s.mu.Unlock()
 		if err == nil && ch.Reason != "" {

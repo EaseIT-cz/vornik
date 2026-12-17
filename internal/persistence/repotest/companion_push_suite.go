@@ -16,6 +16,12 @@ type CompanionPushHarness struct {
 	// SeedTask inserts a tasks row; SetStatus changes its status.
 	SeedTask  func(t *testing.T, id, projectID, source, status string)
 	SetStatus func(t *testing.T, id, status string)
+	// SetCheckpoint sets tasks.open_checkpoint_id ("" clears it) and returns
+	// the id it stored: a driver that enforces the task_messages foreign key
+	// creates the message, and may name it differently (#1114).
+	SetCheckpoint func(t *testing.T, id, checkpointID string) string
+	// SetWorkflowID sets tasks.workflow_id (#1114 part 3).
+	SetWorkflowID func(t *testing.T, id, workflowID string)
 }
 
 // RunCompanionPushSuite is the §7a outbox contract on both drivers.
@@ -25,6 +31,174 @@ func RunCompanionPushSuite(t *testing.T, h CompanionPushHarness) {
 	t.Run("Mark_is_a_compare_and_set", func(t *testing.T) { pushMarkIsCAS(t, h) })
 	t.Run("Actions_are_due_under_front_names", func(t *testing.T) { pushActionsFrontNames(t, h) })
 	t.Run("Action_without_config_is_due_with_no_url", func(t *testing.T) { pushActionWithoutConfig(t, h) })
+	t.Run("Waiting_task_pushes_once_per_question_1114", func(t *testing.T) { pushWaitingPerQuestion(t, h) })
+	t.Run("Approval_wait_pushes_approval_required_1114", func(t *testing.T) { pushApprovalRequired(t, h) })
+	t.Run("Waiting_rows_sort_first_1114", func(t *testing.T) { pushWaitingSortsFirst(t, h) })
+	t.Run("Scheduled_task_with_a_target_is_pushed_1114p3", func(t *testing.T) { pushScheduledTask(t, h) })
+	t.Run("Scheduled_task_without_a_target_is_not_1114p3", func(t *testing.T) { pushScheduledWithoutTarget(t, h) })
+	t.Run("Scheduled_task_actions_are_pushed_1114p3", func(t *testing.T) { pushScheduledActions(t, h) })
+}
+
+// GitHub #1114 part 3 (push design, amendment 2026-12-15, change 4): a
+// SCHEDULED task whose schedule named a target is pushed like a companion
+// task, and its row carries the workflow id for the body's schedule field.
+func pushScheduledTask(t *testing.T, h CompanionPushHarness) {
+	ctx := context.Background()
+	id := uniqueID("psched")
+	h.SeedTask(t, id, "push-p", "SCHEDULED", "RUNNING")
+	h.SetWorkflowID(t, id, "ns--p--digest")
+	if err := h.Configs.Set(ctx, persistence.A2APushConfig{TaskID: id, URL: "https://hooks.example/s", Token: "ts"}); err != nil {
+		t.Fatal(err)
+	}
+	if pushDueTask(t, h, id) != nil {
+		t.Fatal("a running scheduled task is not due")
+	}
+	h.SetStatus(t, id, "AWAITING_INPUT")
+	d := pushDueTask(t, h, id)
+	if d == nil || d.State != "input-required" || d.WorkflowID != "ns--p--digest" || d.Source != "SCHEDULED" || d.Token != "ts" {
+		t.Fatalf("waiting scheduled row = %+v", d)
+	}
+	pushMarkDue(t, h, d)
+	h.SetStatus(t, id, "RUNNING")
+	pushClearResumed(t, h)
+	h.SetStatus(t, id, "COMPLETED")
+	d = pushDueTask(t, h, id)
+	if d == nil || d.State != "COMPLETED" || d.WorkflowID != "ns--p--digest" {
+		t.Fatalf("completed scheduled row = %+v", d)
+	}
+}
+
+// A SCHEDULED task with no config (a reminder's) is never read.
+func pushScheduledWithoutTarget(t *testing.T, h CompanionPushHarness) {
+	id := uniqueID("pschednone")
+	h.SeedTask(t, id, "push-p", "SCHEDULED", "COMPLETED")
+	if pushDueTask(t, h, id) != nil {
+		t.Fatal("a scheduled task without a target is due")
+	}
+}
+
+// A scheduled run's write actions are pushed too.
+func pushScheduledActions(t *testing.T, h CompanionPushHarness) {
+	ctx := context.Background()
+	task := uniqueID("pschedact")
+	h.SeedTask(t, task, "push-p", "SCHEDULED", "COMPLETED")
+	_ = h.Configs.Set(ctx, persistence.A2APushConfig{TaskID: task, URL: "https://hooks.example/sa", Token: "t3"})
+	a := pushStageAction(t, h, task, "reply")
+	if _, err := h.Actions.PromoteStaged(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	d := pushDueAction(t, h, a.ActionID)
+	if d == nil || d.State != "pending_approval" || d.URL == "" || d.Token != "t3" {
+		t.Fatalf("scheduled action due = %+v", d)
+	}
+}
+
+// pushMarkDue marks a due row with its recorded name, as the pusher does.
+func pushMarkDue(t *testing.T, h CompanionPushHarness, d *persistence.TaskPushDue) {
+	t.Helper()
+	if ok, err := h.Outbox.MarkTaskPushed(context.Background(), d.TaskID, d.PushedState, d.PushedName); err != nil || !ok {
+		t.Fatalf("mark %s: %v %v", d.PushedName, ok, err)
+	}
+}
+
+func pushClearResumed(t *testing.T, h CompanionPushHarness) {
+	t.Helper()
+	if _, err := h.Outbox.ClearResumedSteeringPushes(context.Background()); err != nil {
+		t.Fatalf("clear: %v", err)
+	}
+}
+
+// GitHub #1114 part 1 (push design, amendment 2026-12-15): a question is
+// pushed once, a second question again, a park without a question once per
+// park (step 1b clears the name when the task resumes), and the terminal
+// state still follows.
+func pushWaitingPerQuestion(t *testing.T, h CompanionPushHarness) {
+	ctx := context.Background()
+	id := uniqueID("pwait")
+	h.SeedTask(t, id, "push-p", "COMPANION", "RUNNING")
+	if err := h.Configs.Set(ctx, persistence.A2APushConfig{TaskID: id, URL: "https://hooks.example/w"}); err != nil {
+		t.Fatal(err)
+	}
+	h.SetStatus(t, id, "AWAITING_INPUT")
+	q1 := h.SetCheckpoint(t, id, "q1")
+	d := pushDueTask(t, h, id)
+	if d == nil || d.State != "input-required" || d.PushedName != "input-required:"+q1 || d.CheckpointID != q1 {
+		t.Fatalf("first question: due = %+v", d)
+	}
+	pushMarkDue(t, h, d)
+	pushClearResumed(t, h) // still waiting: nothing to clear
+	if pushDueTask(t, h, id) != nil {
+		t.Fatal("the same question is pushed once")
+	}
+	q2 := h.SetCheckpoint(t, id, "q2")
+	d = pushDueTask(t, h, id)
+	if d == nil || d.PushedName != "input-required:"+q2 || d.CheckpointID != q2 {
+		t.Fatalf("second question: due = %+v", d)
+	}
+	pushMarkDue(t, h, d)
+	// Resume, then park without a question, twice, with a pass between.
+	for i := 0; i < 2; i++ {
+		h.SetCheckpoint(t, id, "")
+		h.SetStatus(t, id, "RUNNING")
+		pushClearResumed(t, h)
+		if pushDueTask(t, h, id) != nil {
+			t.Fatal("a running task is not due, and clearing sends nothing")
+		}
+		h.SetStatus(t, id, "AWAITING_INPUT")
+		d = pushDueTask(t, h, id)
+		if d == nil || d.State != "input-required" || d.PushedName != "input-required" || d.CheckpointID != "" {
+			t.Fatalf("park %d without a question: due = %+v", i+1, d)
+		}
+		pushMarkDue(t, h, d)
+	}
+	h.SetStatus(t, id, "COMPLETED")
+	d = pushDueTask(t, h, id)
+	if d == nil || d.State != "COMPLETED" || d.PushedName != "COMPLETED" {
+		t.Fatalf("terminal after a steering push: due = %+v", d)
+	}
+}
+
+func pushApprovalRequired(t *testing.T, h CompanionPushHarness) {
+	ctx := context.Background()
+	id := uniqueID("pappr")
+	h.SeedTask(t, id, "push-p", "COMPANION", "AWAITING_APPROVAL")
+	_ = h.Configs.Set(ctx, persistence.A2APushConfig{TaskID: id, URL: "https://hooks.example/a"})
+	d := pushDueTask(t, h, id)
+	if d == nil || d.State != "approval-required" || d.PushedName != "approval-required" {
+		t.Fatalf("due = %+v", d)
+	}
+	pushMarkDue(t, h, d)
+	if pushDueTask(t, h, id) != nil {
+		t.Fatal("an approval wait is pushed once")
+	}
+	other := uniqueID("pappr-a2a")
+	h.SeedTask(t, other, "push-p", "A2A", "AWAITING_APPROVAL")
+	_ = h.Configs.Set(ctx, persistence.A2APushConfig{TaskID: other, URL: "https://hooks.example/b"})
+	if pushDueTask(t, h, other) != nil {
+		t.Fatal("a non-companion task is not due")
+	}
+}
+
+func pushWaitingSortsFirst(t *testing.T, h CompanionPushHarness) {
+	ctx := context.Background()
+	done, wait := uniqueID("psort-done"), uniqueID("psort-wait")
+	h.SeedTask(t, done, "push-p", "COMPANION", "COMPLETED")
+	_ = h.Configs.Set(ctx, persistence.A2APushConfig{TaskID: done, URL: "https://hooks.example/d"})
+	h.SeedTask(t, wait, "push-p", "COMPANION", "AWAITING_INPUT")
+	_ = h.Configs.Set(ctx, persistence.A2APushConfig{TaskID: wait, URL: "https://hooks.example/w"})
+	due, err := h.Outbox.DueTaskPushes(context.Background(), 1_000_000) // unbounded, as pushDueTask (#374)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := map[string]int{}
+	for i, d := range due {
+		at[d.TaskID] = i
+	}
+	iw, okw := at[wait]
+	id, okd := at[done]
+	if !okw || !okd || iw > id {
+		t.Fatalf("waiting row at %d (%v), terminal row at %d (%v): a question must not wait behind completions", iw, okw, id, okd)
+	}
 }
 
 func pushDueTask(t *testing.T, h CompanionPushHarness, taskID string) *persistence.TaskPushDue {
@@ -57,7 +231,10 @@ func pushTaskDueOnce(t *testing.T, h CompanionPushHarness) {
 	if d == nil || d.State != "COMPLETED" || d.URL != "https://hooks.example/x" || d.Token != "tok" || d.ProjectID != "push-p" {
 		t.Fatalf("due = %+v", d)
 	}
-	ok, err := h.Outbox.MarkTaskPushed(ctx, id, d.PushedState, d.State)
+	if d.PushedName != "COMPLETED" || d.CheckpointID != "" {
+		t.Fatalf("a terminal row's recorded name is its status: %+v", d)
+	}
+	ok, err := h.Outbox.MarkTaskPushed(ctx, id, d.PushedState, d.PushedName)
 	if err != nil || !ok {
 		t.Fatalf("mark: %v %v", ok, err)
 	}

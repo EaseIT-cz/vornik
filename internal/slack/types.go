@@ -325,6 +325,9 @@ type Channel struct {
 	noticeSleep    func(time.Duration)
 	// configRuns holds the senders with an assistant run in flight — one each
 	// (review-20260915-8717 F5).
+	// dmOwners caches whether a DM channel belongs to this app's bot, keyed
+	// "<team>/<channel>" (GitHub #1119, session_owner_1119.go).
+	dmOwners     sync.Map
 	configRunsMu sync.Mutex
 	configRuns   map[string]struct{}
 	// redemptionLimiter bounds pre-gate link attempts per speaker.

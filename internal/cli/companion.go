@@ -41,6 +41,9 @@ type companionGrantOutput struct {
 	MemoryWrite      bool       `json:"memoryWrite,omitempty"`
 	DefaultRepoScope string     `json:"defaultRepoScope,omitempty"`
 	DelegateDisabled bool       `json:"delegateDisabled,omitempty"`
+	AllowedTools     []string   `json:"allowedTools,omitempty"`
+	// RememberDefaultTTLDays echoes --remember-ttl-days (GitHub #1109).
+	RememberDefaultTTLDays int `json:"rememberDefaultTtlDays,omitempty"`
 }
 
 type companionKeyOutput struct {
@@ -94,7 +97,10 @@ var (
 	companionGrantSkillAdmin   bool
 	companionGrantSkillAll     bool
 	companionGrantNoDelegate   bool
-	companionGrantJSON         bool
+	companionGrantToolsCSV     string
+	// companionGrantRememberTTLDays is --remember-ttl-days (GitHub #1109).
+	companionGrantRememberTTLDays int
+	companionGrantJSON            bool
 
 	companionKeysProject   string
 	companionKeysJSON      bool
@@ -149,6 +155,10 @@ func init() {
 		"Shorthand for --skill-read --skill-write --skill-admin.")
 	companionGrantCmd.Flags().BoolVar(&companionGrantNoDelegate, "no-delegate", false,
 		"Refuse every task tool (delegate/status/result/cancel/list/catalog) for this key — the shape of a front agent's memory key")
+	companionGrantCmd.Flags().StringVar(&companionGrantToolsCSV, "tools", "",
+		"Offer this key only these tools, comma-separated (e.g. recall,remember); each must be one its other settings allow")
+	companionGrantCmd.Flags().IntVar(&companionGrantRememberTTLDays, "remember-ttl-days", 0,
+		"Days a note saved with remember lasts when the call passes no ttl_days (0: the class default, 30 days for a note; at most 3650)")
 	companionGrantCmd.Flags().BoolVar(&companionGrantJSON, "json", false, "Emit JSON instead of human text")
 	companionGrantCmd.Flags().BoolVar(&companionGrantOIDCOnly, "oidc-only", false,
 		"Do not print the secret: the key is used only through a GitHub Actions trust (vornikctl companion trust-github)")
@@ -229,6 +239,13 @@ func runCompanionGrant(cmd *cobra.Command, args []string) error {
 	if companionGrantNoDelegate {
 		body["delegateDisabled"] = true
 	}
+	tools := splitCSVTrim(companionGrantToolsCSV)
+	if tools != nil {
+		body["allowedTools"] = tools
+	}
+	if companionGrantRememberTTLDays != 0 {
+		body["rememberDefaultTtlDays"] = companionGrantRememberTTLDays
+	}
 
 	client := ClientFromEnv()
 	resp, err := client.Post("/api/v1/companion/grant", body)
@@ -249,15 +266,16 @@ func runCompanionGrant(cmd *cobra.Command, args []string) error {
 	// memory-only key — revoke it and say why (broker design 2026-09-29,
 	// upgrade section).
 	if companionGrantNoDelegate && !out.DelegateDisabled {
-		dr, derr := client.Delete("/api/v1/projects/" + out.ProjectID + "/keys/" + out.ID)
-		if derr != nil {
-			return fmt.Errorf("the daemon does not support --no-delegate (upgrade it first), and revoking the key it minted (%s) failed: %w — revoke it by hand", out.ID, derr)
-		}
-		_ = dr.Body.Close()
-		if dr.StatusCode >= 300 {
-			return fmt.Errorf("the daemon does not support --no-delegate (upgrade it first), and revoking the key it minted (%s) returned HTTP %d — revoke it by hand", out.ID, dr.StatusCode)
-		}
-		return fmt.Errorf("the daemon does not support --no-delegate (upgrade it first); the key it minted (%s) could delegate, so it was revoked", out.ID)
+		return revokeIgnoredGrant(client, out, "--no-delegate", "could delegate")
+	}
+	// GitHub #1112: the same for --tools; an older daemon offers every tool.
+	if tools != nil && strings.Join(out.AllowedTools, ",") != strings.Join(tools, ",") {
+		return revokeIgnoredGrant(client, out, "--tools", "was offered every tool its scopes allow")
+	}
+	// GitHub #1109: an older daemon ignores --remember-ttl-days, and its key's
+	// notes would expire after the class default.
+	if companionGrantRememberTTLDays != 0 && out.RememberDefaultTTLDays != companionGrantRememberTTLDays {
+		return revokeIgnoredGrant(client, out, "--remember-ttl-days", "would keep notes only for the class default")
 	}
 	if companionGrantOIDCOnly {
 		// GitHub #792 (design 27 §C4): the secret never leaves the daemon.
@@ -296,6 +314,13 @@ func runCompanionGrant(cmd *cobra.Command, args []string) error {
 	}
 	if out.DelegateDisabled {
 		fmt.Printf("  delegate:   disabled (memory-only key)\n")
+	}
+	if len(out.AllowedTools) > 0 {
+		fmt.Printf("  tools:      %s\n", strings.Join(out.AllowedTools, ", "))
+	}
+
+	if out.RememberDefaultTTLDays > 0 {
+		fmt.Printf("  remember:   notes last %d days unless a call passes ttl_days\n", out.RememberDefaultTTLDays)
 	}
 	if out.DefaultRepoScope != "" {
 		fmt.Printf("  repo_scope: %s (default; stamped on memory calls that omit repo_scope)\n", out.DefaultRepoScope)
@@ -407,4 +432,33 @@ func runCompanionKeysList(cmd *cobra.Command, args []string) error {
 			k.CreatedAt.UTC().Format("2006-01-02"), status)
 	}
 	return tw.Flush()
+}
+
+// revokeIgnoredGrant revokes a key a daemon minted without a setting it does
+// not know, and says why: such a key is wider than asked for, so it is never
+// handed out (broker design 2026-09-29, upgrade section; #1112).
+func revokeIgnoredGrant(client *Client, out companionGrantOutput, flag, why string) error {
+	dr, derr := client.Delete("/api/v1/projects/" + out.ProjectID + "/keys/" + out.ID)
+	if derr != nil {
+		return fmt.Errorf("the daemon does not support %s (upgrade it first), and revoking the key it minted (%s) failed: %w — revoke it by hand", flag, out.ID, derr)
+	}
+	_ = dr.Body.Close()
+	if dr.StatusCode >= 300 {
+		return fmt.Errorf("the daemon does not support %s (upgrade it first), and revoking the key it minted (%s) returned HTTP %d — revoke it by hand", flag, out.ID, dr.StatusCode)
+	}
+	return fmt.Errorf("the daemon does not support %s (upgrade it first); the key it minted (%s) %s, so it was revoked", flag, out.ID, why)
+}
+
+// splitCSVTrim splits a comma-separated flag; "" is nil (not set).
+func splitCSVTrim(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var out []string
+	for _, p := range strings.Split(raw, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }

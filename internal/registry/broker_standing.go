@@ -22,9 +22,9 @@ const (
 // args_schema marks x-destination, so a covered write can never add a
 // recipient.
 type BrokerStanding struct {
-	Key     []string `yaml:"key" json:"key"`
-	MaxDays int      `yaml:"max_days,omitempty" json:"max_days,omitempty"`
-	MaxUses int      `yaml:"max_uses,omitempty" json:"max_uses,omitempty"`
+	Key     []string `yaml:"key" json:"key" doc:"Arguments a standing grant pins exactly; must include every argument the args_schema marks x-destination, so a covered write cannot add a recipient. Setting standing makes the proposal eligible for standing grants."`
+	MaxDays int      `yaml:"max_days,omitempty" json:"max_days,omitempty" doc:"Longest a standing grant lasts, in days. 0 or unset means the ceiling of 7; the daemon may lower it, never raise it."`
+	MaxUses int      `yaml:"max_uses,omitempty" json:"max_uses,omitempty" doc:"Most writes one standing grant covers. 0 or unset means the ceiling of 20; the daemon may lower it, never raise it."`
 }
 
 // EffectiveMaxDays resolves the default (the ceiling).

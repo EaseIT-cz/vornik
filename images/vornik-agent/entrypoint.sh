@@ -106,6 +106,9 @@ LLM_CONTEXT_SIZE="${VORNIK_LLM_CONTEXT_SIZE:-0}"
 # to 2048, which is too small for agents that write medium-to-large files.
 # Set VORNIK_LLM_MAX_TOKENS to override; 0 means omit and rely on gateway default.
 LLM_MAX_TOKENS="${VORNIK_LLM_MAX_TOKENS:-8192}"
+# The setting that chose LLM_MAX_TOKENS, named by the daemon (GitHub #1074),
+# so an output-cap failure says which knob to raise. Empty from an older daemon.
+LLM_MAX_TOKENS_SOURCE="${VORNIK_LLM_MAX_TOKENS_SOURCE:-}"
 # The role's reasoning level (GitHub #869): off, low, medium or high, resolved
 # by the daemon (role, then model). Empty sends no reasoning field, as before.
 LLM_REASONING="${VORNIK_LLM_REASONING:-}"
@@ -3769,7 +3772,17 @@ ${previous_result}
             _cap_rtok=$(printf '%s' "$response" | jq -r '.usage.completion_tokens_details.reasoning_tokens // "unknown"')
             log "output cap: iteration=$iteration finish_reason=length completion_tokens=$_cap_ct requested_max_tokens=${LLM_MAX_TOKENS:-0} content_bytes=$_cap_bytes reasoning_bytes=$_cap_rbytes reasoning_tokens=$_cap_rtok tool_calls_not_run=[${_cap_calls}] hit=$OUTPUT_CAP_HITS/$((OUTPUT_CAP_MAX_NUDGES + 1))"
             if [ "$OUTPUT_CAP_HITS" -gt "$OUTPUT_CAP_MAX_NUDGES" ]; then
-                write_result "FAILED" "Output cap: the model's response was cut off at its output token limit $OUTPUT_CAP_HITS times in this step (the last after $_cap_ct output tokens; reasoning: $_cap_rbytes bytes of text, tokens $_cap_rtok), so it never produced a complete answer. Raise the output token limit the model actually runs under (the smaller of the role's maxTokens and the route's cap, chat.router.<route>.max_tokens else chat.max_tokens: raise the role's value, and the route's cap too if the role is already at it; codex-subscription sends no cap), or use a model that spends less of its output on reasoning." "" "$(get_duration)" "output_cap"
+                # Which model ran under which cap, and the setting behind it
+                # (GitHub #1074): a fallback model inherits a cap sized for
+                # the primary, and the operator must know which knob it was.
+                local _cap_ran="This step ran model ${LLM_MODEL:-unknown}"
+                if [ "${VORNIK_LLM_ROLE_FALLBACK:-}" = "1" ]; then
+                    _cap_ran="$_cap_ran, the role's fallback (running because the primary failed),"
+                fi
+                local _cap_src="$LLM_MAX_TOKENS_SOURCE"
+                [ -n "$_cap_src" ] || _cap_src="the agent's default (8192)"
+                _cap_ran="$_cap_ran under max_tokens ${LLM_MAX_TOKENS:-0}, set by $_cap_src; the route's cap (chat.router.<route>.max_tokens, else chat.max_tokens) can clamp it lower."
+                write_result "FAILED" "Output cap: the model's response was cut off at its output token limit $OUTPUT_CAP_HITS times in this step (the last after $_cap_ct output tokens; reasoning: $_cap_rbytes bytes of text, tokens $_cap_rtok), so it never produced a complete answer. $_cap_ran Raise the output token limit the model actually runs under: for this model alone, runtime.agent_llm.model_limits.<model>.max_tokens; for the role, its maxTokens (it wins over model_limits and applies to its fallback too); and the route's cap if the limit is already at it (codex-subscription sends no cap). Or use a model that spends less of its output on reasoning." "" "$(get_duration)" "output_cap"
                 log "failed (output cap)"
                 return 1
             fi

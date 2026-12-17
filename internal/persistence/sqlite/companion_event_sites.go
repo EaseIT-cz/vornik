@@ -1,0 +1,108 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+
+	"vornik.io/vornik/internal/companionevents"
+	"vornik.io/vornik/internal/persistence"
+)
+
+// The companion event write sites on SQLite (GitHub #1115, design
+// 2026-12-16-companion-event-subscriptions-design.md, amendment section C,
+// "As built (stage 2b)"). Each site writes its events on the change's own
+// transaction, as the transaction's last statements, so the change and its
+// events commit together. Every read-write transaction is BEGIN IMMEDIATE
+// (_txlock=immediate, sqlite.go), so a read of the old row and the update
+// after it see no other writer between them.
+
+// recordEvents writes evs on x, the change's transaction.
+func recordEvents(ctx context.Context, x DBTX, evs ...persistence.CompanionEvent) error {
+	repo := &CompanionEventRepository{db: x}
+	for _, ev := range evs {
+		if _, _, err := companionevents.Record(ctx, repo, x, ev); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// changedAction is one broker_actions row an UPDATE … RETURNING changed.
+type changedAction struct{ id, project string }
+
+// updateActions runs query, an UPDATE of broker_actions that ends with
+// RETURNING action_id, project_id, and returns the rows it changed.
+func updateActions(ctx context.Context, x DBTX, query string, args ...any) ([]changedAction, error) {
+	rows, err := x.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []changedAction
+	for rows.Next() {
+		var c changedAction
+		if err := rows.Scan(&c.id, &c.project); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// recordActionEvents writes the action event of each changed row entering
+// status (section C.2); a status that writes none writes nothing.
+func recordActionEvents(ctx context.Context, x DBTX, status string, changed []changedAction) error {
+	for _, c := range changed {
+		ev, ok := companionevents.ActionEvent(c.project, c.id, status)
+		if !ok {
+			continue
+		}
+		if err := recordEvents(ctx, x, ev); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// taskBefore is the part of a task row its transition events need.
+type taskBefore struct {
+	status  persistence.TaskStatus
+	source  persistence.TaskCreationSource
+	project string
+}
+
+// readTaskBefore reads id's status, source and project on x before a
+// transition. found is false for a missing row.
+func readTaskBefore(ctx context.Context, x DBTX, id string) (b taskBefore, found bool, err error) {
+	var source sql.NullString
+	err = x.QueryRowContext(ctx, `SELECT status, creation_source, project_id FROM tasks WHERE id = ?`, id).
+		Scan(&b.status, &source, &b.project)
+	if errors.Is(err, sql.ErrNoRows) {
+		return b, false, nil
+	}
+	b.source = persistence.TaskCreationSource(source.String)
+	return b, err == nil, err
+}
+
+// transitionTask runs write, a status change of task id to `to`, and writes
+// the change's events (sections C.3 and C.4) in the same transaction. write
+// reports whether it changed the row. A target that writes no event runs
+// write alone, as before.
+func (r *TaskRepository) transitionTask(ctx context.Context, id string, to persistence.TaskStatus, write func(x DBTX) (bool, error)) (bool, error) {
+	if !companionevents.TaskStatusMayEmit(to) {
+		return write(r.db)
+	}
+	var changed bool
+	err := persistence.RunInTx(ctx, r.db, func(x DBTX) error {
+		before, found, err := readTaskBefore(ctx, x, id)
+		if err != nil {
+			return err
+		}
+		if changed, err = write(x); err != nil || !changed || !found {
+			return err
+		}
+		return recordEvents(ctx, x, companionevents.TaskTransitionEvents(id, before.project, before.source, before.status, to)...)
+	})
+	return changed, err
+}

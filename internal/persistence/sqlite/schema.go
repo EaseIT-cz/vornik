@@ -175,7 +175,9 @@ CREATE TABLE IF NOT EXISTS api_keys (
     delegate_disabled INTEGER NOT NULL DEFAULT 0,
     -- migration 208: the agent admin key (agent-administered Vornik design §5)
     agent_admin       INTEGER NOT NULL DEFAULT 0,
-    agent_namespace   TEXT NOT NULL DEFAULT ''
+    agent_namespace   TEXT NOT NULL DEFAULT '',
+    allowed_tools     TEXT,
+    remember_default_ttl_days INTEGER -- migration 278 (#1109): remember expiry when a call passes no ttl_days; NULL = class default
 );
 CREATE INDEX IF NOT EXISTS idx_api_keys_project   ON api_keys(project_id);
 -- migration 210: one live agent admin key per namespace (review 20261002-f66a F1)
@@ -2690,6 +2692,45 @@ CREATE TABLE IF NOT EXISTS package_contributions (
 );
 CREATE INDEX IF NOT EXISTS idx_package_contributions_package
     ON package_contributions (package);
+
+-- Postgres migration 281: companion event subscriptions (GitHub #1115,
+-- 2026-12-16-companion-event-subscriptions-design.md, amendment sections B
+-- and D). SQLite has one writer at a time, so ids commit in id order without
+-- the advisory lock Postgres takes. AUTOINCREMENT: an id is never reused
+-- after a delete, so a cursor never meets a new row below it. SQLite runs
+-- with foreign_keys(OFF); the api_keys cascade is applied by
+-- persistence.SQLiteCascadeGraph.
+CREATE TABLE IF NOT EXISTS companion_events (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind       TEXT NOT NULL CHECK (kind IN ('approval', 'action', 'run', 'inbox', 'credential', 'connection')),
+    subject_id TEXT NOT NULL,
+    state      TEXT NOT NULL,
+    project_id TEXT,
+    namespace  TEXT,
+    created_at TEXT NOT NULL,
+    dedupe_key TEXT UNIQUE
+);
+CREATE INDEX IF NOT EXISTS idx_companion_events_created ON companion_events (created_at);
+CREATE TABLE IF NOT EXISTS companion_events_floor (
+    id              INTEGER PRIMARY KEY CHECK (id = 1),
+    retention_floor INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS companion_subscriptions (
+    id                          INTEGER PRIMARY KEY AUTOINCREMENT,
+    api_key_id                  TEXT NOT NULL UNIQUE REFERENCES api_keys(id) ON DELETE CASCADE,
+    url                         TEXT NOT NULL,
+    token                       TEXT,
+    token_from                  TEXT,
+    kinds                       TEXT NOT NULL,
+    cursor                      INTEGER NOT NULL DEFAULT 0,
+    state                       TEXT NOT NULL CHECK (state IN ('pending_approval', 'active', 'disabled')),
+    approval_request_id         TEXT,
+    pending_url                 TEXT,
+    pending_approval_request_id TEXT,
+    created_at                  TEXT NOT NULL,
+    last_delivered_at           TEXT,
+    failing_since               TEXT
+);
 CREATE INDEX IF NOT EXISTS idx_ui_sessions_hash ON ui_sessions (token_hash) WHERE revoked_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_ui_sessions_user ON ui_sessions (user_id);
 CREATE INDEX IF NOT EXISTS idx_ui_sessions_origin_credential

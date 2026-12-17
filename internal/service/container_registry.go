@@ -174,6 +174,7 @@ func (c *Container) initRegistry() error {
 	}
 
 	c.Registry = reg
+	c.warnOutputContracts() // #1123
 	taskRepo := c.repos.Tasks
 	execRepo := c.repos.Executions
 	// Watch the registry dir AND config.yaml itself, so an edit to either
@@ -248,7 +249,8 @@ func (c *Container) initRegistry() error {
 			return err
 		}
 		c.reportReloadQuarantine(reloader)
-		c.warnUnroutedModels() // #881 C4
+		c.warnOutputContracts() // #1123
+		c.warnUnroutedModels()  // #881 C4
 		// Re-wire autonomy manager so new/changed projects get loops. Not
 		// before work has started: Reload starts loops, and a held start's
 		// release reloads before startWork (GitHub #586, §13.11.3).
@@ -844,5 +846,18 @@ func (c *Container) warnUnroutedModels() {
 	for _, m := range unroutedNewModels(c.Registry.ListSwarms(), c.reloadModelsSeen, c.chatRouter.Resolves) {
 		c.Logger.Warn().Str("model", m).
 			Msg("a swarm names a model that no chat route serves; steps on it will fail (the file was saved outside Vornik's checks)")
+	}
+}
+
+// warnOutputContracts logs, at Warn, each workflow step whose
+// require_output_glob its role can never meet (GitHub #1123), at start and
+// after each reload. The registry has no logger, so it returns the findings;
+// the doctor's workflow_swarm_compat check reports the same lines.
+func (c *Container) warnOutputContracts() {
+	if c.Registry == nil {
+		return
+	}
+	for _, v := range registry.OutputContractViolations(c.Registry) {
+		c.Logger.Warn().Str("check", "workflow_swarm_compat").Msg(v)
 	}
 }

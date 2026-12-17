@@ -8,16 +8,16 @@ import (
 
 // ProjectForgeIssues grants task agents bounded issue access. All writes default off.
 type ProjectForgeIssues struct {
-	Repos         []string `yaml:"repos" since:"2026.10.6"`
-	LabelsEnabled bool     `yaml:"labels_enabled" since:"2026.10.6"`
-	AllowedLabels []string `yaml:"allowed_labels" since:"2026.10.6"`
-	CloseEnabled  bool     `yaml:"close_enabled" since:"2026.10.6"`
+	Repos         []string `yaml:"repos" since:"2026.10.6" doc:"Repositories (owner/repo) task agents may read and write issues in, together with the project's other configured repositories. Never inferred from task input."`
+	LabelsEnabled bool     `yaml:"labels_enabled" since:"2026.10.6" doc:"Lets task agents add labels from allowed_labels. Off by default."`
+	AllowedLabels []string `yaml:"allowed_labels" since:"2026.10.6" doc:"The only labels task agents may add; every requested label must be on the list."`
+	CloseEnabled  bool     `yaml:"close_enabled" since:"2026.10.6" doc:"Lets task agents close an issue as a duplicate of another, with an explanation."`
 	// WritesWithoutApproval is the operator's explicit acceptance that a
 	// task agent, steered by untrusted issue text, may label and close
 	// issues with no human approval. Every write is refused without it
 	// (audit 2026-10-12; phone approval is design open question Q-FI1).
 	// see LLD § https://docs.vornik.io "Issue triage writes: prompt injection and approval (2026-10-12)"
-	WritesWithoutApproval bool `yaml:"writes_without_approval" since:"2026.10.6"`
+	WritesWithoutApproval bool `yaml:"writes_without_approval" since:"2026.10.6" doc:"Explicitly accepts that a task agent steered by untrusted issue text may label and close issues with no human approval. Every such write is refused without it."`
 
 	// The weekly grooming keys (GitHub #965; github-app-channel design,
 	// "Phase 2b: unattended weekly grooming"). All opt-in; Validate fails
@@ -27,28 +27,28 @@ type ProjectForgeIssues struct {
 	// subset of AllowedLabels. EvidenceLabels must carry a default-branch
 	// commit that cites the issue whenever they are added; a subset of
 	// AllowedLabels.
-	RemovableLabels []string `yaml:"removable_labels" since:"2026.12.1"`
-	EvidenceLabels  []string `yaml:"evidence_labels" since:"2026.12.1"`
+	RemovableLabels []string `yaml:"removable_labels" since:"2026.12.1" doc:"The only labels forge_move_label may remove; must be a subset of allowed_labels."`
+	EvidenceLabels  []string `yaml:"evidence_labels" since:"2026.12.1" doc:"Labels that may be added only with a default-branch commit citing the issue; must be a subset of allowed_labels."`
 	// CommentsEnabled lets a role post marked status comments
 	// (forge_add_comment), at most MaxCommentsPerRun a run.
-	CommentsEnabled   bool `yaml:"comments_enabled" since:"2026.12.1"`
-	MaxCommentsPerRun int  `yaml:"max_comments_per_run" since:"2026.12.1"`
+	CommentsEnabled   bool `yaml:"comments_enabled" since:"2026.12.1" doc:"Lets a role post marked status comments, at most max_comments_per_run per run."`
+	MaxCommentsPerRun int  `yaml:"max_comments_per_run" since:"2026.12.1" doc:"Most status comments a role posts in one run, 1 to 500; required when comments_enabled is on."`
 	// MaxLabelWritesPerRun caps label adds and moves a run. 0 is no cap,
 	// as before this key; it must be set once RemovableLabels is.
-	MaxLabelWritesPerRun int `yaml:"max_label_writes_per_run" since:"2026.12.1"`
+	MaxLabelWritesPerRun int `yaml:"max_label_writes_per_run" since:"2026.12.1" doc:"Caps label additions and moves in one run. Zero means no cap, as before this key existed; it must be set once removable_labels is configured."`
 	// CloseBatchesEnabled lets the grooming run propose closes as /inbox
 	// approval rows (forge.close_issue), at most MaxCloseProposalsPerRun a
 	// run; each closes only when approved. Separate from CloseEnabled, the
 	// agents' duplicate-only close.
-	CloseBatchesEnabled     bool `yaml:"close_batches_enabled" since:"2026.12.1"`
-	MaxCloseProposalsPerRun int  `yaml:"max_close_proposals_per_run" since:"2026.12.1"`
+	CloseBatchesEnabled     bool `yaml:"close_batches_enabled" since:"2026.12.1" doc:"Lets the grooming run propose issue closes as approval rows, at most max_close_proposals_per_run per run; each issue closes only when approved. This is separate from close_enabled, which controls the agents' duplicate-only close."`
+	MaxCloseProposalsPerRun int  `yaml:"max_close_proposals_per_run" since:"2026.12.1" doc:"Most close proposals a grooming run submits, 1 to 500; required when close_batches_enabled is on."`
 	// MaxReadsPerRun raises one task's forge read budget above the default
 	// 100 calls (GitHub #1050): a grooming run reads up to 10 listing pages
 	// and 8 issues a page. 0 keeps 100; the byte ceiling is unchanged.
-	MaxReadsPerRun int `yaml:"max_reads_per_run" since:"2026.12.3"`
+	MaxReadsPerRun int `yaml:"max_reads_per_run" since:"2026.12.3" doc:"Raises one task's forge read budget above the default 100 calls. Zero keeps the default of 100; the byte ceiling is unchanged."`
 	// DryRun makes every write tool report what it would do and write
 	// nothing, and submits no close row.
-	DryRun bool `yaml:"dry_run" since:"2026.12.1"`
+	DryRun bool `yaml:"dry_run" since:"2026.12.1" doc:"Makes every issue-write tool report what it would do without writing anything, and submits no close proposal."`
 }
 
 // MaxGroomingCap bounds each per-run cap, so a typo cannot lift one.

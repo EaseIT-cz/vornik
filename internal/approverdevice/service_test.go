@@ -20,6 +20,7 @@ type pushed struct{ subject, body string }
 type fixture struct {
 	svc    *Service
 	repo   persistence.ApproverDeviceRepository
+	db     persistence.DBTX
 	now    time.Time
 	mu     sync.Mutex
 	pushes []pushed
@@ -35,7 +36,7 @@ func (f *fixture) advance(d time.Duration) {
 func newFixture(t *testing.T, opts ...Option) *fixture {
 	t.Helper()
 	db := sqlitetest.File(t, "ad.db")
-	f := &fixture{repo: sqlite.NewApproverDeviceRepository(db.DB), now: time.Date(2026, 10, 2, 9, 0, 0, 0, time.UTC)}
+	f := &fixture{repo: sqlite.NewApproverDeviceRepository(db.DB), db: db.DB, now: time.Date(2026, 10, 2, 9, 0, 0, 0, time.UTC)}
 	base := []Option{
 		WithClock(f.clock),
 		WithOrigin("https://vornik.example/"),

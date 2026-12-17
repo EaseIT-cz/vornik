@@ -81,15 +81,15 @@ type Notice struct {
 type Config struct {
 	// Text overrides DefaultText. Must contain a %s for the URL, or the URL
 	// is appended. Empty means "use the compiled default".
-	Text string `yaml:"text" json:"text"`
+	Text string `yaml:"text" json:"text" doc:"Replaces the built-in AI-interaction notice shown in conversations (EU AI Act Art 50(1)). Put %s where the notice URL goes, or the URL is appended. Empty uses the built-in text; a blank text is refused, since the notice cannot be switched off."`
 
 	// PublicationText overrides DefaultPublicationText for surfaces this
 	// system authors rather than converses on. Must contain a %s for the URL,
 	// or the URL is appended. Empty means "use the compiled default".
-	PublicationText string `yaml:"publication_text" json:"publication_text"`
+	PublicationText string `yaml:"publication_text" json:"publication_text" doc:"Replaces the built-in AI notice on content the system publishes rather than converses on, such as a pull-request comment. Put %s where the notice URL goes, or the URL is appended. Empty uses the built-in text; a blank text is refused, since the notice cannot be switched off."`
 
 	// URL overrides DefaultURL. Empty means "use the compiled default".
-	URL string `yaml:"url" json:"url"`
+	URL string `yaml:"url" json:"url" doc:"The page the AI notice links to. Empty uses https://docs.vornik.io/ai-transparency."`
 }
 
 // ErrBlankDisclosureText rejects a whitespace-only text override. Without

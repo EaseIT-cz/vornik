@@ -106,6 +106,7 @@ func TestTemplateDriftPointer_RegistryNamesMatchWhatTheChecksEmit(t *testing.T) 
 		"checkWorkflowSwarmCompat":   h.checkWorkflowSwarmCompat().Name,
 		"checkDispatcherRole":        h.checkDispatcherRole(false).Name,
 		"checkRoleLibrary":           h.checkRoleLibrary().Name,
+		"checkRoleOutputCap":         h.checkRoleOutputCap().Name,
 	}
 	for method, name := range doctorCheckConfigPointer {
 		if name == "" {

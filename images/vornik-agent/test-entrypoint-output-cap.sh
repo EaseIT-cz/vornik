@@ -167,6 +167,35 @@ expect "repeated caps: bounded at 3 calls (2 nudges), got $(calls_of "$d")" eq "
 expect "repeated caps: usage.output_cap_hits=3" eq "$(rfield "$d" '.usage.output_cap_hits // 0')" 3
 rm -rf "$d"
 
+# --- 4b. The failure names the model, the fallback and the cap's source ------
+# GitHub #1074: a role's fallback (a reasoning model) ran under a cap sized
+# for nothing in particular, and the failure blamed the role's maxTokens,
+# which was not set. It must name the model, that it was the fallback, the
+# cap and the setting behind it.
+d="$(mktemp -d)"
+r_capped > "$d/resp-1.json"
+VORNIK_LLM_ROLE_FALLBACK=1 VORNIK_LLM_MAX_TOKENS_SOURCE="runtime.agent_llm.max_tokens" run_case "$d"
+msg="$(rfield "$d" '.message // ""')"
+case "$msg" in
+  *"ran model stub-model, the role's fallback"*"under max_tokens $MAXT, set by runtime.agent_llm.max_tokens;"*"model_limits.<model>.max_tokens"*)
+    ok "fallback cap: names the model, the fallback, the cap, its source and model_limits" ;;
+  *) bad "fallback cap: the failure does not name model, fallback, cap and source: $msg" ;;
+esac
+rm -rf "$d"
+d="$(mktemp -d)"
+r_capped > "$d/resp-1.json"
+run_case "$d"
+msg="$(rfield "$d" '.message // ""')"
+case "$msg" in
+  *"the role's fallback"*) bad "primary cap: claims a fallback: $msg" ;;
+  *) ok "primary cap: does not claim a fallback" ;;
+esac
+case "$msg" in
+  *"set by the agent's default (8192)"*) ok "primary cap: an unset source reads as the agent's default" ;;
+  *) bad "primary cap: an unset source is not named as the agent's default: $msg" ;;
+esac
+rm -rf "$d"
+
 # --- 5. Control: an ordinary answer under the cap is untouched ---------------
 d="$(mktemp -d)"
 r_call c1 file_write "$(write_args artifacts/out/findings.md 'ok')" tool_calls 100 > "$d/resp-1.json"

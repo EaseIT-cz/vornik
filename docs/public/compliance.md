@@ -1,6 +1,6 @@
 # Compliance status
 
-**Last updated:** 5 December 2026
+**Last updated:** 16 December 2026
 
 Where Vornik stands on the EU AI Act and GDPR, including what is not done.
 
@@ -102,7 +102,12 @@ such a deployment.
   turn it on and choose the windows, starting from a recommended profile.
   Once it is on, a class with no window of its own is pruned on its
   compiled default, which `vornikctl doctor` lists. The doctor warns while
-  personal data is kept indefinitely.
+  personal data is kept indefinitely. With the sweeper on, the push
+  addresses and bearer tokens an assistant registers are deleted 7 days
+  after no push can use them, and the event notices assistants subscribe
+  to are kept 7 days; neither has a setting. A memory note expires after
+  30 days unless the call or its key sets a longer life, at most 3,650
+  days.
 - **Breach handling.** A breach ledger (`vornikctl incident`): the 72-hour
   clock runs from awareness; the authority and data-subject thresholds are
   asked separately. PostgreSQL only; SQLite: not yet.
@@ -152,4 +157,4 @@ was sent.
 Security issues: [security](security.md). Compliance and data protection:
 **enterprise@vornik.io**.
 
-<!-- summary-reviewed-through: 2026.12.3 -->
+<!-- summary-reviewed-through: 2026.12.4 -->

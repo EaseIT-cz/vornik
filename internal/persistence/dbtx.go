@@ -59,3 +59,21 @@ func BeginTx(ctx context.Context, db DBTX, opts *sql.TxOptions) (tx Tx, ok bool,
 		return nil, false, nil
 	}
 }
+
+// RunInTx runs fn in a transaction on db and commits it when fn succeeds.
+// When db is already a transaction (BeginTx's ok=false), fn runs on db and
+// the outer caller owns commit and rollback.
+func RunInTx(ctx context.Context, db DBTX, fn func(DBTX) error) error {
+	tx, owns, err := BeginTx(ctx, db, nil)
+	if err != nil {
+		return err
+	}
+	if !owns {
+		return fn(db)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}

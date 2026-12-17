@@ -380,8 +380,9 @@ func companionToolDefs() []mcpToolDef {
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"limit":  map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "default": 20},
-					"status": map[string]any{"type": "string", "description": "Optional filter: QUEUED, RUNNING, COMPLETED, FAILED, CANCELLED."},
+					"limit":     map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "default": 20},
+					"status":    map[string]any{"type": "string", "description": "Optional filter: QUEUED, RUNNING, COMPLETED, FAILED, CANCELLED."},
+					"task_type": map[string]any{"type": "string", "maxLength": companionListTaskTypeMaxLen, "description": "Optional, when the daemon advertises companion-list-task-type: list only THIS key's tasks with exactly this task_type, in any project, with no date window (limit is ignored; at most 1000, the newest, with truncated: true when there are more). An empty answer means no such task. Give each run its own task_type to find it again. Not with project."},
 					"project": map[string]any{"type": "string", "description": "Optional. An agent-admin key: " +
 						agentadmin.ProjectRefRule + " Any other key: only its own project. \"*\" lists every project this key can see. Omit for this key's project."},
 				},
@@ -396,7 +397,9 @@ func companionToolDefs() []mcpToolDef {
 			Name: "whoami",
 			Description: "Return this companion key's identity and RAG-scope context: project_id, client_kind, " +
 				"session_label, database (the database this daemon writes to, so a destructive tool can verify " +
-				"its target rather than trust a typed name), and default_repo_scope (the repo_scope " +
+				"its target rather than trust a typed name), instance_role (production, test or dev, as the " +
+				"operator configured it, or unspecified: trust it over the names of the database, project or " +
+				"host, and when it is unspecified do not infer a role from those names), and default_repo_scope (the repo_scope " +
 				"recall/remember/recent_memory/delegate fall " +
 				"back to when a call omits repo_scope). Pass repo_scope to preview the effective_repo_scope a call " +
 				"with that argument would resolve to. Scope is resolved per-call, not held as session state, so this " +
@@ -481,7 +484,7 @@ func companionToolDefs() []mcpToolDef {
 				"(secret_scan + dedup + min_content + ...). Default class is companion_note (30-day TTL); pass " +
 				"`class` (e.g. \"spec\", \"decision\", \"diagnostic\") and `ttl_days` to override per deposit. " +
 				"The class is a label: whatever it is, a deposit lands unverified, at companion confidence (at most 0.3), " +
-				"with a finite expiry (the class TTL, else 30 days, unless ttl_days). A companion note never becomes " +
+				"with a finite expiry (the class TTL, else 30 days, unless ttl_days or the key's default expiry). A companion note never becomes " +
 				"verified or the design record by itself; ingest a design as a document through a workflow instead. " +
 				"Content cap: 64 KiB per call — larger payloads should be uploaded as an artifact and ingested " +
 				"through the agent path (or via the companion-rag-ingest workflow).",
@@ -497,7 +500,7 @@ func companionToolDefs() []mcpToolDef {
 					"ttl_days": map[string]any{
 						"type":        "integer",
 						"minimum":     1,
-						"description": "Optional per-deposit TTL override in days. <= 0 / unset uses the class-policy default (companion_note = 30 days; spec / decision typically much longer). If this deposit reinstates a forgotten Hermes-mirrored note, that note keeps its TTL span (its current expires_at - created_at), restarted from now, and ttl_days is ignored.",
+						"description": "Optional per-deposit TTL override in days. Unset uses the key's default expiry when it has one, else the class-policy default (companion_note = 30 days; spec / decision typically much longer). If this deposit reinstates a forgotten Hermes-mirrored note, that note keeps its TTL span (its current expires_at - created_at), restarted from now, and ttl_days is ignored.",
 					},
 					"event_time": map[string]any{
 						"type":        "string",
@@ -718,7 +721,7 @@ func companionToolDefs() []mcpToolDef {
 				"required": []any{"id", "global"},
 			},
 		},
-	}, append(diagToolDefs(), artifactToolDefs()...)...)
+	}, append(append(append(diagToolDefs(), artifactToolDefs()...), companionReplyToolDef()), companionSubscriptionToolDefs()...)...)
 }
 
 // handleCompanionToolCall dispatches tools/call to the matching
@@ -855,6 +858,12 @@ func (s *Server) handleCompanionToolCall(w http.ResponseWriter, r *http.Request,
 		result, toolErr = s.companionToolDoctor(ctx, key)
 	case "cancel":
 		result, toolErr = s.companionToolCancel(ctx, key, params.Arguments)
+	case "reply":
+		result, toolErr = s.companionToolReply(ctx, key, params.Arguments)
+	case "subscribe":
+		result, toolErr = s.companionToolSubscribe(ctx, key, params.Arguments)
+	case "unsubscribe":
+		result, toolErr = s.companionToolUnsubscribe(ctx, key, params.Arguments)
 	case "list":
 		result, toolErr = s.companionToolList(ctx, key, params.Arguments)
 	case "catalog":
@@ -1579,6 +1588,13 @@ func (s *Server) companionToolStatus(ctx context.Context, key *persistence.APIKe
 	} else if task.LastError != nil && *task.LastError != "" {
 		out["last_error"] = s.scrubbedErrorText(*task.LastError) // GitHub #466 D3
 	}
+	// GitHub #1114 part 2: the open question, never in the broker view (its
+	// text is task content; broker design §5.2).
+	if !broker {
+		if q := s.companionOpenQuestion(ctx, task); q != nil {
+			out["open_question"] = q
+		}
+	}
 	// GitHub #302: why a QUEUED task is held (both views, closed fields).
 	s.addPauseView(ctx, task, out)
 	b, _ := json.MarshalIndent(out, "", "  ")
@@ -1909,7 +1925,16 @@ type listArgs struct {
 	// may name any project of its namespace (agentadmin.ProjectRefRule), any
 	// other key only its own. Empty is the key's own project.
 	Project string `json:"project"`
+	// TaskType finds this key's own tasks by task_type (GitHub #1110).
+	TaskType string `json:"task_type"`
 }
+
+// companionListTaskTypeMax caps list {task_type} (GitHub #1110): the query
+// asks for one more row, and the answer says truncated when it came back.
+const (
+	companionListTaskTypeMax    = 1000
+	companionListTaskTypeMaxLen = 200
+)
 
 func (s *Server) companionToolList(ctx context.Context, key *persistence.APIKey, raw json.RawMessage) (string, error) {
 	if s.taskRepo == nil {
@@ -1921,6 +1946,9 @@ func (s *Server) companionToolList(ctx context.Context, key *persistence.APIKey,
 	}
 	if args.Limit <= 0 || args.Limit > 100 {
 		args.Limit = 20
+	}
+	if tt := strings.TrimSpace(args.TaskType); tt != "" {
+		return s.companionListByTaskType(ctx, key, tt, args)
 	}
 
 	filter := persistence.TaskFilter{PageSize: args.Limit}
@@ -1973,9 +2001,79 @@ func (s *Server) companionToolList(ctx context.Context, key *persistence.APIKey,
 			"status":     string(t.Status),
 			"workflow":   derefString(t.WorkflowID),
 			"created_at": t.CreatedAt.UTC().Format(time.RFC3339),
+			"task_type":  payloadTaskType(t.Payload),
 		})
 	}
 	return companionListJSON(projectID, rows), nil
+}
+
+// companionListByTaskType answers list {task_type} (GitHub #1110; LLD 21,
+// Amendment 2026-12-15): this key's own COMPANION tasks whose payload
+// taskType is exactly tt, in any project, with no date window. limit is
+// ignored; the answer keeps the newest companionListTaskTypeMax rows.
+func (s *Server) companionListByTaskType(ctx context.Context, key *persistence.APIKey, tt string, args listArgs) (string, error) {
+	if len(tt) > companionListTaskTypeMaxLen {
+		return "", fmt.Errorf("list: task_type is longer than %d characters", companionListTaskTypeMaxLen)
+	}
+	if strings.TrimSpace(args.Project) != "" {
+		return "", errors.New("list: task_type lists this key's tasks in every project; drop project")
+	}
+	source := persistence.TaskCreationSourceCompanion
+	filter := persistence.TaskFilter{
+		CreatedByAPIKeyID: &key.ID,
+		CreationSource:    &source,
+		TaskType:          &tt,
+		PageSize:          companionListTaskTypeMax + 1,
+	}
+	if args.Status != "" {
+		st := persistence.TaskStatus(strings.ToUpper(strings.TrimSpace(args.Status)))
+		filter.Status = &st
+	}
+	tasks, err := s.taskRepo.List(ctx, filter)
+	if err != nil {
+		return "", fmt.Errorf("list: %w", err)
+	}
+	truncated := len(tasks) > companionListTaskTypeMax
+	if truncated {
+		tasks = tasks[:companionListTaskTypeMax]
+	}
+	rows := make([]map[string]any, 0, len(tasks))
+	for _, t := range tasks {
+		if t == nil {
+			continue
+		}
+		rows = append(rows, map[string]any{
+			"task_id":    t.ID,
+			"status":     string(t.Status),
+			"workflow":   derefString(t.WorkflowID),
+			"created_at": t.CreatedAt.UTC().Format(time.RFC3339),
+			"task_type":  payloadTaskType(t.Payload),
+		})
+	}
+	b, _ := json.MarshalIndent(map[string]any{
+		"project":   nil,
+		"scope":     "key",
+		"tasks":     rows,
+		"total":     len(rows),
+		"truncated": truncated,
+	}, "", "  ")
+	return string(b), nil
+}
+
+// payloadTaskType is a task's task_type: the payload's top-level taskType
+// when it is a string, else nil, so a row that shows a task_type is one
+// list {task_type} finds (GitHub #1110).
+func payloadTaskType(payload []byte) any {
+	var p struct {
+		TaskType any `json:"taskType"`
+	}
+	if json.Unmarshal(payload, &p) != nil {
+		return nil
+	}
+	if s, ok := p.TaskType.(string); ok {
+		return s
+	}
+	return nil
 }
 
 // companionListAllProjects is list's "every project this key covers" value
@@ -2163,6 +2261,9 @@ func (s *Server) catalogEntry(ctx context.Context, projectID string, projectSwar
 			entry["input_schema"] = wf.Broker.InputSchema
 			entry["egress_schema"] = wf.Broker.Egress.Schema
 			entry["egress_provenance"] = wf.Broker.Egress.EffectiveProvenance()
+			if wf.Broker.Egress.ExpectsReply {
+				entry["expects_reply"] = true // GitHub #1126
+			}
 			if proposes := brokerProposesCatalog(wf); proposes != nil {
 				entry["proposes"] = proposes
 			}
@@ -2354,7 +2455,7 @@ func (s *Server) companionToolWhoami(ctx context.Context, key *persistence.APIKe
 		return "", err
 	}
 	if s.isBrokerProjectKey(key) {
-		return brokerWhoami(key), nil
+		return s.brokerWhoami(ctx, key), nil
 	}
 	out := map[string]any{
 		"project_id":           key.ProjectID,
@@ -2371,6 +2472,7 @@ func (s *Server) companionToolWhoami(ctx context.Context, key *persistence.APIKe
 	if s.databaseName != "" {
 		out["database"] = s.databaseName
 	}
+	out["instance_role"] = s.instanceRole()
 	// Embedding readiness for THIS key's project: the fraction of its chunks that
 	// are semantically searchable, plus the raw counts.
 	//
@@ -2439,8 +2541,24 @@ func (s *Server) companionToolWhoami(ctx context.Context, key *persistence.APIKe
 	if key.BudgetCapUSD != nil {
 		out["budget_cap_usd"] = *key.BudgetCapUSD
 	}
+	s.addKeySpend(ctx, key, out) // GitHub #1125
+	if v := s.companionSubscriptionView(ctx, key); v != nil {
+		out["subscription"] = v // GitHub #1115: never the token
+	}
 	b, _ := json.MarshalIndent(out, "", "  ")
 	return string(b), nil
+}
+
+// instanceRole is the operator-set instance_role for whoami, or
+// "unspecified" (GitHub #1045). Always a value, never omitted: an absent
+// field sent the model back to guessing from the database name (a
+// production database can carry "test" in its name). Never inferred.
+// Reads the boot-time s.config, so a change takes a restart.
+func (s *Server) instanceRole() string {
+	if s.config == nil || s.config.InstanceRole == "" {
+		return "unspecified"
+	}
+	return s.config.InstanceRole
 }
 
 // derefString returns "" when the pointer is nil, the pointee

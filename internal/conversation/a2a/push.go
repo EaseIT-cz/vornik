@@ -137,8 +137,10 @@ func (p *PushNotifier) push(ctx context.Context, task *persistence.Task, state s
 	}
 	// A companion-created task's config is served by the companion push
 	// outbox, in its own envelope (broker write-actions design §7a): one
-	// config, one pusher.
-	if task.CreationSource == persistence.TaskCreationSourceCompanion {
+	// config, one pusher. So is a SCHEDULED task's (a schedule's target, or
+	// one an A2A caller set on a reminder's task; #1114 part 3, change 5).
+	if task.CreationSource == persistence.TaskCreationSourceCompanion ||
+		task.CreationSource == persistence.TaskCreationSourceScheduled {
 		return
 	}
 	cfg, err := p.repo.Get(ctx, task.ID)

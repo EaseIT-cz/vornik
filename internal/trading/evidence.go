@@ -15,13 +15,13 @@ import (
 // proves calls with named arguments happened and that carried numbers equal
 // tool outputs, not that the agent reasoned about them.
 type AnalysisEvidence struct {
-	Enabled bool `yaml:"enabled" json:"enabled"`
+	Enabled bool `yaml:"enabled" json:"enabled" internal:"Part of the trading feature, which is withheld from the public documentation."`
 	// MinDailyBars is what a get_historical_bars fallback must return for a
 	// symbol to count as examined when no scorecard call covered it.
-	MinDailyBars int `yaml:"min_daily_bars" json:"min_daily_bars"`
+	MinDailyBars int `yaml:"min_daily_bars" json:"min_daily_bars" internal:"Part of the trading feature, which is withheld from the public documentation."`
 	// BenchmarkSymbols are examined every tick alongside held and entry-
 	// universe symbols (the regime benchmark, SPY for ibkr-trader).
-	BenchmarkSymbols []string `yaml:"benchmark_symbols" json:"benchmark_symbols"`
+	BenchmarkSymbols []string `yaml:"benchmark_symbols" json:"benchmark_symbols" internal:"Part of the trading feature, which is withheld from the public documentation."`
 }
 
 // Validate rejects settings that would turn the gate into a no-op silently.

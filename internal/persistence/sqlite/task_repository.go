@@ -121,6 +121,11 @@ func (r *TaskRepository) Create(ctx context.Context, task *persistence.Task) err
 		task.ChatTurnID, task.BudgetUSD, task.CreatedByAPIKeyID, task.CreatedByActor,
 		nullableGoalOrigin(task.GoalOrigin),
 	)
+	if err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed") {
+		// A second task with the same (project, idempotency key) or id: the
+		// typed error Postgres returns too (GitHub #1122).
+		return persistence.ErrDuplicateKey
+	}
 	return err
 }
 
@@ -207,7 +212,10 @@ func (r *TaskRepository) update(ctx context.Context, task *persistence.Task, all
 		sqliteTime(task.UpdatedAt),
 		task.ID,
 	}
-	res, err := r.db.ExecContext(ctx, `
+	// A move into a status that has events writes them in the same
+	// transaction (#1115 C.3, C.4).
+	return r.transitionTask(ctx, task.ID, task.Status, func(x DBTX) (bool, error) {
+		return rowsChanged(x.ExecContext(ctx, `
 		UPDATE tasks
 		SET project_id = ?,
 		    workflow_id = ?,
@@ -242,15 +250,14 @@ func (r *TaskRepository) update(ctx context.Context, task *persistence.Task, all
 		    -- testing the column would ask what the task WAS, not what it
 		    -- is becoming.
 		    failed_at = CASE WHEN ? = 'FAILED' THEN COALESCE(failed_at, ?) ELSE NULL END
-		WHERE id = ?`+guard, append(args, guardArgs...)...)
-	if err != nil {
-		return false, err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, err
-	}
-	return n > 0, nil
+		WHERE id = ?`+guard, append(args, guardArgs...)...))
+	})
+}
+
+// rowsChanged reports whether an UPDATE changed a row.
+func rowsChanged(res sql.Result, err error) (bool, error) {
+	n, err := rowsAffected(res, err)
+	return n > 0, err
 }
 
 // Delete removes a task by ID. No error on missing rows.
@@ -338,6 +345,16 @@ func appendTaskFilterWhere(b *strings.Builder, args []any, filter persistence.Ta
 	if filter.CreatedSince != nil {
 		b.WriteString(" AND created_at >= ?")
 		args = append(args, sqliteTime(*filter.CreatedSince))
+	}
+	// #1110: json_valid first, since json_extract fails on malformed text;
+	// json_type keeps a number from matching its text form.
+	if filter.TaskType != nil {
+		b.WriteString(" AND json_valid(payload) AND json_type(payload, '$.taskType') = 'text' AND json_extract(payload, '$.taskType') = ?")
+		args = append(args, *filter.TaskType)
+	}
+	if filter.CreationSource != nil {
+		b.WriteString(" AND creation_source = ?")
+		args = append(args, string(*filter.CreationSource))
 	}
 	return args
 }
@@ -473,33 +490,28 @@ func (r *TaskRepository) UpdateStatus(ctx context.Context, id string, status per
 	// failed_at rides along with the status write, as it does in
 	// TransitionConditional: the dashboard's recency card is only as honest as
 	// the least-careful path into FAILED.
-	if status == persistence.TaskStatusFailed {
-		_, err := r.db.ExecContext(ctx,
-			`UPDATE tasks SET status = ?, updated_at = ?, failed_at = ?`+leaseClear+` WHERE id = ?`,
-			string(status), now, now, id)
-		return err
-	}
-	_, err := r.db.ExecContext(ctx,
-		`UPDATE tasks SET status = ?, updated_at = ?`+leaseClear+` WHERE id = ?`,
-		string(status), now, id)
+	_, err := r.transitionTask(ctx, id, status, func(x DBTX) (bool, error) {
+		if status == persistence.TaskStatusFailed {
+			return rowsChanged(x.ExecContext(ctx,
+				`UPDATE tasks SET status = ?, updated_at = ?, failed_at = ?`+leaseClear+` WHERE id = ?`,
+				string(status), now, now, id))
+		}
+		return rowsChanged(x.ExecContext(ctx,
+			`UPDATE tasks SET status = ?, updated_at = ?`+leaseClear+` WHERE id = ?`,
+			string(status), now, id))
+	})
 	return err
 }
 
 // TransitionToCancelled is the atomic conditional CANCELLED transition.
 func (r *TaskRepository) TransitionToCancelled(ctx context.Context, id string) (bool, error) {
-	res, err := r.db.ExecContext(ctx, `
+	return r.transitionTask(ctx, id, persistence.TaskStatusCancelled, func(x DBTX) (bool, error) {
+		return rowsChanged(x.ExecContext(ctx, `
 		UPDATE tasks SET status = 'CANCELLED', updated_at = ?`+persistence.TaskLeaseClearSQL+`
 		WHERE id = ?
 		  AND status IN ('QUEUED','LEASED','RUNNING','PENDING','PAUSED')`,
-		sqliteTime(time.Now().UTC()), id)
-	if err != nil {
-		return false, err
-	}
-	rows, err := res.RowsAffected()
-	if err != nil {
-		return false, err
-	}
-	return rows > 0, nil
+			sqliteTime(time.Now().UTC()), id))
+	})
 }
 
 // TransitionConditional atomically updates a task's status only
@@ -584,15 +596,9 @@ func (r *TaskRepository) TransitionConditional(
 		WHERE status IN (%s) AND id = ?`,
 		strings.Join(sets, ", "), strings.Join(placeholders, ","))
 
-	res, err := r.db.ExecContext(ctx, query, args...)
-	if err != nil {
-		return false, err
-	}
-	rows, err := res.RowsAffected()
-	if err != nil {
-		return false, err
-	}
-	return rows > 0, nil
+	return r.transitionTask(ctx, id, to, func(x DBTX) (bool, error) {
+		return rowsChanged(x.ExecContext(ctx, query, args...))
+	})
 }
 
 // RequeueTerminalTask atomically resets a terminal/PENDING task to
@@ -870,7 +876,8 @@ func (r *TaskRepository) ReleaseLease(ctx context.Context, taskID, leaseID strin
 		classArg = nil
 	}
 
-	_, err := r.db.ExecContext(ctx, `
+	changed, err := r.transitionTask(ctx, taskID, newStatus, func(x DBTX) (bool, error) {
+		return rowsChanged(x.ExecContext(ctx, `
 		UPDATE tasks
 		SET status = ?,
 		    lease_id = NULL,
@@ -884,9 +891,19 @@ func (r *TaskRepository) ReleaseLease(ctx context.Context, taskID, leaseID strin
 		    updated_at = ?
 		WHERE id = ?
 		  AND lease_id = ?`,
-		string(newStatus), attemptArg, maxAttemptsArg, errArg, opts.KeepErrorClass, classArg, classArg,
-		sqliteTime(time.Now().UTC()), taskID, leaseID)
-	return err
+			string(newStatus), attemptArg, maxAttemptsArg, errArg, opts.KeepErrorClass, classArg, classArg,
+			sqliteTime(time.Now().UTC()), taskID, leaseID))
+	})
+	if err != nil {
+		return err
+	}
+	// 0 rows means the lease moved before this release (recovery re-leased
+	// the task, a cancel cleared it, an earlier release landed). It returned
+	// nil until GitHub #1066, the same as a release that landed.
+	if !changed {
+		return persistence.ErrLeaseNotFound
+	}
+	return nil
 }
 
 // FindExpiredLeases returns tasks whose leases have expired.

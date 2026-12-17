@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"vornik.io/vornik/internal/mcpauth"
+
 	"vornik.io/vornik/internal/aimark"
 	"vornik.io/vornik/internal/benchlearning"
 	"vornik.io/vornik/internal/modelcheck"
@@ -1597,6 +1599,16 @@ type Server struct {
 	// Nil → scheduler picks up on its next periodic poll, which is
 	// fine for correctness but slower for responsiveness.
 	rescheduler Rescheduler
+	// replyBeforeWrite1114 is a test seam: it runs between reply's checks
+	// and its write, so a test can lose the race deterministically
+	// (GitHub #1114 part 2). Nil in production.
+	replyBeforeWrite1114 func()
+	// companionSubscriber backs subscribe and unsubscribe (GitHub #1115
+	// stage 3); nil while the push loop does not run.
+	companionSubscriber CompanionSubscriber
+	// scheduleSecrets resolves a schedule's push token at fire (GitHub
+	// #1114 part 3); nil: every target registers without a bearer.
+	scheduleSecrets func() mcpauth.SecretSource
 
 	// secretsDetector + secretsActions back the Phase 2 webhook
 	// payload Block-mode scan. Default action for CheckpointWebhook

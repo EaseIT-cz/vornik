@@ -14,12 +14,12 @@ import (
 // inputs (agent-administered design part 24 §24.3, GitHub #920).
 type BrokerHandOver struct {
 	// Workflow is the target workflow's full ID (ns--project--slug).
-	Workflow string `yaml:"workflow" json:"workflow"`
+	Workflow string `yaml:"workflow" json:"workflow" doc:"The full ID of the target workflow in ns--project--slug form."`
 	// Documents maps a target document property to an artifacts/out/ path
 	// among this workflow's harvested outputs.
-	Documents map[string]string `yaml:"documents,omitempty" json:"documents,omitempty"`
+	Documents map[string]string `yaml:"documents,omitempty" json:"documents,omitempty" doc:"Maps each target document property to an artifacts/out path among this workflow's harvested outputs."`
 	// Inputs are fixed values for the target's other inputs.
-	Inputs map[string]any `yaml:"inputs,omitempty" json:"inputs,omitempty"`
+	Inputs map[string]any `yaml:"inputs,omitempty" json:"inputs,omitempty" doc:"Supplies fixed values for the target workflow's other inputs."`
 }
 
 // HandOverMaxDepth is the deepest a chain of hand-overs may go: a delegated

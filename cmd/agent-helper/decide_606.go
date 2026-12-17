@@ -152,7 +152,12 @@ func decideAll(spec DecideSpec) (decide.Decision, []byte, error) {
 			d.Candidates = append(d.Candidates, o)
 			continue
 		}
-		patch, _ := os.ReadFile(c.Path)
+		patch, overCap := readCandidatePatch(c.Path)
+		if overCap {
+			o.Exit = patchOverCapNote
+			d.Candidates = append(d.Candidates, o)
+			continue
+		}
 		patches[i] = patch
 		o.ChangedLines = decide.ChangedLines(patch)
 		if f, bad := decide.Tampered(decide.ChangedFiles(patch), spec.Protected, spec.Command); bad {
@@ -310,6 +315,32 @@ func candidateEnv(env []string) []string {
 		}
 	}
 	return out
+}
+
+// decidePatchReadCap bounds a candidate's patch read by the decider
+// (GitHub #1108 item 3); a larger patch is not run.
+const decidePatchReadCap = 4 << 20
+
+// patchOverCapNote is the record's reason for a patch over the read cap.
+var patchOverCapNote = fmt.Sprintf("the patch is over the %d-byte cap, so it was not run", decidePatchReadCap)
+
+// readCandidatePatch reads at most decidePatchReadCap bytes of a candidate's
+// patch. overCap is true when the file is larger; a missing or unreadable
+// file reads as empty, as before (no candidate).
+func readCandidatePatch(path string) (patch []byte, overCap bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, false
+	}
+	defer func() { _ = f.Close() }()
+	b, err := io.ReadAll(io.LimitReader(f, decidePatchReadCap+1))
+	if err != nil {
+		return nil, false
+	}
+	if len(b) > decidePatchReadCap {
+		return nil, true
+	}
+	return b, false
 }
 
 // candidatePatchCap bounds a losing candidate's patch saved for escalation.

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"vornik.io/vornik/internal/companiontools"
+
 	"vornik.io/vornik/internal/apikey"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/registry"
@@ -101,6 +103,13 @@ type companionGrantRequest struct {
 	// the shape of a front agent's MEMORY key (broker design §8). CLI flag:
 	// --no-delegate.
 	DelegateDisabled bool `json:"delegateDisabled,omitempty"`
+	// AllowedTools is the key's tool allowlist (GitHub #1112; LLD 26 §6).
+	// nil is no list. CLI flag: --tools.
+	AllowedTools []string `json:"allowedTools,omitempty"`
+	// RememberDefaultTTLDays is the expiry, in days, remember uses when a
+	// call passes no ttl_days (GitHub #1109); 0 keeps the class default.
+	// CLI flag: --remember-ttl-days.
+	RememberDefaultTTLDays int `json:"rememberDefaultTtlDays,omitempty"`
 	// AgentAdmin mints the agent admin key of Namespace (agent-administered
 	// Vornik design §5). ProjectID is ignored: the key is bound to the
 	// namespace's home project, which the grant creates.
@@ -130,8 +139,11 @@ type companionGrantResponse struct {
 	SkillAdmin       bool       `json:"skillAdmin,omitempty"`
 	DefaultRepoScope string     `json:"defaultRepoScope,omitempty"`
 	DelegateDisabled bool       `json:"delegateDisabled,omitempty"`
+	AllowedTools     []string   `json:"allowedTools,omitempty"`
 	AgentAdmin       bool       `json:"agentAdmin,omitempty"`
 	Namespace        string     `json:"namespace,omitempty"`
+	// RememberDefaultTTLDays echoes the key's default remember expiry (#1109).
+	RememberDefaultTTLDays int `json:"rememberDefaultTtlDays,omitempty"`
 }
 
 // CompanionGrant handles POST /api/v1/companion/grant. Mints a
@@ -185,6 +197,12 @@ func (s *Server) CompanionGrant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.DefaultRepoScope = scope
+	// GitHub #1109: the same 0 to 3650 bound remember puts on ttl_days.
+	if req.RememberDefaultTTLDays < 0 || req.RememberDefaultTTLDays > rememberMaxTTLDays {
+		respondError(w, http.StatusBadRequest, "VALIDATION_ERROR",
+			fmt.Sprintf("rememberDefaultTtlDays must be between 0 and %d", rememberMaxTTLDays))
+		return
+	}
 
 	// Client kind first — cheap check, narrows further validation
 	// to known shapes.
@@ -237,6 +255,10 @@ func (s *Server) CompanionGrant(w http.ResponseWriter, r *http.Request) {
 	// missing entirely means "no workflow filter, project default
 	// applies". Each non-empty entry must resolve in the registry
 	// so an operator typo doesn't produce a dead key.
+	if err := companiontools.ValidateList(req.AllowedTools); err != nil {
+		respondError(w, http.StatusBadRequest, "VALIDATION_ERROR", "allowedTools: "+err.Error())
+		return
+	}
 	if req.AllowedWorkflows != nil {
 		if len(req.AllowedWorkflows) == 0 {
 			respondError(w, http.StatusBadRequest, "VALIDATION_ERROR",
@@ -307,25 +329,27 @@ func (s *Server) CompanionGrant(w http.ResponseWriter, r *http.Request) {
 	// back what it proposed); skill_admin is independent.
 	skillRead := req.SkillRead || req.SkillWrite
 	row := &persistence.APIKey{
-		ID:               persistence.GenerateID("akey"),
-		ProjectID:        req.ProjectID,
-		Name:             name,
-		KeyHash:          apikey.Hash(secret),
-		KeyPrefix:        apikey.DisplayPrefix(secret),
-		CreatedAt:        now,
-		ExpiresAt:        req.ExpiresAt,
-		CreatedBy:        callerForAudit(r),
-		AllowedWorkflows: req.AllowedWorkflows,
-		BudgetCapUSD:     req.BudgetCapUSD,
-		ClientKind:       req.ClientKind,
-		SessionLabel:     req.SessionLabel,
-		DefaultRepoScope: req.DefaultRepoScope,
-		MemoryRead:       memoryRead,
-		MemoryWrite:      req.MemoryWrite,
-		SkillRead:        skillRead,
-		SkillWrite:       req.SkillWrite,
-		SkillAdmin:       req.SkillAdmin,
-		DelegateDisabled: req.DelegateDisabled,
+		ID:                     persistence.GenerateID("akey"),
+		ProjectID:              req.ProjectID,
+		Name:                   name,
+		KeyHash:                apikey.Hash(secret),
+		KeyPrefix:              apikey.DisplayPrefix(secret),
+		CreatedAt:              now,
+		ExpiresAt:              req.ExpiresAt,
+		CreatedBy:              callerForAudit(r),
+		AllowedWorkflows:       req.AllowedWorkflows,
+		BudgetCapUSD:           req.BudgetCapUSD,
+		ClientKind:             req.ClientKind,
+		SessionLabel:           req.SessionLabel,
+		DefaultRepoScope:       req.DefaultRepoScope,
+		MemoryRead:             memoryRead,
+		MemoryWrite:            req.MemoryWrite,
+		SkillRead:              skillRead,
+		SkillWrite:             req.SkillWrite,
+		SkillAdmin:             req.SkillAdmin,
+		DelegateDisabled:       req.DelegateDisabled,
+		AllowedTools:           req.AllowedTools,
+		RememberDefaultTTLDays: req.RememberDefaultTTLDays,
 	}
 	if err := s.apiKeyRepo.Create(r.Context(), row); err != nil {
 		s.logger.Warn().Err(err).
@@ -338,23 +362,25 @@ func (s *Server) CompanionGrant(w http.ResponseWriter, r *http.Request) {
 	}
 
 	respondJSON(w, http.StatusCreated, companionGrantResponse{
-		ID:               row.ID,
-		ProjectID:        row.ProjectID,
-		SessionLabel:     row.SessionLabel,
-		ClientKind:       row.ClientKind,
-		Secret:           secret,
-		KeyPrefix:        row.KeyPrefix,
-		AllowedWorkflows: row.AllowedWorkflows,
-		BudgetCapUSD:     row.BudgetCapUSD,
-		CreatedAt:        row.CreatedAt,
-		ExpiresAt:        row.ExpiresAt,
-		MemoryRead:       row.MemoryRead,
-		MemoryWrite:      row.MemoryWrite,
-		SkillRead:        row.SkillRead,
-		SkillWrite:       row.SkillWrite,
-		SkillAdmin:       row.SkillAdmin,
-		DefaultRepoScope: row.DefaultRepoScope,
-		DelegateDisabled: row.DelegateDisabled,
+		ID:                     row.ID,
+		ProjectID:              row.ProjectID,
+		SessionLabel:           row.SessionLabel,
+		ClientKind:             row.ClientKind,
+		Secret:                 secret,
+		KeyPrefix:              row.KeyPrefix,
+		AllowedWorkflows:       row.AllowedWorkflows,
+		BudgetCapUSD:           row.BudgetCapUSD,
+		CreatedAt:              row.CreatedAt,
+		ExpiresAt:              row.ExpiresAt,
+		MemoryRead:             row.MemoryRead,
+		MemoryWrite:            row.MemoryWrite,
+		SkillRead:              row.SkillRead,
+		SkillWrite:             row.SkillWrite,
+		SkillAdmin:             row.SkillAdmin,
+		DefaultRepoScope:       row.DefaultRepoScope,
+		DelegateDisabled:       row.DelegateDisabled,
+		AllowedTools:           row.AllowedTools,
+		RememberDefaultTTLDays: row.RememberDefaultTTLDays,
 	})
 }
 

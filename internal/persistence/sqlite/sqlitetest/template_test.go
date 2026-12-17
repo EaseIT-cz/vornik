@@ -61,7 +61,8 @@ func TestFile_IsACopyAtTheLatestSchemaAndIndependent(t *testing.T) {
 	if n != 0 {
 		t.Fatal("a row written to one File database appeared in another")
 	}
-	// The copy keeps the fixture's connection settings: WAL and FULL.
+	// The copy keeps the fixture's connection settings: WAL, and commits
+	// without fsync (synchronous 0 = OFF, GitHub #1098).
 	var mode string
 	var syncLevel int
 	if err := a.QueryRowContext(ctx, `PRAGMA journal_mode`).Scan(&mode); err != nil {
@@ -70,8 +71,8 @@ func TestFile_IsACopyAtTheLatestSchemaAndIndependent(t *testing.T) {
 	if err := a.QueryRowContext(ctx, `PRAGMA synchronous`).Scan(&syncLevel); err != nil {
 		t.Fatal(err)
 	}
-	if mode != "wal" || syncLevel != 2 {
-		t.Fatalf("copy opened with journal_mode=%q synchronous=%d, want wal and 2 (FULL)", mode, syncLevel)
+	if mode != "wal" || syncLevel != 0 {
+		t.Fatalf("copy opened with journal_mode=%q synchronous=%d, want wal and 0 (OFF)", mode, syncLevel)
 	}
 }
 

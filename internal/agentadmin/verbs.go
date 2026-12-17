@@ -242,6 +242,7 @@ type workflowData struct {
 	InputSchema, EgressSchema                           string
 	Artifacts                                           string
 	MaxBytes                                            int
+	ExpectsReply                                        bool // #1126
 	Steps                                               []stepData
 	Proposes                                            []proposeData
 	// Schedule is broker.schedule as a JSON flow mapping; "" for none.
@@ -548,8 +549,15 @@ func (r *Renderer) defineWorkflow(st *State, raw json.RawMessage) (Change, error
 	if why != "" {
 		return refuse(verb, ns, "%s", why), nil
 	}
-	schedule, why := renderSchedule(in.Schedule)
+	schedule, why := renderSchedule(in.Schedule, ns)
 	if why != "" {
+		return refuse(verb, ns, "%s", why), nil
+	}
+	var notify *ScheduleNotifyInput
+	if in.Schedule != nil {
+		notify = in.Schedule.Notify
+	}
+	if why := checkScheduleNotify(st, p, notify); why != "" {
 		return refuse(verb, ns, "%s", why), nil
 	}
 	handOver, why := renderHandOver(st, id, in.HandOver)
@@ -570,7 +578,7 @@ func (r *Renderer) defineWorkflow(st *State, raw json.RawMessage) (Change, error
 	data := workflowData{
 		Artifacts: artifactJSON,
 		Namespace: ns, ID: id, DisplayName: in.Slug, Description: describe(in.Purpose, "Workflow "+in.Slug+" of "+pid), Entrypoint: steps[0].Name,
-		InputSchema: inputSchema, EgressSchema: string(egressJSON), MaxBytes: egressDocBytes, Steps: steps, Proposes: proposes,
+		InputSchema: inputSchema, EgressSchema: string(egressJSON), MaxBytes: egressDocBytes, ExpectsReply: in.ExpectsReply, Steps: steps, Proposes: proposes,
 		Schedule: schedule, HandOver: handOver,
 	}
 	md, err := r.exec(tmplWorkflow, data)
@@ -585,7 +593,34 @@ func (r *Renderer) defineWorkflow(st *State, raw json.RawMessage) (Change, error
 	if err != nil {
 		return Change{}, err
 	}
-	return workflowChange(st, p, wf, md, sig, egressLines, proposePhrases), nil
+	c := workflowChange(st, p, wf, md, sig, egressLines, proposePhrases)
+	if err := r.grantPushCredential(st, p, notify, &c); err != nil {
+		return Change{}, err
+	}
+	return c, nil
+}
+
+// grantPushCredential adds a schedule's push credential to the project's
+// permissions.secrets in the same change, as add_mcp_server does for a
+// server's (#1114 part 3, as shipped), so the fire path finds it granted.
+func (r *Renderer) grantPushCredential(st *State, p *ProjectState, n *ScheduleNotifyInput, c *Change) error {
+	if n == nil || strings.TrimSpace(n.Credential) == "" || c.Class == Refused {
+		return nil
+	}
+	ns, pid := st.Namespace, p.ID
+	ref := ns + "/" + strings.TrimSpace(n.Credential)
+	if contains(p.Secrets, ref) {
+		return nil
+	}
+	next := *p
+	next.Secrets = append(append([]string(nil), p.Secrets...), ref)
+	yamlOut, err := r.renderProject(ns, &next)
+	if err != nil {
+		return err
+	}
+	c.Ops = append(c.Ops, opFor(st, projectPath(pid), yamlOut))
+	c.Locks = append(c.Locks, projectPath(pid))
+	return nil
 }
 
 // workflowChange classifies a rendered workflow: inert when its reach

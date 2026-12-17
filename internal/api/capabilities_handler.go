@@ -208,6 +208,14 @@ func (s *Server) featureFlags() map[string]bool {
 		// every project the key covers. The Hermes digest sends it only when
 		// advertised; an older daemon refuses "*" as an unknown project.
 		"companion-list-all-projects": s.apiKeyRepo != nil && s.taskRepo != nil,
+		// GitHub #1110: list {task_type} finds this key's task by task_type.
+		"companion-list-task-type": s.apiKeyRepo != nil && s.taskRepo != nil,
+		// GitHub #1114 part 2: reply answers the key's own waiting task;
+		// status shows its open_question.
+		"companion-reply": s.apiKeyRepo != nil && s.taskRepo != nil && s.taskMessageRepo != nil,
+		// GitHub #1115 stage 3: subscribe/unsubscribe take a per-key event
+		// webhook (agent admin keys; the push loop delivers it).
+		"companion-subscribe": s.companionSubscriber != nil,
 		// LLD 22, "Memory the user can see" (GitHub #119 item 6): memory_list
 		// is served. Bundles fall back to recent_memory when it is absent.
 		"companion-memory-list": s.memoryListAdapter() != nil,

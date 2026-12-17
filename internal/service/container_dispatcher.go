@@ -72,7 +72,10 @@ func (c *Container) initDispatcher() {
 			opts = append(opts, dispatcher.WithTaskWatchFunc(c.TelegramBot.WatchTask))
 		}
 		opts = append(opts, dispatcher.WithFollowupRegistrar(c.TelegramBot))
-		opts = append(opts, dispatcher.WithBudgetNotifier(c.TelegramBot))
+	}
+	// Budget breaches: the #1115 budget_near_cap event, then Telegram.
+	if n := c.budgetNotifier(); n != nil {
+		opts = append(opts, dispatcher.WithBudgetNotifier(n))
 	}
 
 	// The task tools' view of a stored error text (#480): scrubbed with the

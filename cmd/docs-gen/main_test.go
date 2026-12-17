@@ -283,7 +283,7 @@ func TestRenderConfig_OnlyDocTaggedFields(t *testing.T) {
 		Internal string `yaml:"internal_only"` // no doc tag => excluded
 	}
 
-	out := renderConfig(reflect.TypeOf(Cfg{}))
+	out := renderConfig(reflect.ValueOf(&Cfg{}))
 	if !strings.Contains(out, "`api.enabled`") {
 		t.Errorf("doc-tagged nested key must appear; got:\n%s", out)
 	}

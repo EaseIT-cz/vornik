@@ -215,6 +215,11 @@ var ProjectDataTables = []string{
 	// and never match.
 	"blackbox_trace_cache",
 	"broker_actions",
+	// GitHub #1115: the project's companion events name its tasks, actions
+	// and connections; a project re-created under the same ID must not
+	// deliver them. Rows with no project (approvals, credentials) are kept;
+	// age retention removes them.
+	"companion_events",
 	"budget_reservations",
 	"fixit_sessions",
 	"forge_ci_outcomes",

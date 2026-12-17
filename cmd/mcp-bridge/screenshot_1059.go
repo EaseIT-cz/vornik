@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -133,9 +134,9 @@ func readBundle(root *os.Root, dir string) ([]bundleFile, error) {
 	return files, err
 }
 
-// writeScreenshotFiles writes each file as the first artifacts/out/
-// <stem>-<n>.<format> that does not exist yet, never overwriting, and returns
-// one line per index for the agent.
+// writeScreenshotFiles writes each file as artifacts/out/<stem>-<n>.<format>
+// with n above every number already used (createNext), never overwriting,
+// and returns one line per index for the agent.
 func writeScreenshotFiles(workspace string, files []screenshotFile) ([]string, error) {
 	root, err := os.OpenRoot(workspace)
 	if err != nil {
@@ -166,8 +167,17 @@ func writeScreenshotFiles(workspace string, files []screenshotFile) ([]string, e
 	return lines, nil
 }
 
+// createNext writes data as artifacts/out/<stem>-<n>.<format>, n one more
+// than the highest number that stem and format already use (GitHub #1108
+// item 12: one directory listing, not one probe per number), never
+// overwriting: a name taken in between moves on to the next number.
 func createNext(root *os.Root, stem, format string, data []byte) (string, error) {
-	for n := 1; n <= 10000; n++ {
+	n, err := highestScreenshotNumber(root, stem, format)
+	if err != nil {
+		return "", err
+	}
+	for tries := 0; tries < 100; tries++ {
+		n++
 		name := fmt.Sprintf("artifacts/out/%s-%d.%s", stem, n, format)
 		f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 		if errors.Is(err, fs.ErrExist) {
@@ -184,6 +194,32 @@ func createNext(root *os.Root, stem, format string, data []byte) (string, error)
 		return name, cerr
 	}
 	return "", fmt.Errorf("no free name for %s", stem)
+}
+
+// highestScreenshotNumber returns the highest n of an existing
+// artifacts/out/<stem>-<n>.<format>, or 0.
+func highestScreenshotNumber(root *os.Root, stem, format string) (int, error) {
+	entries, err := fs.ReadDir(root.FS(), "artifacts/out")
+	if err != nil {
+		return 0, err
+	}
+	prefix, suffix := stem+"-", "."+format
+	highest := 0
+	for _, e := range entries {
+		num, ok := strings.CutPrefix(e.Name(), prefix)
+		if !ok {
+			continue
+		}
+		if num, ok = strings.CutSuffix(num, suffix); !ok || num == "" || len(num) > 9 {
+			continue
+		}
+		v, err := strconv.Atoi(num)
+		if err != nil || v < 1 || strconv.Itoa(v) != num {
+			continue
+		}
+		highest = max(highest, v)
+	}
+	return highest, nil
 }
 
 // readDaemonAnswer reads at most bridgeReadLimit bytes and refuses one more.

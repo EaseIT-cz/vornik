@@ -969,11 +969,13 @@ vornikctl companion grant [flags]
 | `--memory-write` | `false` | Allow this key to call remember() to deposit notes into the project's RAG store. Implies --memory-read. |
 | `--no-delegate` | `false` | Refuse every task tool (delegate/status/result/cancel/list/catalog) for this key — the shape of a front agent's memory key |
 | `--oidc-only` | `false` | Do not print the secret: the key is used only through a GitHub Actions trust (vornikctl companion trust-github) |
+| `--remember-ttl-days` | `0` | Days a note saved with remember lasts when the call passes no ttl_days (0: the class default, 30 days for a note; at most 3650) |
 | `--repo-scope` |  | Default repo_scope stamped on memory calls that omit it (e.g. github.com/ORG/REPO). Recommended for clients without a SessionStart scope injector (Codex) so deposits can't land NULL-scoped. An explicit per-call repo_scope still overrides it. |
 | `--skill-admin` | `false` | Allow this key to approve/reject skills (the human gate that promotes a draft to active). |
 | `--skill-all` | `false` | Shorthand for --skill-read --skill-write --skill-admin. |
 | `--skill-read` | `false` | Allow this key to call skill_search/get/list on the knowledge-skill store. |
 | `--skill-write` | `false` | Allow this key to call skill_propose (draft a skill). Implies --skill-read. |
+| `--tools` |  | Offer this key only these tools, comma-separated (e.g. recall,remember); each must be one its other settings allow |
 | `--workflows` |  | Comma-separated workflow allowlist (omit for 'all project workflows') |
 | `-p`, `--project` |  | Project ID (required) — typically companion-<user> |
 
@@ -1615,6 +1617,9 @@ Models:
   model_tiers           What each model tier roles name resolves to; warns on
                         a tier or role mapping that cannot take effect. A role
                         on the setup model is never a warning
+  role_output_cap       A role model with a declared reasoning level, or a
+                        fallback with no model_limits entry of its own, whose
+                        output cap (after the route's cap) is under 32768
 
 Cost & budget:
   pricing_coverage      Models in swarm configs missing from pricing.yaml

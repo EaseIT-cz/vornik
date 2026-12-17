@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"vornik.io/vornik/internal/companiontools"
 )
 
 // CompanionConfig holds companion-endpoint settings beyond the key model.
@@ -36,7 +38,7 @@ type CompanionOAuthConfig struct {
 	// (LLD 25 F6); unset means on.
 	// AllowLoopbackRedirects admits loopback redirects for clients that run
 	// OAuth on the user's machine (LLD 25 F7, RFC 8252 §7.3).
-	RedirectPresets         []string `yaml:"redirect_presets" doc:"Named apps whose return addresses are allowed on top of allowed_redirect_uris (or its defaults), without replacing them. Known presets: cursor, which adds cursor://anysphere.cursor-mcp/oauth/callback (Cursor also needs allow_loopback_redirects: true)." since:"2026.12.3"`
+	RedirectPresets         []string `yaml:"redirect_presets" doc:"Named apps whose return addresses are allowed on top of allowed_redirect_uris (or its defaults), without replacing them. Known presets: cursor, which adds cursor://anysphere.cursor-mcp/oauth/callback (Cursor also needs allow_loopback_redirects: true); home-assistant, which adds https://my.home-assistant.io/redirect/oauth." since:"2026.12.3"`
 	AllowLoopbackRedirects  bool     `yaml:"allow_loopback_redirects" doc:"Accept http://127.0.0.1, http://[::1] and http://localhost redirects on any port, for clients that run OAuth on the user's machine (Codex, Gemini CLI, Cursor, Claude Code). Off by default; PKCE stays mandatory." since:"2026.12.3"`
 	ClientMetadataDocuments *bool    `yaml:"client_metadata_documents" doc:"Accept clients that identify themselves by the https URL of a client metadata document (CIMD; unset: on). The redirect URIs still must be in allowed_redirect_uris." since:"2026.12.3"`
 }
@@ -57,6 +59,13 @@ type CompanionOAuthMemberDefault struct {
 	MemoryWrite      bool     `yaml:"memory_write" doc:"The member's key may remember." since:"2026.12.2"`
 	SkillRead        bool     `yaml:"skill_read" doc:"The member's key may read knowledge skills." since:"2026.12.2"`
 	DefaultRepoScope string   `yaml:"default_repo_scope" doc:"The repo scope the member's key uses when a call names none." since:"2026.12.2"`
+	// Tools, when set, is the only companion tools the member's key is
+	// offered (GitHub #1112; LLD 26 §6).
+	Tools []string `yaml:"tools" doc:"Offer the member's key only these companion tools (for example recall and remember); each must be one its other rights allow. Unset: every tool its rights allow." since:"2026.12.4"`
+	// RememberDefaultTTLDays is the expiry, in days, a remember call on the
+	// member's key uses when it passes no ttl_days (GitHub #1109; LLD 22,
+	// amendment 2026-12-16).
+	RememberDefaultTTLDays int `yaml:"remember_default_ttl_days" doc:"Days a note saved with remember lasts when the call passes no ttl_days (0: the class default, 30 days for a note; at most 3650). A call's own ttl_days still wins." since:"2026.12.4"`
 }
 
 // DefaultCompanionOAuthRedirectURIs are Claude's and ChatGPT's connector
@@ -76,6 +85,9 @@ var DefaultCompanionOAuthRedirectURIs = []string{
 // operator's opt-in, exactly as hand-listing the address would be.
 var companionOAuthRedirectPresets = map[string][]string{
 	"cursor": {"cursor://anysphere.cursor-mcp/oauth/callback"},
+	// Home Assistant's account-linking callback (GitHub #1111, LLD 25
+	// amendment 2026-12-16).
+	"home-assistant": {"https://my.home-assistant.io/redirect/oauth"},
 }
 
 // Resolved fills the defaults and appends the presets' addresses to whichever
@@ -134,10 +146,24 @@ func (c CompanionOAuthConfig) validate() error {
 	if c.MemberDefault != nil {
 		seen[strings.TrimSpace(c.MemberDefault.Project)] = true
 	}
+	if c.MemberDefault != nil {
+		if err := companiontools.ValidateList(c.MemberDefault.Tools); err != nil {
+			return fmt.Errorf("companion.oauth.member_default.tools: %w", err)
+		}
+		if err := checkRememberDefaultTTL(c.MemberDefault.RememberDefaultTTLDays); err != nil {
+			return fmt.Errorf("companion.oauth.member_default.remember_default_ttl_days: %w", err)
+		}
+	}
 	for i, e := range c.MemberProjects {
 		p := strings.TrimSpace(e.Project)
 		if p == "" {
 			return fmt.Errorf("companion.oauth.member_projects[%d] needs a project", i)
+		}
+		if err := companiontools.ValidateList(e.Tools); err != nil {
+			return fmt.Errorf("companion.oauth.member_projects[%d].tools: %w", i, err)
+		}
+		if err := checkRememberDefaultTTL(e.RememberDefaultTTLDays); err != nil {
+			return fmt.Errorf("companion.oauth.member_projects[%d].remember_default_ttl_days: %w", i, err)
 		}
 		if seen[p] {
 			return fmt.Errorf("companion.oauth.member_projects: project %q is listed twice (member_default counts)", p)
@@ -150,6 +176,50 @@ func (c CompanionOAuthConfig) validate() error {
 		}
 	}
 	return nil
+}
+
+// MaxRememberDefaultTTLDays bounds a key's default remember expiry, the same
+// 3650 days remember allows a call's ttl_days (GitHub #1109).
+const MaxRememberDefaultTTLDays = 3650
+
+// checkRememberDefaultTTL refuses a default remember expiry outside 0 to
+// MaxRememberDefaultTTLDays.
+func checkRememberDefaultTTL(days int) error {
+	if days < 0 || days > MaxRememberDefaultTTLDays {
+		return fmt.Errorf("must be between 0 and %d days, got %d", MaxRememberDefaultTTLDays, days)
+	}
+	return nil
+}
+
+// Warnings names every member entry with no workflows (GitHub #1112; LLD
+// 25, amendment 2026-12-15): keys minted from it cannot start tasks, which
+// before #1112 meant the opposite. Logged at start so an operator sees the
+// affected projects at upgrade. An entry that also grants no memory or skill
+// right is named as granting nothing; the consent page refuses it.
+func (c CompanionOAuthConfig) Warnings() []string {
+	var all []CompanionOAuthMemberDefault
+	if c.MemberDefault != nil {
+		all = append(all, *c.MemberDefault)
+	}
+	all = append(all, c.MemberProjects...)
+	var out []string
+	for _, e := range all {
+		if len(e.Workflows) > 0 {
+			continue
+		}
+		if e.GrantsNothing() {
+			out = append(out, fmt.Sprintf("companion.oauth: %s: this entry grants no workflows, memory or skills; the consent page refuses it", e.Project))
+			continue
+		}
+		out = append(out, fmt.Sprintf("companion.oauth: %s: no workflows listed; keys minted from this entry cannot start tasks; list workflows to let them", e.Project))
+	}
+	return out
+}
+
+// GrantsNothing reports an entry with no workflows and no memory or skill
+// right: a key minted from it could do nothing (#1112).
+func (e CompanionOAuthMemberDefault) GrantsNothing() bool {
+	return len(e.Workflows) == 0 && !e.MemoryRead && !e.MemoryWrite && !e.SkillRead
 }
 
 // checkAllowedRedirect refuses an allowed_redirect_uris entry that is not

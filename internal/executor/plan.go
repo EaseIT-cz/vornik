@@ -1316,7 +1316,9 @@ func (e *Executor) delegateSelectedWorkflow(ctx context.Context, parent *persist
 		CreatedAt:      time.Now(),
 		UpdatedAt:      time.Now(),
 	}
-	inheritReplay(parent, child) // #1076
+	if err := inheritReplay(parent, child); err != nil { // #1076, #1108 item 10
+		return "", err
+	}
 	if err := e.taskRepo.Create(ctx, child); err != nil {
 		return "", fmt.Errorf("create child task: %w", err)
 	}
@@ -1640,8 +1642,11 @@ func (e *Executor) createDelegatedTasks(ctx context.Context, parent *persistence
 		if childMode == persistence.DelegationModeSequential && prevChildID != "" {
 			child.Dependencies = []string{prevChildID}
 		}
-		inheritReplay(parent, child) // #1076
-		if err := e.taskRepo.Create(ctx, child); err != nil {
+		err := inheritReplay(parent, child) // #1076, #1108 item 10
+		if err == nil {
+			err = e.taskRepo.Create(ctx, child)
+		}
+		if err != nil {
 			// Roll back already-created children so the parent is not left
 			// waiting for tasks that will never exist.
 			for _, id := range created {

@@ -1,6 +1,6 @@
 # AI transparency
 
-**Last updated:** 5 December 2026
+**Last updated:** 16 December 2026
 
 If a message told you *"You are interacting with an AI system"*, this page
 explains what that means, where your messages go, and how to check whether
@@ -196,9 +196,9 @@ who else sees it, how long they keep it and where it came from, even though
 you never used their system. Two things Vornik does help them answer:
 
 - a copy of a person's data that the controller exports says, for each
-  item, what kind of source it came from (for example "a file uploaded to
-  this deployment" or "a chat turn you sent"). It does not yet name the
-  exact file, message or channel;
+  item, where it came from: its date, the task or file by its Vornik id,
+  and the channel. On an item shared with other people it keeps the date
+  and drops the ids;
 - its image analysis refuses to identify people, infer emotions, or deduce
   race, religion, politics, union membership, health, sex life or sexual
   orientation from appearance.
@@ -211,4 +211,4 @@ project's `docs/legal/art14-notice-template.md`.
 Contact the operator of the deployment you are using. For the Vornik project:
 **enterprise@vornik.io**.
 
-<!-- summary-reviewed-through: 2026.12.3 -->
+<!-- summary-reviewed-through: 2026.12.4 -->

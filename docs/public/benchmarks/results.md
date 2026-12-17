@@ -7,11 +7,203 @@ a result, because two systems whose intervals overlap have not been separated.
 
 | Benchmark | Latest | Result | Section |
 |---|---|---|---|
+| Agent quality on a small model: three attempts, instincts and the baseline | `2026.12.2-157-ge9112b7f3` (C; A and B on earlier builds) | hidden tests passed: A Baseline 51.8%, B Instincts 54.0%, C Three attempts 56.6%, no difference significant; tasks completed: C 97.8% against A 92.7% (p 0.0044); tokens per run: A 1.34M, B 1.22M, C 4.94M; B used fewer than A on 85 of 137 tasks (p 0.006) | [below](#agent-quality-on-a-small-model-three-attempts-instincts-and-the-baseline-2026-12) |
 | Memory retrieval, LongMemEval, 120 items, cold corpus | 2026.11.7 | recall 0.9851, precision 0.9854, MRR 0.9958, sd 0.0000 (unchanged since 2026.9.4) | [cold axis](#longmemeval-retrieval-all-six-abilities-tier-2-cold-corpus) |
 | Agent learning on a small open-weight model (Enterprise) | `2026.11.7-13` | instincts: not significant on tokens per run (95% CI -373,396 to +27,744); healing: no gain; both on (arm D): no better than the baseline; study ended 2026-12-04 | [below](#agent-learning-instincts-and-healing-on-a-small-open-weight-model-2026-11) |
 | Agent quality, open-weight model on one GPU | `2026.10.7-94` (in 2026.11.1) | 89 to 90 of 90 tasks; €1.34 to €1.40 of electricity per run | [below](#agent-quality-a-4b-active-open-weight-model-on-one-gpu-2026-10-31) |
 | Agent quality, first scored arm | 2026.9.0 | 30 tasks, 100% task success, 9.7% of steps produced no output | [history](results-history.md#agent-quality-202690-first-scored-arm) |
 | Judged accuracy and the judge's noise | 24 items × 10 runs | accuracy 0.8241, sd 0.0340: a gate needs ±10.2 points | [tier 1](#longmemeval-judged-accuracy-tier-1-and-the-judges-noise-floor) |
+
+## Agent quality on a small model: three attempts, instincts and the baseline (2026-12)
+
+**The answer.** We gave a small open-weight model, `Qwen4-35B-A3B`, 137 coding
+tasks, run locally on one RTX 3090 graphics card (24 GB). The model has 35B
+parameters but uses only about 3B for each token, so it runs fast on one
+card. Each task ran twice in three configurations of Vornik. Community is
+Vornik's free build; Enterprise is the paid build.
+
+- **A Baseline:** the Enterprise build with every Enterprise feature off,
+  the shipped default, standing in for Community.
+- **B Instincts** (Enterprise): the same, plus instincts, lessons Vornik
+  learned from earlier tasks.
+- **C Three attempts** (Community): the whole pipeline runs three times
+  per task; Vornik keeps the attempt whose code passes the other attempts'
+  tests.
+
+What we found:
+
+- **Instincts came close to three attempts on under a quarter of the tokens.** B's
+  code passed the hidden tests in 54.0% of runs, C's in 56.6%: too close for
+  this study to tell apart. B used 1.22M tokens per run, C 4.94M.
+- **Instincts used fewer tokens than the baseline** on 85 of the 137 tasks,
+  8.6% fewer on average. That most tasks got cheaper is clear; how much
+  cheaper on average is not.
+- **Both pass a little more often than the baseline** (A: 51.8%), but
+  neither gain is large enough for this study to confirm.
+- **Three attempts finish more tasks:** 97.8% of C's runs completed against
+  92.7% of A's. This difference is confirmed.
+
+We measured no other agent tool: these figures compare Vornik's own
+settings, not Vornik with anything else.
+
+A run *passes* when its code passes tests the agents never saw. It
+*completes* when its workflow reaches its successful end; a completed run
+can still fail the tests.
+
+![Hidden tests passed against tokens per run, Qwen4-35B-A3B, 274 runs per arm, each dot with its 95% interval. A Baseline: 51.8% (44.0 to 59.7) at 1.34M tokens. B Instincts: 54.0% (46.4 to 61.6) at 1.22M. C Three attempts: 56.6% (48.8 to 64.3) at 4.94M.](../assets/benchmark-small-model-qwen4.svg)
+
+| | Hidden tests passed | Tasks completed | Tokens per run |
+|---|---|---|---|
+| A Baseline | 51.8% (142 of 274 runs) | 92.7% (254) | 1.34M |
+| B Instincts (Enterprise) | 54.0% (148) | 95.3% (261) | 1.22M |
+| C Three attempts (Community) | 56.6% (155) | 97.8% (268) | 4.94M |
+
+**How sure we are.**
+
+- **Confirmed:** C completes more tasks than A. C did better on 16 tasks and
+  worse on 3.
+- **Fewer tokens on most tasks, confirmed; the size of the saving, not:**
+  B used fewer tokens than A on 85 of the 137 tasks. We checked this after
+  the study rather than planning it, so treat it as a strong hint. B's
+  average saving (115K tokens per run, 8.6%) is not confirmed.
+- **Not confirmed:** any difference in passing the hidden tests. The study
+  was planned to catch a gain of 14.3 points. The gains it saw were 2.2 to
+  4.7 points, too small to tell from chance. Between B and C it could not
+  catch a gap smaller than about 8 points.
+- **One model, one task set.** These figures say nothing about a stronger
+  model.
+
+**Getting more out of a small model.** A small model on one card has
+little room for wasted turns. All three configurations ran with these
+settings, so the study cannot say what each one adds:
+
+- **Dynamic tool budgets** (Community) give a role fewer tool calls on an
+  easy task and more on a hard one (0.25× to 2×), so a small model does not
+  loop on an easy task. See
+  [dynamic per-role tool budgets](../guides/cost-and-caching.md#dynamic-per-role-tool-budgets).
+- **Speed-aware timeouts** (Community) stretch step deadlines to the
+  model's declared speed, so a local model is not cut off by limits set for
+  faster hardware. See
+  [timeouts on your own hardware](../guides/inference-speed-timeouts.md#then-enable-what-it-scales).
+- **Optional work off** (Community): narration, memory titles, search
+  reranking and similar side calls do not use the local model, so they do
+  not queue for the GPU the task needs. See
+  [what binds on a slow backend](../guides/inference-speed-timeouts.md#what-binds-on-a-slow-backend).
+- **Instinct guidance** (Enterprise) turns what Vornik has learned into
+  six kinds of help: failure playbooks, architect evidence priors, memory
+  hygiene, learned tool budgets, application feedback and lift evaluation.
+  All of them read learned instincts, so they acted only in B. See [what consumes instincts](../features/instinct.md#what-consumes-instincts)
+  and the [`instinct` configuration keys](../reference/configuration.md#instinct).
+
+The two features the study compared:
+
+- **Three attempts with a cross-test decider** (Community). A step runs its
+  work several times (`attempts`). A `decide` step in `cross_test` mode
+  runs each attempt's code against the other attempts' tests and keeps the
+  one that holds up; no model makes the choice. A small model's runs vary,
+  so choosing among three lets a good run win. See the `attempts` and
+  `decide` keys in the [workflow file reference](../reference/workflow-file.md).
+- **Instincts** (Enterprise) learn from the deployment's own task history
+  and offer the lessons to later tasks, including on step retries. In B,
+  they acted in 53 of the 274 measured runs. See the
+  [instinct layer](../features/instinct.md).
+
+**No published score to compare with.** On 16 December 2026, nobody had
+published a score for `Qwen4-35B-A3B` on Aider Polyglot or on Exercism's
+Go and Python exercises. Aider's leaderboard had no entry for it, and
+Qwen's model card reports other benchmarks (both checked that day). To compare with an Aider
+score later: 41 of our 137 tasks (20 Go, 21 Python) are in Aider
+Polyglot's list, and they are much harder than the rest.
+
+| Hidden tests passed | A Baseline | B Instincts | C Three attempts |
+|---|---|---|---|
+| The 41 tasks in Aider Polyglot's list | 28.0% | 25.6% | 31.7% |
+| The other 96 tasks | 62.0% | 66.1% | 67.2% |
+
+Aider's score also measures something else: one model edits the code, sees
+its failing tests once and gets a second try. Our runs never see the
+grading tests.
+
+### Method and details
+
+**Tasks.** The 137 measured tasks of `polyglot-go-python-v3`: Exercism's Go
+(75) and Python (62) exercises. Each ran twice per arm, 274 runs per arm.
+
+**Setup.**
+
+- Model: `Qwen4-35B-A3B` on the QEngine server, one RTX 3090 (24 GB).
+  Context: 122,880 tokens. Reasoning: off. Every role used this model.
+- Sampling: Vornik sends no sampling parameters, so a proxy set
+  temperature 0.7, top_p 0.8 and top_k 20 for every arm.
+- Workflow: `dev-pipeline` (analyze, implement, test, review, report).
+- B's warm-up: 40 tasks outside the measured set, three times each, with
+  learning after every 5 runs.
+- Retries: when C's decider finds no winner, the task fails. The ordinary
+  task retry then runs three fresh attempts, just as a failed A or B task
+  runs its pipeline again.
+- C's build already had the decider fixes that shipped in 2026.12.3 (14
+  December 2026).
+
+**The arms differ in more than the feature:** builds, power caps, and time
+limits (C's task could run 6 hours, A's pipeline 2). So wall-clock times
+are not compared.
+
+| | Build | GPU power cap | Engine | Shared the engine with |
+|---|---|---|---|---|
+| A | `2026.12.1-143-ge224ccfac` | 300 W | older than B's | three other arms of the 2026-11 [learning study](#agent-learning-instincts-and-healing-on-a-small-open-weight-model-2026-11) |
+| B | `2026.12.2-96-g52f7eaf92` | 240 W | newer than A's | one other arm, for part of its run |
+| C | `2026.12.2-157-ge9112b7f3` | 240 W | B's build | nothing |
+
+**Tokens** are prompt plus completion tokens, summed over every execution
+of a run, for all three arms alike.
+
+A's and B's counts come from the harness journals (32 of A's runs and 25 of
+B's took more than one execution). C's come from the bench database, over
+each run's parent task and its attempts' child tasks (610 executions),
+because the journals record only the parent. For the same reason the
+harness measured no cost, time or tool calls for C, and this section
+publishes none for any arm.
+
+Medians per run: A 1,083,092, B 990,244, C 3,123,862. C used 4.0 times B's
+mean (4.94M against 1.22M) and 3.2 times its median.
+
+**The test.** Registered on 12 December, before C's measured runs began.
+For each task we averaged its two runs, then compared the arms task by
+task (137 pairs). An exact two-sided sign test counts how many tasks each
+arm won, at α 0.025, planned to catch a 14.3-point gain. It was registered as
+directional, not confirmatory, because the arms differ in more than the
+feature (above). The B − A rows come from B's own registered study, which
+used the same A runs. The token row was not registered.
+
+| Comparison | Measure | Mean difference | 95% interval | Tasks better / worse | Sign test p | Result |
+|---|---|---|---|---|---|---|
+| C − A | hidden tests passed | +4.7 pts | +0.2 to +9.3 | 21 / 11 | 0.11 | not significant |
+| C − A | tasks completed | +5.1 pts | +1.9 to +8.4 | 16 / 3 | 0.0044 | significant |
+| C − B | hidden tests passed | +2.6 pts | −2.4 to +7.5 | 21 / 14 | 0.31 | not significant |
+| C − B | tasks completed | +2.6 pts | +0.2 to +4.9 | 9 / 2 | 0.065 | not significant |
+| B − A | hidden tests passed | +2.2 pts | −3.1 to +7.5 | 22 / 17 | 0.52 | not significant |
+| B − A | tasks completed | +2.6 pts | −1.6 to +6.7 | 17 / 10 | 0.25 | not significant |
+| B − A *(not registered)* | tokens per run | −114,804 | −245,121 to +15,513 | 85 fewer / 52 more | 0.0061 | fewer on most tasks; average not established |
+
+A result is significant only below p 0.025. The verdict rests on the sign
+test, which counts tasks. An interval that
+only just excludes zero (C − A on hidden tests) does not override it.
+
+**One lost run.** A harness stop lost one failed C run, which was re-run
+and passed. Counted as failed instead, C passes 56.2% and completes 97.4%.
+C − A on tasks completed stays significant (p 0.012), and no other
+comparison changes its result.
+
+**Evidence:** the per-arm summaries for
+[A](evidence/small-model-qwen4-A.summary.json),
+[B](evidence/small-model-qwen4-B3.summary.json) and
+[C](evidence/small-model-qwen4-D.summary.json) (each arm's build, settings
+and totals), and
+[`small-model-qwen4-paired.json`](evidence/small-model-qwen4-paired.json)
+(every task's mean per arm, the tests above and the lost-run check;
+everything here can be recomputed from it). The pre-registration and these
+files call B and C `B3` and `D`. The arm letters are this section's own:
+in the 2026-11 [learning study](#agent-learning-instincts-and-healing-on-a-small-open-weight-model-2026-11), C is healing.
 
 ## Agent learning — instincts and healing on a small open-weight model (2026-11)
 

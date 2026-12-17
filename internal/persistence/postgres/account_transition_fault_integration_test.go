@@ -33,7 +33,10 @@ func accountFaultPools(t *testing.T) (*sql.DB, *sql.DB, string) {
 			t.Error(err)
 		}
 	})
-	for _, table := range []string{"agent_account_transitions", "broker_standing_grants", "agent_secrets", "mcp_oauth_tokens", "agent_integration_approvals"} {
+	// companion_events: a credential, connection or approval change writes
+	// its #1115 event in the same transaction, so the schema the pools see
+	// must hold the table (the #1115 stack gate, 2026-12-16).
+	for _, table := range []string{"agent_account_transitions", "broker_standing_grants", "agent_secrets", "mcp_oauth_tokens", "agent_integration_approvals", "companion_events"} {
 		if _, err := admin.DB.Exec("CREATE TABLE " + schema + "." + table + " (LIKE public." + table + " INCLUDING ALL)"); err != nil {
 			t.Fatal(err)
 		}

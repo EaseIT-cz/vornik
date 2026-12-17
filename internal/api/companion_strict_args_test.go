@@ -32,7 +32,7 @@ func TestDecodeToolArgs(t *testing.T) {
 
 	err := decodeToolArgs("list", json.RawMessage(`{"projekt":"x"}`), &listArgs{})
 	require.Error(t, err)
-	assert.Equal(t, `list: unknown argument "projekt"; this tool accepts: limit, status, project`, err.Error())
+	assert.Equal(t, `list: unknown argument "projekt"; this tool accepts: limit, status, project, task_type`, err.Error())
 
 	err = decodeToolArgs("catalog", json.RawMessage(`{"x":1}`), &noArgs{})
 	require.Error(t, err)
@@ -65,7 +65,7 @@ func TestCompanionStrictArgs_EveryToolRefusesUnknownField(t *testing.T) {
 		_, ok := companionToolArgs[def.Name]
 		require.Truef(t, ok, "tool %s has no entry in companionToolArgs", def.Name)
 		raw := plainRaw
-		if agentAdminOnlyTools[def.Name] {
+		if agentAdminOnlyTools[def.Name] || companionSubscriptionTools[def.Name] {
 			raw = adminRaw
 		}
 		text, isErr := callTool(t, srv, raw, def.Name, map[string]any{unknownProbeField: 1})

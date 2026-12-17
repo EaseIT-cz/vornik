@@ -93,6 +93,9 @@ func (r *BrokerGrantRepository) ApproveSeedAndCreate(ctx context.Context, action
 		g.ReachHashAtCreation, sqliteTime(g.DigestThrough), g.AccountLabel, g.AccountIdentity); err != nil {
 		return err
 	}
+	if err := recordActionEvents(ctx, tx, persistence.BrokerActionApproved, []changedAction{{a.ActionID, a.ProjectID}}); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -130,6 +133,9 @@ func (r *BrokerGrantRepository) ApproveUnderGrant(ctx context.Context, actionID,
 	}
 	if n != 1 {
 		return persistence.ErrBrokerGrantNotCovered
+	}
+	if err := recordActionEvents(ctx, tx, persistence.BrokerActionApproved, []changedAction{{a.ActionID, a.ProjectID}}); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

@@ -113,7 +113,10 @@ func (r *BrokerGrantRepository) ApproveSeedAndCreate(ctx context.Context, action
 			g.ID, g.ProjectID, g.Namespace, g.WorkflowID, g.Action, string(paths), g.KeyValuesSealed, g.KeyHash,
 			g.MaxUses, g.UsesLeft, g.ExpiresAt, g.CreatedAt, g.CreatedBy, g.SeedActionID,
 			g.ReachHashAtCreation, g.DigestThrough.Truncate(time.Microsecond), g.AccountLabel, g.AccountIdentity)
-		return mapDBError(err)
+		if err != nil {
+			return mapDBError(err)
+		}
+		return recordActionEvents(ctx, x, persistence.BrokerActionApproved, []changedAction{{a.ActionID, a.ProjectID}})
 	})
 }
 
@@ -146,7 +149,7 @@ func (r *BrokerGrantRepository) ApproveUnderGrant(ctx context.Context, actionID,
 		if n != 1 {
 			return persistence.ErrBrokerGrantNotCovered
 		}
-		return nil
+		return recordActionEvents(ctx, x, persistence.BrokerActionApproved, []changedAction{{a.ActionID, a.ProjectID}})
 	})
 }
 

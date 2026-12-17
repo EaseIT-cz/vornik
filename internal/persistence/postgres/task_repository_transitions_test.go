@@ -46,6 +46,7 @@ func TestReleaseLease_HappyPath(t *testing.T) {
 	repo, mock, cleanup := newTaskRepo(t)
 	defer cleanup()
 
+	expectTaskEventTx(mock)
 	mock.ExpectExec(regexp.QuoteMeta("UPDATE tasks")).
 		WithArgs(
 			"task-1", "lease-abc",
@@ -53,6 +54,7 @@ func TestReleaseLease_HappyPath(t *testing.T) {
 			0, 0, "", "", false,
 		).
 		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
 
 	err := repo.ReleaseLease(
 		context.Background(), "task-1", "lease-abc",
@@ -60,6 +62,33 @@ func TestReleaseLease_HappyPath(t *testing.T) {
 	)
 	if err != nil {
 		t.Fatalf("ReleaseLease: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("expectations: %v", err)
+	}
+}
+
+// TestReleaseLease_NoRowMatchedIsErrLeaseNotFound_1066 pins the Postgres
+// driver's miss without the integration lane: 0 rows affected (the lease
+// moved before the release) is ErrLeaseNotFound, not nil (GitHub #1066).
+func TestReleaseLease_NoRowMatchedIsErrLeaseNotFound_1066(t *testing.T) {
+	repo, mock, cleanup := newTaskRepo(t)
+	defer cleanup()
+
+	mock.ExpectExec(regexp.QuoteMeta("UPDATE tasks")).
+		WithArgs(
+			"task-1", "lease-moved",
+			persistence.TaskStatusQueued,
+			0, 0, "", "", false,
+		).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+
+	err := repo.ReleaseLease(
+		context.Background(), "task-1", "lease-moved",
+		persistence.TaskStatusQueued, persistence.ReleaseOptions{},
+	)
+	if !errors.Is(err, persistence.ErrLeaseNotFound) {
+		t.Fatalf("expected ErrLeaseNotFound, got %v", err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("expectations: %v", err)
@@ -75,6 +104,7 @@ func TestReleaseLease_PassesAllReleaseOptions(t *testing.T) {
 	repo, mock, cleanup := newTaskRepo(t)
 	defer cleanup()
 
+	expectTaskEventTx(mock)
 	mock.ExpectExec(regexp.QuoteMeta("UPDATE tasks")).
 		WithArgs(
 			"task-1", "lease-abc",
@@ -82,6 +112,8 @@ func TestReleaseLease_PassesAllReleaseOptions(t *testing.T) {
 			3, 5, "boom", "transient", false,
 		).
 		WillReturnResult(sqlmock.NewResult(0, 1))
+	expectCompanionEvent(mock, "inbox", "task-1", "run_failed")
+	mock.ExpectCommit()
 
 	err := repo.ReleaseLease(
 		context.Background(), "task-1", "lease-abc",
@@ -103,8 +135,10 @@ func TestReleaseLease_PropagatesDuplicateKey(t *testing.T) {
 	repo, mock, cleanup := newTaskRepo(t)
 	defer cleanup()
 
+	expectTaskEventTx(mock)
 	mock.ExpectExec(regexp.QuoteMeta("UPDATE tasks")).
 		WillReturnError(&pq.Error{Code: "23505"})
+	mock.ExpectRollback()
 
 	err := repo.ReleaseLease(
 		context.Background(), "task-1", "lease-abc",
@@ -225,12 +259,14 @@ func TestTransitionConditional_MinimalSet(t *testing.T) {
 	repo, mock, cleanup := newTaskRepo(t)
 	defer cleanup()
 
+	expectTaskEventTx(mock)
 	mock.ExpectExec(regexp.QuoteMeta("UPDATE tasks SET status = $1, updated_at = NOW()")).
 		WithArgs(
 			"COMPLETED", "task-1",
 			pq.Array([]string{"RUNNING", "LEASED"}),
 		).
 		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
 
 	ok, err := repo.TransitionConditional(
 		context.Background(), "task-1",
@@ -254,8 +290,10 @@ func TestTransitionConditional_ZeroRowsMeansNoTransition(t *testing.T) {
 	repo, mock, cleanup := newTaskRepo(t)
 	defer cleanup()
 
+	expectTaskEventTx(mock)
 	mock.ExpectExec("UPDATE tasks").
 		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectCommit()
 
 	ok, err := repo.TransitionConditional(
 		context.Background(), "task-1",
@@ -429,8 +467,10 @@ func TestTransitionConditional_ExecError(t *testing.T) {
 	repo, mock, cleanup := newTaskRepo(t)
 	defer cleanup()
 
+	expectTaskEventTx(mock)
 	mock.ExpectExec("UPDATE tasks").
 		WillReturnError(&pq.Error{Code: "23503"})
+	mock.ExpectRollback()
 
 	ok, err := repo.TransitionConditional(
 		context.Background(), "task-1",
@@ -453,8 +493,10 @@ func TestTransitionConditional_RowsAffectedError(t *testing.T) {
 	repo, mock, cleanup := newTaskRepo(t)
 	defer cleanup()
 
+	expectTaskEventTx(mock)
 	mock.ExpectExec("UPDATE tasks").
 		WillReturnResult(sqlmock.NewErrorResult(errors.New("rowcount unavailable")))
+	mock.ExpectRollback()
 
 	ok, err := repo.TransitionConditional(
 		context.Background(), "task-1",
@@ -479,9 +521,11 @@ func TestTransitionToCancelled_RowsMatchedReturnsTrue(t *testing.T) {
 	repo, mock, cleanup := newTaskRepo(t)
 	defer cleanup()
 
+	expectTaskEventTx(mock)
 	mock.ExpectExec(regexp.QuoteMeta("status = 'CANCELLED'")).
 		WithArgs("task-1").
 		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
 
 	ok, err := repo.TransitionToCancelled(context.Background(), "task-1")
 	if err != nil {
@@ -496,9 +540,11 @@ func TestTransitionToCancelled_NoRowsReturnsFalse(t *testing.T) {
 	repo, mock, cleanup := newTaskRepo(t)
 	defer cleanup()
 
+	expectTaskEventTx(mock)
 	mock.ExpectExec("UPDATE tasks").
 		WithArgs("task-1").
 		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectCommit()
 
 	ok, err := repo.TransitionToCancelled(context.Background(), "task-1")
 	if err != nil {
@@ -510,6 +556,28 @@ func TestTransitionToCancelled_NoRowsReturnsFalse(t *testing.T) {
 }
 
 // ---------- shared helpers ----------
+
+// expectTaskEventTx is the transaction a transition into a status with
+// companion events opens (GitHub #1115 stage 2b): Begin, then the old row
+// read FOR UPDATE. The row is a RUNNING USER task, so a COMPLETED or
+// CANCELLED target writes no event and FAILED writes inbox run_failed. Every
+// caller transitions "task-1".
+func expectTaskEventTx(mock sqlmock.Sqlmock) {
+	mock.ExpectBegin()
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT status, creation_source, project_id FROM tasks WHERE id = $1 FOR UPDATE")).
+		WithArgs("task-1").
+		WillReturnRows(sqlmock.NewRows([]string{"status", "creation_source", "project_id"}).AddRow("RUNNING", "USER", "p"))
+}
+
+// expectCompanionEvent is Record's lock and insert of one event.
+func expectCompanionEvent(mock sqlmock.Sqlmock, kind, subject, state string) {
+	mock.ExpectExec(regexp.QuoteMeta("SELECT pg_advisory_xact_lock($1)")).
+		WithArgs(persistence.CompanionEventsLockKey).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO companion_events")).
+		WithArgs(kind, subject, state, "p", nil, nil, nil).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
+}
 
 func strPtrLocal(s string) *string { return &s }
 
@@ -554,9 +622,11 @@ func verifyTransitionConditionalSQL(
 
 	mock.ExpectExec("ignored").WillReturnResult(sqlmock.NewResult(0, 1))
 
+	// CLOSED writes no companion event (#1115), so the call is the one
+	// UPDATE this helper captures.
 	_, err = repo.TransitionConditional(
 		context.Background(), "task-1",
-		[]persistence.TaskStatus{"RUNNING"}, "COMPLETED", opts,
+		[]persistence.TaskStatus{"RUNNING"}, "CLOSED", opts,
 	)
 	if err != nil {
 		t.Fatalf("TransitionConditional: %v", err)

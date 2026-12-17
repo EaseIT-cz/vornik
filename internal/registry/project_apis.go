@@ -14,27 +14,27 @@ import (
 // design §8.3; plan P4.5). In this release only agent-namespace projects
 // declare them; operator projects use gateway.providers.
 type ProjectAPI struct {
-	Name    string         `yaml:"name"`
-	BaseURL string         `yaml:"base_url"`
+	Name    string         `yaml:"name" doc:"Name of this API connection, unique within the project."`
+	BaseURL string         `yaml:"base_url" doc:"Base URL of the API; calls are made to paths under it."`
 	Auth    ProjectAPIAuth `yaml:"auth,omitempty"`
 	// Methods are the HTTP methods the API is approved for.
-	Methods []string `yaml:"methods"`
+	Methods []string `yaml:"methods" doc:"HTTP methods the API is approved for."`
 	// Writes is true exactly when Methods names a write (anything but GET
 	// and HEAD). Writes are never called by a role: a workflow proposes
 	// them, one approval each (plan P4.8).
-	Writes bool `yaml:"writes,omitempty"`
+	Writes bool `yaml:"writes,omitempty" doc:"True exactly when methods includes anything other than GET or HEAD. Roles never call writes: a workflow proposes them and each one needs an approval."`
 	// Account is the label of the account this API connection acts as
 	// (agent-administered design §22.2.1). Absent means the default account.
-	Account string `yaml:"account,omitempty"`
+	Account string `yaml:"account,omitempty" doc:"Label of the account this API connection acts as. When absent, the default account is used."`
 }
 
 // ProjectAPIAuth injects one credential from a secret at call time. Header is
 // the default placement; QueryParam supports legacy APIs that require key=.
 type ProjectAPIAuth struct {
-	Header     string `yaml:"header,omitempty"`
-	QueryParam string `yaml:"query_param,omitempty"`
-	ValueFrom  string `yaml:"value_from,omitempty"`
-	Prefix     string `yaml:"prefix,omitempty"`
+	Header     string `yaml:"header,omitempty" doc:"Header that carries the credential from value_from. The default placement; cannot be combined with query_param."`
+	QueryParam string `yaml:"query_param,omitempty" doc:"Query parameter that carries the credential, for older APIs that require key=. Cannot be combined with header or prefix."`
+	ValueFrom  string `yaml:"value_from,omitempty" doc:"The credential, as a secret:// reference to a secret listed in permissions.secrets; injected at call time. Required when header, query_param or prefix is set."`
+	Prefix     string `yaml:"prefix,omitempty" doc:"Text put before the credential in the header, such as \"Bearer \" (at most 32 characters). Header auth only."`
 	// OAuth signs the API in with OAuth 2.0 (GitHub #963); set, the static
 	// fields above are empty and the token goes in Authorization: Bearer.
 	OAuth *ProjectAPIOAuth `yaml:"oauth,omitempty"`
@@ -45,23 +45,23 @@ type ProjectAPIAuth struct {
 // part 6, §6.14): the authorization-code flow with PKCE, the user signing in
 // on the approver device, and four provider options.
 type ProjectAPIOAuth struct {
-	AuthorizationEndpoint string   `yaml:"authorization_endpoint"`
-	TokenEndpoint         string   `yaml:"token_endpoint"`
-	Scopes                []string `yaml:"scopes,omitempty"`
+	AuthorizationEndpoint string   `yaml:"authorization_endpoint" doc:"URL of the provider's OAuth 2.0 authorization endpoint."`
+	TokenEndpoint         string   `yaml:"token_endpoint" doc:"URL of the provider's OAuth 2.0 token endpoint, used for the code exchange and refresh."`
+	Scopes                []string `yaml:"scopes,omitempty" doc:"OAuth scopes to request."`
 	// ClientID is the app's public client id; ClientSecretFrom its client
 	// secret as a secret:// reference, empty for a public client.
-	ClientID         string `yaml:"client_id"`
-	ClientSecretFrom string `yaml:"client_secret_from,omitempty"`
+	ClientID         string `yaml:"client_id" doc:"Public OAuth client ID for the app."`
+	ClientSecretFrom string `yaml:"client_secret_from,omitempty" doc:"A secret:// reference to the OAuth client secret; empty for a public client."`
 	// SendResource sends the RFC 8707 resource parameter; omitted means
 	// false (Google refuses it).
-	SendResource bool `yaml:"send_resource,omitempty"`
+	SendResource bool `yaml:"send_resource,omitempty" doc:"Whether to send the RFC 8707 resource parameter during OAuth; omitted means false."`
 	// AuthorizeParams ride the authorize request (Google: access_type,
 	// prompt); TokenParams the code exchange and the refresh (Withings:
 	// action); TokenResponsePath names the object the token response is
 	// wrapped in (Withings: body).
-	AuthorizeParams   map[string]string `yaml:"authorize_params,omitempty"`
-	TokenParams       map[string]string `yaml:"token_params,omitempty"`
-	TokenResponsePath string            `yaml:"token_response_path,omitempty"`
+	AuthorizeParams   map[string]string `yaml:"authorize_params,omitempty" doc:"Additional string parameters sent with the OAuth authorization request."`
+	TokenParams       map[string]string `yaml:"token_params,omitempty" doc:"Additional string parameters sent with the OAuth authorization-code exchange and token refresh."`
+	TokenResponsePath string            `yaml:"token_response_path,omitempty" doc:"Name of the object that wraps the OAuth token response."`
 }
 
 var (

@@ -13,6 +13,7 @@ import (
 	"vornik.io/vornik/internal/agentadmin"
 	"vornik.io/vornik/internal/agentns"
 	"vornik.io/vornik/internal/agenttools"
+	"vornik.io/vornik/internal/companionsub"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/registry"
 )
@@ -41,6 +42,9 @@ type SetupView struct {
 	// namespace's approver approved and the operator has not withdrawn
 	// (design §18.14 finding 1): live rows only.
 	ApprovedModelDestinations []SetupModelDestination `json:"approved_model_destinations"`
+	// Subscription is the key's event webhook (GitHub #1115 stage 3):
+	// state, kinds, URL and credential name, never a token.
+	Subscription *companionsub.View `json:"subscription,omitempty"`
 }
 
 // SetupNotification is one content-free terminal approval signal for an
@@ -235,6 +239,11 @@ func (s *agentAdminService) ListSetup(ctx context.Context, key *persistence.APIK
 		return SetupView{}, err
 	}
 	v := SetupView{Namespace: ns, CeilingUSD: st.CeilingUSD, Projects: []SetupProject{}, Pending: []SetupRequest{}, Failed: []SetupRequest{}}
+	if subs := s.c.companionSubscriptions(); subs != nil {
+		if v.Subscription, err = subs.Get(ctx, key); err != nil {
+			return SetupView{}, err
+		}
+	}
 	// runs_on and approved_model_destinations come from ONE read of the
 	// approval rows, so a withdrawal landing during this call cannot make
 	// the answer contradict itself (review 20261003-195e F1). The rows are

@@ -177,6 +177,12 @@ var restartOnlyPaths = []restartOnlyPath{
 		reason: "rendered into onboarding links from the start-time config",
 		value:  func(c *Config) string { return c.Telegram.WebUIBaseURL },
 	},
+	{
+		path: "instance_role",
+		reason: "the companion whoami reads it from the start-time config, which a " +
+			"reload never swaps (GitHub #1045)",
+		value: func(c *Config) string { return c.InstanceRole },
+	},
 }
 
 // secretSetOrUnset reports whether a credential-shaped value is present without

@@ -61,6 +61,17 @@ except for indentation:
   123 measured runs each, each rolled up with its own arm's harness.
   `learning-2x2-gemma4-paired.json` holds every task's mean tokens per arm and
   the pre-registered paired tests, so the result can be recomputed from it.
+- `small-model-qwen4-{A,B3,D}.summary.json`: the 2026-12 small-model study's
+  arms (`Qwen4-35B-A3B`; A on `2026.12.1-143-ge224ccfac`, B3 on
+  `2026.12.2-96-g52f7eaf92`, D on `2026.12.2-157-ge9112b7f3`), 274 measured
+  runs each. These are summaries computed from each arm's journals, not the
+  harness's rollup: D's attempts run as child tasks the journals do not
+  record, so its rollup's tokens, cost, time and tool calls are near zero
+  and wrong. D's tokens per run are read from the bench database instead,
+  and each file says how its tokens were counted.
+  `small-model-qwen4-paired.json` holds every task's mean pass and
+  completion per arm (task ids only, no task text) and the pre-registered
+  sign tests, so the result can be recomputed from it.
 - `agent-20261031-off.rollup.json` and `agent-20261031-on.rollup.json`: the
   2026-10-31 row (`gemma-4-26b-a4b`, `2026.10.7-94-g3246baad0`), without and
   with container hardening; 90 journals each.

@@ -334,7 +334,7 @@
     {
       "bundle": "claude-code",
       "file": "contrib/claude-code-companion/hooks/session-start.sh",
-      "line": 258,
+      "line": 265,
       "tool": "list",
       "arguments": {
         "limit": 20
@@ -343,7 +343,7 @@
     {
       "bundle": "claude-code",
       "file": "contrib/claude-code-companion/hooks/session-start.sh",
-      "line": 317,
+      "line": 324,
       "tool": "recent_memory",
       "arguments": {
         "limit": 5,

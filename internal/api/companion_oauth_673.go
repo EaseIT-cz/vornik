@@ -344,7 +344,7 @@ func (s *Server) oauthToken(w http.ResponseWriter, r *http.Request) {
 	case "refresh_token":
 		s.oauthRefresh(w, r, o, resource)
 	case oauthDeviceGrantType:
-		s.oauthDeviceToken(w, r, resource)
+		s.oauthDeviceToken(w, r, o, resource)
 	default:
 		oauthError(w, http.StatusBadRequest, "unsupported_grant_type", "authorization_code, refresh_token or device_code")
 	}

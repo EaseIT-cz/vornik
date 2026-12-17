@@ -161,6 +161,8 @@ func TestTaskRepository_Contract(t *testing.T) {
 func TestTaskRepository_CountMirrorsList(t *testing.T) {
 	db := newTestDB(t)
 	repotest.RunTaskCountMirrorsListSuite(t, sqlite.NewTaskRepository(db.DB))
+	repotest.RunTaskTypeFilterSuite(t, sqlite.NewTaskRepository(db.DB))
+	repotest.RunTaskIdempotencySuite(t, sqlite.NewTaskRepository(db.DB))
 }
 
 // TestAPIKeyRepository_Contract — security-critical lookup contract.
@@ -354,6 +356,21 @@ func TestTaskJudgeVerdictRepository_Contract(t *testing.T) {
 	repotest.RunTaskJudgeVerdictSuite(t,
 		sqlite.NewTaskJudgeVerdictRepository(db.DB),
 		sqlite.NewTaskRepository(db.DB))
+}
+
+// TestTaskJudgeVerdictSchema_Contract_1090 — the schema refuses a second
+// verdict row for one task (GitHub #1090).
+func TestTaskJudgeVerdictSchema_Contract_1090(t *testing.T) {
+	db := newTestDB(t)
+	repotest.RunTaskJudgeVerdictSchemaSuite(t, sqlite.NewTaskRepository(db.DB),
+		func(ctx context.Context, id, taskID, projectID string) error {
+			_, err := db.ExecContext(ctx, `INSERT INTO task_judge_verdicts (id, project_id, task_id, role, model, verdict, recorded_at)
+				VALUES (?, ?, ?, 'judge', 'm', 'pass', ?)`, id, projectID, taskID, persistence.SQLiteTime(time.Now().UTC()))
+			if err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed: task_judge_verdicts.task_id") {
+				return persistence.ErrDuplicateKey
+			}
+			return err
+		})
 }
 
 // TestTaskPostMortemRepository_Contract — last-write-wins upsert.
@@ -826,9 +843,26 @@ func TestCompanionPush_Contract(t *testing.T) {
 				t.Fatalf("seed task: %v", err)
 			}
 		},
+		SetCheckpoint: func(t *testing.T, id, checkpointID string) string {
+			t.Helper()
+			var v any
+			if checkpointID != "" {
+				v = checkpointID
+			}
+			if _, err := db.Exec(`UPDATE tasks SET open_checkpoint_id = ? WHERE id = ?`, v, id); err != nil {
+				t.Fatal(err)
+			}
+			return checkpointID
+		},
 		SetStatus: func(t *testing.T, id, status string) {
 			t.Helper()
 			if _, err := db.Exec(`UPDATE tasks SET status = ? WHERE id = ?`, status, id); err != nil {
+				t.Fatal(err)
+			}
+		},
+		SetWorkflowID: func(t *testing.T, id, wf string) {
+			t.Helper()
+			if _, err := db.Exec(`UPDATE tasks SET workflow_id = ? WHERE id = ?`, wf, id); err != nil {
 				t.Fatal(err)
 			}
 		},
@@ -985,4 +1019,36 @@ func TestTaskMessageIDs_670_Contract(t *testing.T) {
 func TestTaskMessageAfter_679_Contract(t *testing.T) {
 	db := newTestDB(t)
 	repotest.RunTaskMessageAfterSuite(t, sqlite.NewTaskRepository(db.DB), sqlite.NewTaskMessageRepository(db.DB), "t679")
+}
+
+// TestCompanionEvents_Contract runs the GitHub #1115 event table and
+// subscription suite on SQLite.
+func TestCompanionEvents_Contract(t *testing.T) {
+	db := newTestDB(t)
+	repotest.RunCompanionEventsSuite(t, db.DB, sqlite.NewCompanionEventRepository(db.DB),
+		sqlite.NewCompanionSubscriptionRepository(db.DB), sqlite.NewAPIKeyRepository(db.DB))
+}
+
+// TestCompanionEventSites_Contract runs the GitHub #1115 stage 2b write
+// sites (broker action, run and inbox events) on SQLite.
+func TestCompanionEventSites_Contract(t *testing.T) {
+	db := newTestDB(t)
+	repotest.RunCompanionEventSitesSuite(t, repotest.CompanionEventSitesHarness{
+		Events:  sqlite.NewCompanionEventRepository(db.DB),
+		Actions: sqlite.NewBrokerActionRepository(db.DB),
+		Grants:  sqlite.NewBrokerGrantRepository(db.DB),
+		Epochs:  sqlite.NewAccountTransitionRepository(db.DB),
+		Tasks:   sqlite.NewTaskRepository(db.DB),
+	})
+}
+
+// TestApprovalEventSites_Contract runs the GitHub #1115 stage-2a write
+// sites (approval, credential, connection) on SQLite.
+func TestApprovalEventSites_Contract(t *testing.T) {
+	db := newTestDB(t)
+	repotest.RunApprovalEventSitesSuite(t, repotest.ApprovalEventSitesHarness{
+		DB: db.DB, Events: sqlite.NewCompanionEventRepository(db.DB),
+		Approvals: sqlite.NewApproverDeviceRepository(db.DB), Secrets: sqlite.NewAgentSecretRepository(db.DB),
+		Transitions: sqlite.NewAccountTransitionRepository(db.DB), Tokens: sqlite.NewMCPOAuthTokenRepository(db.DB),
+	})
 }

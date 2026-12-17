@@ -585,8 +585,9 @@ func (c *Container) initScheduler() error {
 	// park alerts, so it must receive the same budget notifier every other
 	// subsystem gets (dispatcher/autonomy/api/ui) — without this the executor's
 	// soft AND hard alerts are dead no-ops.
-	if c.TelegramBot != nil {
-		executorOpts = append(executorOpts, executor.WithBudgetNotifier(c.TelegramBot))
+	// The executor also writes the #1115 budget_near_cap event.
+	if n := c.budgetNotifier(); n != nil {
+		executorOpts = append(executorOpts, executor.WithBudgetNotifier(n))
 	}
 	if registry := c.observabilityRegistry(); registry != nil {
 		executorOpts = append(executorOpts, executor.WithPrometheusRegistry(registry))

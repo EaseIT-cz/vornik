@@ -167,6 +167,9 @@ func (c *Container) agentAdmin() *agentAdminService {
 	// A tools approval that waited for this request is filed now (design
 	// §19.15, GitHub #409). Only widening changes hold project locks.
 	devices.RegisterTerminalObserver(persistence.ApprovalKindWideningChange, s.fileWaitingTools)
+	// A companion event-subscription target that was rejected, expired or
+	// withdrawn (GitHub #1115 stage 3).
+	devices.RegisterTerminalObserver(persistence.ApprovalKindWideningChange, s.subscriptionRequestEnded)
 	// A moot cover request is withdrawn (design §9.2d, GitHub #264).
 	devices.RegisterWithdrawable(persistence.ApprovalKindWideningChange)
 	// A credential slot's effect stores what its decision carried: the
@@ -926,6 +929,10 @@ type approvalPayload struct {
 	// filed (design §19.14.10): its sign-in returns to the connector page,
 	// which approves the tools, so the callback files no tools request.
 	Connector string `json:"connector,omitempty"`
+	// Subscription marks a companion event-subscription target request
+	// (GitHub #1115 stage 3): no proposal; its effect activates the
+	// subscription or promotes its held URL.
+	Subscription *subscriptionApproval `json:"subscription,omitempty"`
 }
 
 func (s *agentAdminService) requestApproval(ctx context.Context, p *persistence.ControlPlaneProposal, ch agentadmin.Change) (AgentAdminResult, error) {
@@ -948,7 +955,7 @@ func (s *agentAdminService) fileRequest(ctx context.Context, kind, changeID stri
 	}
 	id := row.ID
 	url := strings.TrimRight(s.c.Config.PublicOrigin(), "/") + "/ui/approve/" + id
-	return AgentAdminResult{ChangeID: changeID, Effect: EffectAwaiting, ApprovalURL: url, Sentence: ch.Sentence}, nil
+	return AgentAdminResult{ChangeID: changeID, RequestID: id, Effect: EffectAwaiting, ApprovalURL: url, Sentence: ch.Sentence}, nil
 }
 
 // requestRowOf is a pending approval row carrying payload, canonical and
@@ -985,7 +992,11 @@ func requestRowOf(kind string, payload approvalPayload, ch agentadmin.Change) (p
 // approvals can neither both pass against a stale ceiling nor lower it.
 func (s *agentAdminService) applyApproved(ctx context.Context, r persistence.AgentApprovalRequestRow) error {
 	var pl approvalPayload
-	if err := json.Unmarshal(r.Rendered, &pl); err != nil || pl.ProposalID == "" {
+	decodeErr := json.Unmarshal(r.Rendered, &pl)
+	if decodeErr == nil && pl.Subscription != nil {
+		return s.applySubscription(ctx, r, pl.Subscription) // GitHub #1115 stage 3
+	}
+	if decodeErr != nil || pl.ProposalID == "" {
 		return fmt.Errorf("%w: the request does not name its change", approverdevice.ErrPermanent)
 	}
 	p, err := s.proposals.GetByID(ctx, pl.ProposalID)
@@ -1332,6 +1343,7 @@ func (s *agentAdminService) loadStateExcluding(ctx context.Context, ns, homeProj
 	if mode, err := s.c.Config.Broker.WritesMode(); err == nil && mode == "on" {
 		st.WritesOn = true // proposals need broker.writes (plan P4.8)
 	}
+	st.PushOn = s.c.companionPushWired() // a schedule's notify needs it (#1114 part 3)
 	if b, err := s.grants.GetCeiling(ctx, ns); err == nil {
 		st.CeilingUSD = b.CeilingUSD
 	} else if !errors.Is(err, persistence.ErrNotFound) {

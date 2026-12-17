@@ -20,9 +20,10 @@ func NewTaskJudgeVerdictRepository(db DBTX) *TaskJudgeVerdictRepository {
 	return &TaskJudgeVerdictRepository{db: db}
 }
 
-// Record persists a verdict row; ErrDuplicateKey on second write
-// for the same task. Mirrors the Postgres pre-insert idempotency
-// check (one verdict per task).
+// Record persists a verdict row; ErrDuplicateKey when the task already
+// has one. The schema's task_id UNIQUE is the one enforcer, as Postgres's
+// uq_task_judge_verdicts_task is (GitHub #1090); ON CONFLICT DO NOTHING
+// turns a lost race into ErrDuplicateKey instead of a raw constraint error.
 func (r *TaskJudgeVerdictRepository) Record(ctx context.Context, v *persistence.TaskJudgeVerdict) error {
 	if v == nil {
 		return fmt.Errorf("nil verdict")
@@ -30,25 +31,28 @@ func (r *TaskJudgeVerdictRepository) Record(ctx context.Context, v *persistence.
 	if v.RecordedAt.IsZero() {
 		v.RecordedAt = time.Now().UTC()
 	}
-	var exists int
-	if err := r.db.QueryRowContext(ctx,
-		`SELECT EXISTS(SELECT 1 FROM task_judge_verdicts WHERE task_id = ?)`, v.TaskID,
-	).Scan(&exists); err != nil {
-		return err
-	}
-	if exists != 0 {
-		return persistence.ErrDuplicateKey
-	}
-	_, err := r.db.ExecContext(ctx, `
+	res, err := r.db.ExecContext(ctx, `
 		INSERT INTO task_judge_verdicts (
 			id, project_id, task_id, role, model, verdict,
 			confidence, signals, summary, cost_usd, recorded_at, failure_class
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (task_id) DO NOTHING`,
 		v.ID, v.ProjectID, v.TaskID, v.Role, v.Model, v.Verdict,
 		v.Confidence, nullableBlob(v.Signals), v.Summary, v.CostUSD, sqliteTime(v.RecordedAt),
 		nullableString(v.FailureClass),
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	// Zero rows means the task_id conflict only while this statement has
+	// one conflict target and no WHERE clause; a change to either must
+	// revisit this mapping.
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return persistence.ErrDuplicateKey
+	}
+	return nil
 }
 
 // GetByTask returns the single verdict for a task, ErrNotFound otherwise.

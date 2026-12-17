@@ -94,6 +94,8 @@ func TestCompanionGrant_AgentAdmin(t *testing.T) {
 			agentGrantBody("H"), agentGrantBody("a--b"), agentGrantBody(""),
 			{"clientKind": "hermes", "agentAdmin": true, "namespace": "hermes", "skillAdmin": true},
 			{"clientKind": "hermes", "agentAdmin": true, "namespace": "hermes", "memoryWrite": true},
+			// #1112: an agent admin key carries no tool list.
+			{"clientKind": "hermes", "agentAdmin": true, "namespace": "hermes", "allowedTools": []string{"whoami"}},
 		} {
 			rec := httptest.NewRecorder()
 			srv.CompanionGrant(rec, grantRequest(t, body, operatorKey, true))

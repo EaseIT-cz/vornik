@@ -1111,10 +1111,29 @@ func (c *Client) setStreamableHeaders(ctx context.Context, httpReq *http.Request
 type toolNameHeaderKey struct{}
 
 // setToolNameHeader sets X-Vornik-Tool on a tools/call request (GitHub #1059).
+// The name is advertised by the server, so it is sent only when it is a
+// plausible tool name (GitHub #1108 item 9); otherwise no header is sent and
+// the receiver applies its default body limit.
 func setToolNameHeader(ctx context.Context, httpReq *http.Request) {
-	if v, ok := ctx.Value(toolNameHeaderKey{}).(string); ok && v != "" {
+	if v, ok := ctx.Value(toolNameHeaderKey{}).(string); ok && safeToolHeaderName(v) {
 		httpReq.Header.Set("X-Vornik-Tool", v)
 	}
+}
+
+// safeToolHeaderName reports whether name is 1-128 characters from the MCP
+// tool-name alphabet: A-Z, a-z, 0-9, underscore, hyphen and dot.
+func safeToolHeaderName(name string) bool {
+	if name == "" || len(name) > 128 {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.'
+		if !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // mcpHTTPStatusError maps a >=400 streamable-http response to an error,

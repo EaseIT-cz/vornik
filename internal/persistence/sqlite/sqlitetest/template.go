@@ -18,13 +18,13 @@ import (
 )
 
 // The migrated template (storage-abstraction design, "SQLite test fixtures",
-// 2026-10-13 amendment). Migrating a fresh file costs about 10 s on this host
-// (every schema statement commits under synchronous(FULL), so every one is an
-// fsync); copying an already-migrated file and opening it costs well under
-// 100 ms. So a test process migrates ONE file, keeps its bytes, and every File
-// (and Open of a path that does not exist yet) writes those bytes to the
-// test's own path and opens that, with the same FixtureConfig. Memory and
-// Connect are unchanged.
+// 2026-10-13 amendment). Migrating a fresh file cost about 10 s on this host
+// (every schema statement committed under synchronous(FULL), so every one was
+// an fsync; since 2026-12-16, #1098, fixtures commit without fsync); copying
+// an already-migrated file and opening it costs well under 100 ms. So a test
+// process migrates ONE file, keeps its bytes, and every File (and Open of a
+// path that does not exist yet) writes those bytes to the test's own path and
+// opens that, with the same FixtureConfig. Memory and Connect are unchanged.
 
 // templateImage is a migrated, checkpointed database file's bytes, and the
 // schema fingerprint the current code's Migrate produces.

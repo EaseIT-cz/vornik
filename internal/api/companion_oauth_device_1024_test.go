@@ -216,10 +216,12 @@ func TestDevice1024_AnEnterpriseMemberSignsADeviceIn(t *testing.T) {
 	b.cookies[authsession.SessionCookieName] = "tok-alice"
 	b.cookies[authsession.CSRFCookieName] = "csrf-alice-0123456789"
 	_, flow := enterCode(b, user)
-	if page := b.get(oauthConsentPath + "?flow=" + flow).Body.String(); !strings.Contains(page, user) || !strings.Contains(page, "Member alice") {
+	page := b.get(oauthConsentPath + "?flow=" + flow).Body.String()
+	if !strings.Contains(page, user) || !strings.Contains(page, "Member alice") {
 		t.Fatalf("the consent page does not show the typed code and the member: %s", page)
 	}
-	if rec := b.post(url.Values{"flow": {flow}, "decision": {"approve"}}, origin673); rec.Code != http.StatusOK {
+	hash := entryHashField.FindStringSubmatch(page)[1] // #1108 item 7: the mint needs it
+	if rec := b.post(url.Values{"flow": {flow}, "decision": {"approve"}, "entry_hash": {hash}}, origin673); rec.Code != http.StatusOK {
 		t.Fatalf("approve: %d %s", rec.Code, rec.Body.String())
 	}
 	code, out := pollDevice(e, client, device)

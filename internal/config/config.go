@@ -24,14 +24,14 @@ import (
 // containers, gated by project. Value is ${VAR}-expanded at config load.
 type NamedSecret struct {
 	// Name is the environment variable name the agent sees (e.g. BROKER_API_KEY).
-	Name string `yaml:"name" json:"name"`
+	Name string `yaml:"name" json:"name" doc:"Environment variable name the agent sees for this secret."`
 	// Value is the secret. Use ${VAR} to pull it from the daemon environment
 	// rather than committing plaintext to YAML.
-	Value string `yaml:"value" json:"value"`
+	Value string `yaml:"value" json:"value" doc:"The secret's value. Write ${VAR} to take it from the daemon's environment instead of storing it in the file."`
 	// AllowedProjects scopes injection. Empty = every project (all-access,
 	// matching the AllowedTools convention); otherwise only the listed
 	// projects' agents receive the value.
-	AllowedProjects []string `yaml:"allowed_projects" json:"allowed_projects"`
+	AllowedProjects []string `yaml:"allowed_projects" json:"allowed_projects" doc:"Projects whose agents receive this secret. Empty: every project."`
 }
 
 // SteeringOperatorAlertConfig names a single operator chat recipient to alert
@@ -39,11 +39,11 @@ type NamedSecret struct {
 // notifier can only reach chat-originated tasks). Empty Channel disables it.
 type SteeringOperatorAlertConfig struct {
 	// Channel is the conversation channel to alert ("telegram"/"slack"/"email").
-	Channel string `yaml:"channel" json:"channel"`
+	Channel string `yaml:"channel" json:"channel" doc:"Channel the alert is sent on: \"telegram\", \"slack\" or \"email\"."`
 	// Session is the native session id within that channel (e.g. a Telegram chat_id).
-	Session string `yaml:"session" json:"session"`
+	Session string `yaml:"session" json:"session" doc:"The channel's own conversation ID the alert is sent to, for example a chat ID."`
 	// Address is the email recipient, required only when Channel == "email".
-	Address string `yaml:"address" json:"address"`
+	Address string `yaml:"address" json:"address" doc:"Email recipient for the alert. Required only when channel is \"email\"."`
 }
 
 // RegistryConfig is the deployed-tree loading policy — loader-validator
@@ -82,8 +82,8 @@ type ClusterConfig struct {
 
 // ExpectedEndpointConfig is one operator-declared endpoint to validate.
 type ExpectedEndpointConfig struct {
-	Name string `yaml:"name" json:"name"`
-	URL  string `yaml:"url" json:"url"`
+	Name string `yaml:"name" json:"name" doc:"A name for this endpoint, used in the cluster monitor's and the cluster check's reports."`
+	URL  string `yaml:"url" json:"url" doc:"The endpoint's URL, which the cluster monitor and the cluster check probe."`
 	Kind string `yaml:"kind" json:"kind" doc:"https | readyz | mtls-relay | db"`
 }
 
@@ -199,7 +199,7 @@ type CostTuningCanaryConfig struct {
 	Enabled bool `yaml:"enabled" json:"enabled" doc:"Enable the cost/quality canary + regression auto-rollback guard. Opt-in; default false. Live-reloadable and re-checked at trip time."`
 	// Swarms is the per-swarm rollout allow-list; empty means all non-trading
 	// swarms. Consulted at discover AND trip time.
-	Swarms []string `yaml:"swarms" json:"swarms" doc:"Per-swarm allow-list for the canary guard; empty means all non-trading swarms. Consulted at discover and trip time."`
+	Swarms []string `yaml:"swarms" json:"swarms" doc:"Per-swarm allow-list for the canary guard; empty means every swarm the canary covers by default. Consulted at discover and trip time."`
 	// ScanInterval is the guard's tick cadence. Empty => 15m.
 	ScanInterval string `yaml:"scan_interval" json:"scan_interval" doc:"Canary guard scan/tick interval (Go duration). Empty means 15m."`
 	// Window (W) is both the baseline look-back and the post-apply watch window.
@@ -370,6 +370,13 @@ type Config struct {
 	ControlPlane ControlPlaneConfig `yaml:"control_plane" json:"control_plane" doc:"Control-plane worker knobs (self-healing incident detection)."`
 
 	Registry RegistryConfig `yaml:"registry" json:"registry" doc:"Config-tree loading policy (what a rejected project file does at boot)."`
+
+	// InstanceRole is what the operator says this instance is: production,
+	// test or dev; empty when unsaid. The companion whoami reports it so a
+	// model does not guess the role from the database name (GitHub #1045:
+	// a production database with "test" in its name drew a warning on every
+	// call).
+	InstanceRole string `yaml:"instance_role" json:"instance_role" doc:"What this instance is: production, test or dev. Empty (the default) means unspecified. Reported by the companion whoami tool, which tells models to trust it over the database, project or host name and, when it is unspecified, not to infer a role from those names. Restart to apply." since:"2026.12.4"`
 
 	// NamedSecrets are operator-declared secrets injected into agent
 	// containers ONLY for the projects each one allows — a per-secret
@@ -811,9 +818,9 @@ type AgentAdminConfig struct {
 // PrivateAPIHost is one agent_admin.private_api_hosts item (agent-administered
 // design part 06 §6.12, GitHub #403): a plain string sets Host only.
 type PrivateAPIHost struct {
-	Host      string   `yaml:"host"`
-	Addresses []string `yaml:"addresses,omitempty"`
-	Projects  []string `yaml:"projects,omitempty"`
+	Host      string   `yaml:"host" doc:"Host name or IP literal, optionally with :port (an IPv6 literal takes its port in brackets); compared without case or a trailing dot. An item written as a plain string sets only this field."`
+	Addresses []string `yaml:"addresses,omitempty" doc:"CIDRs or addresses that every dial of this host must resolve inside, public or private. Not allowed for an IP-literal host, whose address is already fixed. Empty: no address pin."`
+	Projects  []string `yaml:"projects,omitempty" doc:"Agent project IDs (<namespace>--<project>) this host serves. Empty: every agent project, so name the projects when more than one agent project exists."`
 }
 
 // UnmarshalYAML accepts a string (the form shipped in 2026.11.5) or a
@@ -973,14 +980,14 @@ func (c BrokerDaemonConfig) EffectiveActionTimeout() (time.Duration, error) {
 // block→Telegram notify design (2026-07-19).
 type BlockNotifyConfig struct {
 	// Enabled turns the Manager.Execute notify hook on. Default false → inert.
-	Enabled bool `yaml:"enabled"`
+	Enabled bool `yaml:"enabled" doc:"Sends a notification when the scraper is blocked on a listed portal. Default false."`
 	// Cooldown is the minimum gap between notifications for the same
 	// (project, portal), as a Go duration string ("6h"). Empty/invalid → 6h.
-	Cooldown string `yaml:"cooldown"`
+	Cooldown string `yaml:"cooldown" doc:"Least time, as a duration, between two block notifications for the same project and portal. Empty or invalid means 6h."`
 	// Portals is the curated host allowlist — only a block on one of these
 	// hosts (or a subdomain) fires a notification. Empty → nothing fires
 	// (no noise until the operator curates the list).
-	Portals []string `yaml:"portals"`
+	Portals []string `yaml:"portals" doc:"Hosts a block notification is sent for; a subdomain counts. Empty: none is sent."`
 }
 
 // ComposerConfig tunes the NL Automation Composer — the wizard's
@@ -1012,10 +1019,10 @@ type ComposerConfig struct {
 // ProjectBudget semantics, and the composer never emits a zero cap
 // (§5.4), so the loader fills any zero here from the shipped defaults.
 type ComposerBudget struct {
-	DailySoftUSD   float64 `yaml:"daily_soft_usd"`
-	DailyHardUSD   float64 `yaml:"daily_hard_usd"`
-	MonthlySoftUSD float64 `yaml:"monthly_soft_usd"`
-	MonthlyHardUSD float64 `yaml:"monthly_hard_usd"`
+	DailySoftUSD   float64 `yaml:"daily_soft_usd" doc:"Daily soft spending cap, in US dollars, the automation composer writes into a project it composes when the model leaves the budget out; crossing it logs a warning. 0 means the shipped default, 1."`
+	DailyHardUSD   float64 `yaml:"daily_hard_usd" doc:"Daily hard spending cap, in US dollars, the automation composer writes into a project it composes when the model leaves the budget out; crossing it blocks new work. 0 means the shipped default, 3."`
+	MonthlySoftUSD float64 `yaml:"monthly_soft_usd" doc:"Monthly soft spending cap, in US dollars, the automation composer writes into a project it composes when the model leaves the budget out; crossing it logs a warning. 0 means the shipped default, 15."`
+	MonthlyHardUSD float64 `yaml:"monthly_hard_usd" doc:"Monthly hard spending cap, in US dollars, the automation composer writes into a project it composes when the model leaves the budget out; crossing it blocks new work. 0 means the shipped default, 40."`
 }
 
 // Composer default constants (design §5.4 — deliberately tight).
@@ -1167,7 +1174,7 @@ type BlackboxConfig struct {
 	// blackbox.DefaultReplaySafeTools; an explicit empty list stubs
 	// EVERY tool. Names may be bare (broker_get_orders) or fully
 	// qualified (mcp__broker__get_orders) — both match.
-	ReplaySafeTools []string `yaml:"replay_safe_tools"`
+	ReplaySafeTools []string `yaml:"replay_safe_tools" doc:"Tools allowed to run for real during a counterfactual replay: read-only or idempotent ones. Every other tool returns a \"skipped\" result, so a replay cannot change anything. Unset uses the built-in list; an empty list stubs every tool. Names may be bare or fully qualified."`
 	// ChronicFailure is the opt-in chronic_failure detector class (GitHub
 	// #1062 C; blackbox_1062.go).
 	ChronicFailure ChronicFailureConfig `yaml:"chronic_failure" doc:"The opt-in chronic_failure trigger: fires on a lasting absolute execution failure rate, which the spike rule cannot see." since:"2026.12.3"`
@@ -1239,24 +1246,24 @@ func (c MCPConfig) Validate() error {
 type MediaHandlesConfig struct {
 	// Sources are fully-qualified tool names whose result data_uri is
 	// stashed (e.g. mcp__scraper__encode_image).
-	Sources []string `yaml:"sources"`
+	Sources []string `yaml:"sources" doc:"Fully qualified names of tools whose image results (data URIs) are stashed by the daemon, so the agent handles a short reference instead of the image."`
 	// Sinks are tools whose HTML arg is scanned for cid: refs and whose
 	// images arg receives the matching payloads.
 	Sinks []MediaSinkConfig `yaml:"sinks"`
 	// MaxBytesPerImage caps a single stashed image (default 2_000_000).
-	MaxBytesPerImage int64 `yaml:"max_bytes_per_image,omitempty"`
+	MaxBytesPerImage int64 `yaml:"max_bytes_per_image,omitempty" doc:"Largest image, in bytes, that is stashed. 0 means 2,000,000."`
 	// MaxImagesPerTask caps stashed images per task (default 20).
-	MaxImagesPerTask int `yaml:"max_images_per_task,omitempty"`
+	MaxImagesPerTask int `yaml:"max_images_per_task,omitempty" doc:"Most images stashed per task. 0 means 20."`
 	// IdleTTL evicts a task's stashed media after this idle duration
 	// (Go duration string, default 30m).
-	IdleTTL string `yaml:"idle_ttl,omitempty"`
+	IdleTTL string `yaml:"idle_ttl,omitempty" doc:"How long, as a duration, a task's stashed images are kept after their last use. Empty or invalid means 30m."`
 }
 
 // MediaSinkConfig maps a sink tool's HTML and images argument names.
 type MediaSinkConfig struct {
-	Tool      string `yaml:"tool"`
-	HTMLArg   string `yaml:"html_arg"`
-	ImagesArg string `yaml:"images_arg"`
+	Tool      string `yaml:"tool" doc:"Fully qualified name of a tool that receives stashed images, for example an email or publishing tool."`
+	HTMLArg   string `yaml:"html_arg" doc:"Argument of the sink tool holding HTML, which is scanned for cid: references to stashed images."`
+	ImagesArg string `yaml:"images_arg" doc:"Argument of the sink tool that receives the images the HTML references."`
 }
 
 // MCPServerConfig defines one daemon-level MCP server. Field set
@@ -1440,7 +1447,7 @@ type GitHubProviderSettings struct {
 	// into ClientSecret after parse; downstream code reads only
 	// ClientSecret.
 	// json:"-": the resolved secret must never serialize outward (mirrors storage SecretAccessKey at config.go:527); the API redaction layer is defense-in-depth, not the only line.
-	ClientSecret     string `yaml:"client_secret" json:"-"`
+	ClientSecret     string `yaml:"client_secret" json:"-" doc:"The GitHub OAuth app's client secret. Set this or the client-secret file, not both. Redacted from any config output."`
 	ClientSecretFile string `yaml:"client_secret_file" json:"client_secret_file" doc:"Path to the GitHub OAuth client secret (preferred over inline)."`
 	// Org enables the membership check (read:org scope). NON-members
 	// still provision as awaiting-access (SOFT gate, agreed 2026-06-05)
@@ -1471,13 +1478,13 @@ type AdminConfig struct {
 	// Enabled gates the entire admin surface. When false, every
 	// `/ui/admin/*` URL returns 404 NOT 403 (per design doc §10 —
 	// hiding the surface from probes is the whole point).
-	Enabled bool `yaml:"enabled"`
+	Enabled bool `yaml:"enabled" doc:"Turns the admin surface on. When false, every admin page answers 404 rather than 403, so its existence is not disclosed. Default false."`
 	// AllowedKeys lists the `sk-vornik-*` keys that have admin
 	// scope. Static-keys map values (legacy) are matched against
 	// this list verbatim; DB-backed keys are matched against the
 	// key string the caller presented. Membership in this list is
 	// what flips the rendered "Admin" nav link on for an operator.
-	AllowedKeys []string `yaml:"allowed_keys"`
+	AllowedKeys []string `yaml:"allowed_keys" doc:"Operator API keys (sk-vornik-…) that carry admin scope. Only these keys see the admin pages and may perform admin actions."`
 	// OperatorKeyIDs names which admin-class static keys are the
 	// operator's own (GitHub #499, operator decision A19): a task started
 	// with one counts as the operator's for memory verification (design 22,
@@ -1571,7 +1578,7 @@ type IntentjudgeConfig struct {
 	// Empty leaves the chat router's default in place — recommend
 	// a small OSS classifier like gpt-oss-20b or gemma-4-26b. The
 	// refiner doesn't need a reasoning model.
-	RefinerModel string `yaml:"refiner_model"`
+	RefinerModel string `yaml:"refiner_model" doc:"Model the background refiner uses. Empty uses the chat router's default; a small classifier model is enough."`
 }
 
 // SecretsConfig declares the secret-leak detection layer. Empty/
@@ -1627,25 +1634,25 @@ type ToolCredentialConfig struct {
 	// Tool is the tool-name prefix whose output carries the credential
 	// (e.g. "mcp__pagedrop__pagedrop_publish"). Matched by prefix, like
 	// TrustedOutputTools.
-	Tool string `yaml:"tool"`
+	Tool string `yaml:"tool" doc:"Tool-name prefix whose output carries the credential."`
 	// CredentialField is a dotted path into the tool result JSON to the
 	// credential value (e.g. "password" or "data.credentials.password"). No
 	// array indexing. A missing key at any level means no capture. Use this
 	// for tools that return a JSON object.
-	CredentialField string `yaml:"credential_field"`
+	CredentialField string `yaml:"credential_field" doc:"Dotted path, in the tool's JSON result, to the credential. No array indexes; a missing key means nothing is captured."`
 	// ArtifactField is an optional dotted path to the URL the credential
 	// unlocks, tying the two together in the surfaced output.
-	ArtifactField string `yaml:"artifact_field"`
+	ArtifactField string `yaml:"artifact_field" doc:"Dotted path, in the tool's JSON result, to the URL the credential unlocks, so the two are shown together."`
 	// CredentialPattern is a regexp with one capture group extracting the
 	// credential from a tool's HUMAN-READABLE TEXT output (e.g.
 	// "Password:\\s*(\\S+)" for PageDrop). Use this for tools that return
 	// prose rather than JSON. Takes precedence over CredentialField.
-	CredentialPattern string `yaml:"credential_pattern"`
+	CredentialPattern string `yaml:"credential_pattern" doc:"Regular expression with one capture group that extracts the credential from the tool's text output; used instead of credential_field when both are set. An entry needs this or credential_field."`
 	// ArtifactPattern is an optional regexp (one capture group) extracting the
 	// artifact URL from text output (e.g. "View:\\s*(\\S+)").
-	ArtifactPattern string `yaml:"artifact_pattern"`
+	ArtifactPattern string `yaml:"artifact_pattern" doc:"Regular expression with one capture group that extracts, from the tool's text output, the URL the credential unlocks."`
 	// Label is the operator-facing name for the credential ("viewing password").
-	Label string `yaml:"label"`
+	Label string `yaml:"label" doc:"What to call the credential when it is shown, for example \"viewing password\". Empty means \"credential\"."`
 }
 
 // NormalizedToolCredentials returns the capture mappings with invalid entries
@@ -1683,25 +1690,25 @@ func (s SecretsConfig) NormalizedToolCredentials() []ToolCredentialConfig {
 // custom regexes + a list of default-pattern names to disable.
 type SecretsPatternsConfig struct {
 	Custom  []SecretsPatternConfig `yaml:"custom"`
-	Disable []string               `yaml:"disable"`
+	Disable []string               `yaml:"disable" doc:"Names of built-in patterns to turn off."`
 }
 
 // SecretsPatternConfig is one operator-supplied pattern. Name
 // must be unique across the (default + custom) set; conflict at
 // load time is a fatal startup error.
 type SecretsPatternConfig struct {
-	Name        string `yaml:"name"`
-	Regex       string `yaml:"regex"`
-	Description string `yaml:"description"`
+	Name        string `yaml:"name" doc:"The pattern's name, unique across the built-in and custom patterns; a clash stops the daemon at start."`
+	Regex       string `yaml:"regex" doc:"Regular expression a secret matches."`
+	Description string `yaml:"description" doc:"What this pattern matches, for people reading findings and the pattern list."`
 }
 
 // SecretsEntropyConfig overrides the entropy-detector defaults.
 // Disabled=true skips the entropy pass entirely — operators with
 // high false-positive rates fall back to regex-only detection.
 type SecretsEntropyConfig struct {
-	Disabled bool    `yaml:"disabled"`
-	MinLen   int     `yaml:"min_len"`
-	MinBits  float64 `yaml:"min_bits"`
+	Disabled bool    `yaml:"disabled" doc:"Turns off the entropy check for random-looking secrets, leaving the named patterns only; for installs with many false positives. Default false."`
+	MinLen   int     `yaml:"min_len" doc:"Shortest string, in characters, the entropy check considers. 0 means 40."`
+	MinBits  float64 `yaml:"min_bits" doc:"Entropy, in bits per character, a string needs to count as a secret. 0 means 4.5."`
 }
 
 // EffectiveCostConfig mirrors budget.EffectiveCostConfig at the
@@ -1711,13 +1718,13 @@ type SecretsEntropyConfig struct {
 // projects or down for tighter spend governance.
 type EffectiveCostConfig struct {
 	Enabled            bool    `yaml:"enabled" doc:"Turn the drift monitor on."`
-	Interval           string  `yaml:"interval" doc:"Evaluation cadence."`                                        // "1h"
-	CurrentWindow      string  `yaml:"current_window"`                                                            // "24h"
-	BaselineWindow     string  `yaml:"baseline_window"`                                                           // "168h" (7d)
-	RatioThreshold     float64 `yaml:"ratio_threshold" doc:"Current/baseline cost ratio that triggers an alert."` // 2.0
-	MinCurrentSpendUSD float64 `yaml:"min_current_spend_usd"`                                                     // 0.10
-	MinBaselineOks     int64   `yaml:"min_baseline_oks"`                                                          // 5
-	Cooldown           string  `yaml:"cooldown"`                                                                  // "12h"
+	Interval           string  `yaml:"interval" doc:"Evaluation cadence."`                                                                                                                                                                // "1h"
+	CurrentWindow      string  `yaml:"current_window" doc:"Recent window, as a duration, whose cost per successful task is compared with the baseline. Empty means 24h."`                                                                 // "24h"
+	BaselineWindow     string  `yaml:"baseline_window" doc:"Window, as a duration, whose cost per successful task is the baseline the current window is compared with; make it a multiple of current_window. Empty means 168h (7 days)."` // "168h" (7d)
+	RatioThreshold     float64 `yaml:"ratio_threshold" doc:"Current/baseline cost ratio that triggers an alert."`                                                                                                                         // 2.0
+	MinCurrentSpendUSD float64 `yaml:"min_current_spend_usd" doc:"Spend, in US dollars, a role-and-model pair must reach in the current window before it can alert, so a single small task is not a signal. 0 means 0.10."`               // 0.10
+	MinBaselineOks     int64   `yaml:"min_baseline_oks" doc:"Fewest successful tasks the baseline window needs before an alert can fire; with fewer, the ratio is too thin to trust. 0 means 5."`                                         // 5
+	Cooldown           string  `yaml:"cooldown" doc:"How long, as a duration, a role-and-model pair stays quiet after an alert before it can alert again. Empty means 12h."`                                                              // "12h"
 }
 
 // WatchdogConfig holds the stuck-execution watchdog tunables.
@@ -1792,12 +1799,15 @@ type CircuitBreakerConfig struct {
 	// Go duration string. Default "2h".
 	Window string `yaml:"window" doc:"Rolling window the count is measured over."`
 	// SkipClasses lists failure classes that don't count toward the
-	// breaker. Defaults to ["CANCELLED","BUDGET_BLOCKED","RATE_LIMITED"]:
-	// CANCELLED is operator-initiated, BUDGET_BLOCKED is operator
-	// policy fired correctly, RATE_LIMITED is upstream-transient and
-	// already retried. Tripping the breaker on these would just
-	// punish operators for healthy enforcement.
-	SkipClasses []string `yaml:"skip_classes"`
+	// breaker. Empty uses CANCELLED, BUDGET_BLOCKED, RATE_LIMITED and
+	// PROMPT_TOKEN_BUDGET (defaultCircuitBreakerSkipClasses in
+	// internal/service): CANCELLED is operator-initiated, BUDGET_BLOCKED
+	// is operator policy fired correctly, RATE_LIMITED is
+	// upstream-transient and already retried, and PROMPT_TOKEN_BUDGET
+	// was a BUDGET_BLOCKED case before it had its own class. Tripping
+	// the breaker on these would punish operators for healthy
+	// enforcement.
+	SkipClasses []string `yaml:"skip_classes" doc:"Task failure classes that do not count towards the circuit breaker. Empty uses CANCELLED, BUDGET_BLOCKED, RATE_LIMITED and PROMPT_TOKEN_BUDGET: failures that say nothing about a project's health."`
 }
 
 // RetentionConfig holds the daemon-wide defaults for the retention sweeper.
@@ -1835,7 +1845,7 @@ type RetentionConfig struct {
 	// compiled default of 90, which is deliberately longer than the tasks
 	// window so a task's origin row outlives the task. Rows a live task
 	// still references are never pruned.
-	ChatAuditDays  int `yaml:"chat_audit_days"`
+	ChatAuditDays  int `yaml:"chat_audit_days" doc:"Days the chat audit log, and the prompt bodies it points to, are kept. 0 means 90. Rows a running task still uses are never pruned."`
 	TasksDays      int `yaml:"tasks_days" doc:"Days to keep task rows."`
 	ExecutionsDays int `yaml:"executions_days" doc:"Days to keep execution rows."`
 	ArtifactsDays  int `yaml:"artifacts_days" doc:"Days to keep artifacts."`
@@ -1844,13 +1854,13 @@ type RetentionConfig struct {
 	// has an effect when operators want messages pruned *earlier*
 	// than their parent task. Default 0 → cascade-only (no
 	// independent prune).
-	TaskMessagesDays int `yaml:"task_messages_days"`
+	TaskMessagesDays int `yaml:"task_messages_days" doc:"Days task messages are kept, by creation date. 0 (the default): kept until their task is deleted."`
 	// MemoryChunksDays is the operator-level escape hatch for the
 	// project_memory_chunks table. The class taxonomy's per-class
 	// TTL handles ordinary retention; this field caps every chunk
 	// regardless of class. Default 0 → forever; class TTL only.
 	// SaaS-readiness design § 3.13.
-	MemoryChunksDays int `yaml:"memory_chunks_days"`
+	MemoryChunksDays int `yaml:"memory_chunks_days" doc:"Upper limit, in days, on every memory's age, whatever its class's own limit. 0 (the default): only each class's limit applies."`
 	// GraphQuarantineDays bounds how long knowledge-graph rows PARKED by
 	// retention survive before they are hard-deleted. Always-on; zero → the
 	// compiled default of 30 days.
@@ -1864,12 +1874,12 @@ type RetentionConfig struct {
 	// limitation is independent of Art 17, so this horizon is what keeps the
 	// parked population bounded. The window is a grace period for operator
 	// error, not for the data.
-	GraphQuarantineDays int `yaml:"graph_quarantine_days"`
+	GraphQuarantineDays int `yaml:"graph_quarantine_days" doc:"Days knowledge-graph rows set aside by retention are kept before they are deleted. 0 means 30."`
 	// MemoryIngestAuditDays bounds the memory_ingest_audit table (both
 	// companion + agent deposit trails). Always-on; zero → compiled
 	// default of 90 days. Without a sweep the table grows unbounded.
 	// Mitigation plan §7.3.
-	MemoryIngestAuditDays int `yaml:"memory_ingest_audit_days"`
+	MemoryIngestAuditDays int `yaml:"memory_ingest_audit_days" doc:"Days the memory ingest audit (companion and agent deposits) is kept. 0 means 90."`
 	// MemoryPolicyEvalAllowDays / MemoryPolicyEvalBlockDays bound the
 	// memory_policy_evaluations table (Policy-Aware Memory Firewall
 	// audit trail). Always-on; zero → compiled defaults (allow 30d,
@@ -1877,8 +1887,8 @@ type RetentionConfig struct {
 	// swept aggressively; block rows are the compliance trail and live
 	// a year. Without a sweep the table grows unbounded
 	// (drift-mitigation §8.3 / firewall LLD § Retention).
-	MemoryPolicyEvalAllowDays int `yaml:"memory_policy_eval_allow_days"`
-	MemoryPolicyEvalBlockDays int `yaml:"memory_policy_eval_block_days"`
+	MemoryPolicyEvalAllowDays int `yaml:"memory_policy_eval_allow_days" doc:"Days the memory-policy audit keeps its \"allowed\" rows. 0 means 30."`
+	MemoryPolicyEvalBlockDays int `yaml:"memory_policy_eval_block_days" doc:"Days the memory-policy audit keeps its \"blocked\" rows. 0 means 365."`
 	// MemoryEvictionAuditDays bounds memory_eviction_audit and
 	// memory_eviction_runs — the hard-eviction tombstones and their
 	// headers. Always-on; zero → compiled default of 365 days.
@@ -1889,7 +1899,7 @@ type RetentionConfig struct {
 	// retention, though, and until 2026-09-03 neither was swept by
 	// anything. The two expire together on this one window, tombstones
 	// before their headers (run_id is ON DELETE RESTRICT).
-	MemoryEvictionAuditDays int `yaml:"memory_eviction_audit_days"`
+	MemoryEvictionAuditDays int `yaml:"memory_eviction_audit_days" doc:"Days the records of hard-deleted memories are kept. 0 means 365."`
 	// ResponseCacheDays evicts rows from llm_response_cache (LLM
 	// caching Phase E) whose last_hit_at is older than the window.
 	// Global table — not scoped by project — so this sweep runs
@@ -2006,14 +2016,14 @@ type RealIPConfig struct {
 // (the postgres driver uses Host/Port/User/Password/SSLMode; the
 // upcoming sqlite driver will read Path instead).
 type DatabaseConfig struct {
-	Driver   string `yaml:"driver"`                                                                             // Backend driver: "postgres" (default) or "sqlite"
+	Driver   string `yaml:"driver" doc:"Database backend: \"postgres\" (the default) or \"sqlite\"."`           // Backend driver: "postgres" (default) or "sqlite"
 	Host     string `yaml:"host" doc:"PostgreSQL host."`                                                        // PostgreSQL host
 	Port     int    `yaml:"port" doc:"PostgreSQL port."`                                                        // PostgreSQL port
 	Name     string `yaml:"name" doc:"Database name."`                                                          // PostgreSQL database name
 	User     string `yaml:"user" doc:"Database user."`                                                          // PostgreSQL user
 	Password string `yaml:"password" doc:"Password. Prefer the VORNIK_DATABASE_PASSWORD environment variable."` // PostgreSQL password
 	SSLMode  string `yaml:"sslmode" doc:"One of disable, require, verify-ca, verify-full."`                     // PostgreSQL SSL mode (disable, require, verify-ca, verify-full)
-	Path     string `yaml:"path"`                                                                               // SQLite database file path (driver="sqlite")
+	Path     string `yaml:"path" doc:"SQLite database file. Read only when driver is \"sqlite\"."`              // SQLite database file path (driver="sqlite")
 
 	// MaxOpenConns and MaxIdleConns size the PostgreSQL pool (GitHub #1042).
 	// Zero means the built-in default (PoolLimits), not "unlimited".
@@ -2220,11 +2230,11 @@ type SchedulerConfig struct {
 type RuntimeConfig struct {
 	// UserNSMode controls the Podman user namespace mode for agent containers.
 	// Empty uses the Podman default.
-	UserNSMode string `yaml:"userns_mode"`
+	UserNSMode string `yaml:"userns_mode" doc:"Podman user-namespace mode for agent containers, used as given with no fallback. Empty tries the default mode, then keep-id, then host (only when allow_host_userns is on)."`
 
 	// AllowHostUserns controls whether vornik is allowed to fall back to --userns=host
 	// if rootless podman namespace setup fails. Allowing this reduces isolation.
-	AllowHostUserns bool `yaml:"allow_host_userns"`
+	AllowHostUserns bool `yaml:"allow_host_userns" doc:"Lets an agent container fall back to the host's user namespace (--userns=host) when the more isolated modes fail. This weakens isolation. Default false."`
 
 	// RunAsUser overrides the container's USER directive, passed to podman as
 	// --user. Accepts "uid", "uid:gid" or "user:group" forms. Leave empty to
@@ -2363,8 +2373,8 @@ type ModelChoice struct {
 }
 
 type ModelLimitConfig struct {
-	MaxTokens   int `yaml:"max_tokens"`
-	ContextSize int `yaml:"context_size"`
+	MaxTokens   int `yaml:"max_tokens" doc:"Output-token cap per call for this model. 0 sends no cap, so the provider's default applies."`
+	ContextSize int `yaml:"context_size" doc:"This model's context window, in tokens. 0 uses the provider's default."`
 	// Reasoning is the model's default reasoning level: off, low, medium or
 	// high (GitHub #869). Agent roles get it through their environment, and
 	// since GitHub #1017 the daemon's own chat calls get it from the router
@@ -2412,7 +2422,7 @@ type MetricsConfig struct {
 	// (possibly containerized) Prometheus authenticate WITHOUT being
 	// handed the full admin key — a compromised scraper then can't act
 	// as admin. Empty disables the token path (admin key only).
-	ScrapeToken string `yaml:"scrape_token"`
+	ScrapeToken string `yaml:"scrape_token" doc:"A read-only token the protected /metrics endpoint accepts besides the admin key, so a Prometheus scraper never needs the admin key. Empty: only the admin key works."`
 	// PreviousScrapeToken is the scrape token being rotated out, accepted
 	// beside ScrapeToken during the overlap (GitHub #582 §6.3 F3). Written and
 	// cleared by the rotation operation.
@@ -2509,14 +2519,14 @@ type APIConfig struct {
 	// literal "_external" — visible on the spend dashboard but not
 	// rolled into any real project's panel. SaaS deployments
 	// typically pin this to a dedicated billing project.
-	ExternalAPIBillingProjectID string `yaml:"external_api_billing_project_id" json:"external_api_billing_project_id"`
+	ExternalAPIBillingProjectID string `yaml:"external_api_billing_project_id" json:"external_api_billing_project_id" doc:"Project that cost rows from the OpenAI- and Ollama-compatible proxy endpoints are charged to when the caller sends no project header. Empty: they are recorded under \"_external\", visible on the spend dashboard but in no project's totals."`
 
 	// SingleTenantOperatorID is the operator identity stamped on
 	// auth-off requests that need a non-empty operator (wizard
 	// sessions, UI drafts banner). Empty falls back to the
 	// daemon-wide default `local:dev`. Auth-enabled deployments
 	// ignore this — the verified API-key principal wins.
-	SingleTenantOperatorID string `yaml:"single_tenant_operator_id" json:"single_tenant_operator_id"`
+	SingleTenantOperatorID string `yaml:"single_tenant_operator_id" json:"single_tenant_operator_id" doc:"Operator identity recorded on requests when API authentication is off. Empty means \"local:dev\". Ignored when authentication is on: the API key's own principal is used."`
 
 	// RateLimit holds the data-plane rate-limit primitives. Each
 	// nested block is optional; a zero block keeps the daemon's
@@ -2548,14 +2558,14 @@ type APIRateLimitConfig struct {
 	// per-route limiters remain in-process — those primitives are
 	// SaaS-acceptable at single-daemon scale and the storage
 	// abstraction adds latency to the auth-hot path.
-	Backend string `yaml:"backend" json:"backend"`
+	Backend string `yaml:"backend" json:"backend" doc:"Where per-project rate-limit counters live: \"memory\" (the default, one daemon) or \"postgres\" (shared by several daemons). An unknown value falls back to \"memory\" with a startup warning. Per-key, per-IP and per-route limiters stay in memory either way."`
 
 	// CounterRetention is the lookback the per-table sweeper keeps
 	// in ratelimit_counters. Empty / 0 defaults to 24h — covers
 	// the trailing-hour cap by a comfortable margin and keeps the
 	// table size bounded under sustained traffic. Only consulted
 	// when Backend == "postgres".
-	CounterRetention string `yaml:"counter_retention" json:"counter_retention"`
+	CounterRetention string `yaml:"counter_retention" json:"counter_retention" doc:"How long the \"postgres\" backend keeps rate-limit counters before sweeping them, as a duration (for example 24h). Empty or invalid means 24h. Only read when backend is \"postgres\"."`
 }
 
 // CompanionKeyRateLimit is the default per-key limit every companion key
@@ -2725,7 +2735,7 @@ type ChatConfig struct {
 	// Provider is a *-cli backend. Empty resolves via PATH.
 	// (For Provider=="router", each sub-provider in router.* has its
 	// own binary/endpoint fields; this field is ignored.)
-	CLIBinary string `yaml:"cli_binary"`
+	CLIBinary string `yaml:"cli_binary" doc:"Path of the CLI binary when the chat provider is a CLI backend. Empty finds it on PATH. Ignored by the router provider, whose sub-providers each set their own."`
 	// Router holds multi-provider config used when Provider=="router".
 	Router   ChatRouterConfig `yaml:"router"`
 	Endpoint string           `yaml:"endpoint" doc:"OpenAI-compatible base URL (single-provider mode)."`
@@ -2809,11 +2819,10 @@ type ChatConfig struct {
 	// = never defer. Added after the 2026-07-15 pagedrop incident where
 	// the assistant catalog crossed the fixed threshold and the
 	// dispatcher declared it had "no access" to a documented tool.
-	DeferredToolThreshold int    `yaml:"deferred_tool_threshold" doc:"MCP catalog size above which chat sessions defer MCP tools behind tool_search. 0 = default (20); negative = never defer."`
-	MaxConcurrentRequests int    `yaml:"max_concurrent_requests" doc:"Max in-flight chat backend calls; excess queues."` // max in-flight chat backend calls; less-urgent requests queue
-	SystemPrompt          string `yaml:"system_prompt"`
-	ContextSize           int    `yaml:"context_size" doc:"Context-window tokens."`    // context window tokens; 0 = provider default
-	MaxTokens             int    `yaml:"max_tokens" doc:"Max output tokens per call."` // max output tokens per call; 0 = provider default
+	DeferredToolThreshold int `yaml:"deferred_tool_threshold" doc:"MCP catalog size above which chat sessions defer MCP tools behind tool_search. 0 = default (20); negative = never defer."`
+	MaxConcurrentRequests int `yaml:"max_concurrent_requests" doc:"Max in-flight chat backend calls; excess queues."` // max in-flight chat backend calls; less-urgent requests queue
+	ContextSize           int `yaml:"context_size" doc:"Context-window tokens."`                                      // context window tokens; 0 = provider default
+	MaxTokens             int `yaml:"max_tokens" doc:"Max output tokens per call."`                                   // max output tokens per call; 0 = provider default
 	// Thinking/reasoning is configured PER SUBPROVIDER under the router
 	// (claude_subscription.thinking_budget, codex_subscription.effort_level,
 	// claude_cli.effort_level), not as a top-level chat knob — a top-level
@@ -2985,14 +2994,14 @@ type ChatHealthConfig struct {
 type ChatCLISubConfig struct {
 	// Enabled gates the sub-provider. When false, routes pointing at
 	// this kind are dropped at init time with a warning.
-	Enabled bool `yaml:"enabled"`
+	Enabled bool `yaml:"enabled" doc:"Turns this sub-provider on. When false, routes that point at it are dropped at start with a warning. Default false."`
 	// Binary is the CLI binary's absolute path. Empty resolves via
 	// PATH — usually fine interactively but systemd user services
 	// inherit a minimal PATH, so setting an absolute path is safer.
-	Binary string `yaml:"binary"`
+	Binary string `yaml:"binary" doc:"Absolute path of the CLI binary. Empty finds it on PATH; a systemd user service has a minimal PATH, so an absolute path is safer."`
 	// Model is the default --model argument. Leave empty to let the
 	// CLI pick (required for Codex under ChatGPT-account auth).
-	Model string `yaml:"model"`
+	Model string `yaml:"model" doc:"Model passed to the CLI as --model. Empty lets the CLI choose its default; codex-cli signed in with an account needs it empty."`
 	// EffortLevel controls CLAUDE_CODE_EFFORT_LEVEL for the claude
 	// CLI subprocess (Sonnet 4.6 / Opus 4.6 / Opus 4.7 adaptive
 	// reasoning). Values: "low", "medium", "high", "xhigh", "max".
@@ -3014,7 +3023,7 @@ type ChatHTTPSubConfig struct {
 	// the upstream gateway picks a default (Bedrock applies the
 	// model's hard max output, often 128k+, which collapses the
 	// usable input budget on long-context models like glm-5).
-	MaxTokens int `yaml:"max_tokens"`
+	MaxTokens int `yaml:"max_tokens" doc:"Output-token cap for each call to this sub-provider. 0 inherits chat.max_tokens; if both are 0 the upstream picks its own default, which may leave little room for input on long-context models."`
 }
 
 // ChatVertexSubConfig describes the Google Vertex AI (Gemini) sub-provider.
@@ -3044,10 +3053,10 @@ type ChatVertexSubConfig struct {
 	// Endpoint overrides the constructed URL. Leave empty in normal
 	// deployments — set only when talking to a proxy or a preview
 	// endpoint that doesn't follow the standard hostname pattern.
-	Endpoint string `yaml:"endpoint"`
+	Endpoint string `yaml:"endpoint" doc:"Overrides the provider URL the daemon builds. Leave empty unless you call through a proxy or a preview endpoint."`
 	// MaxTokens caps the response output length. 0 = use the provider
 	// default.
-	MaxTokens int `yaml:"max_tokens"`
+	MaxTokens int `yaml:"max_tokens" doc:"Output-token cap per call. 0 uses the provider's default."`
 }
 
 // ChatOpenRouterSubConfig describes the OpenRouter sub-provider. Requests
@@ -3063,7 +3072,7 @@ type ChatOpenRouterSubConfig struct {
 	APIKey string `yaml:"api_key" doc:"OpenRouter API key."`
 	// Endpoint overrides the OpenAI-compat base URL. Empty defaults to
 	// https://openrouter.ai/api/v1. Set only for a proxy/preview.
-	Endpoint string `yaml:"endpoint"`
+	Endpoint string `yaml:"endpoint" doc:"Base URL of the OpenAI-compatible API. Empty uses the provider's public endpoint; set it only for a proxy."`
 	// Model is the default model ID used when no per-request override is
 	// supplied — typically a ":free" variant
 	// (e.g. "deepseek/deepseek-r1:free"). Per-role `model:` values routed
@@ -3076,12 +3085,12 @@ type ChatOpenRouterSubConfig struct {
 	FreeOnly bool `yaml:"free_only" doc:"Reject any non-:free model — a hard guard against accidental spend."`
 	// Referer sets the HTTP-Referer header OpenRouter uses for app
 	// attribution. Empty defaults to "vornik/<version>" (no website URL).
-	Referer string `yaml:"referer"`
+	Referer string `yaml:"referer" doc:"HTTP-Referer header the provider uses to attribute calls to an app. Empty means \"vornik/<version>\"."`
 	// Title sets the X-Title header (app display name). Empty defaults to
 	// "vornik".
-	Title string `yaml:"title"`
+	Title string `yaml:"title" doc:"X-Title header: the app name the provider shows. Empty means \"vornik\"."`
 	// MaxTokens caps per-call output tokens. 0 inherits chat.max_tokens.
-	MaxTokens int `yaml:"max_tokens"`
+	MaxTokens int `yaml:"max_tokens" doc:"Output-token cap per call. 0 inherits chat.max_tokens."`
 }
 
 // ChatOllamaCloudSubConfig describes the Ollama Cloud sub-provider.
@@ -3107,7 +3116,7 @@ type ChatOllamaCloudSubConfig struct {
 	APIKey string `yaml:"api_key" doc:"Ollama Cloud API key."`
 	// Endpoint overrides the OpenAI-compat base URL. Empty defaults to
 	// https://ollama.com/v1. Set only for a proxy/preview.
-	Endpoint string `yaml:"endpoint"`
+	Endpoint string `yaml:"endpoint" doc:"Base URL of the OpenAI-compatible API. Empty uses the provider's cloud endpoint; set it only for a proxy."`
 	// Model is the default model ID used when no per-request override
 	// is supplied, e.g. "gpt-oss:120b" or "glm-5.2:cloud". This is the
 	// REAL Ollama Cloud model ID as published in the catalogue — no
@@ -3115,7 +3124,7 @@ type ChatOllamaCloudSubConfig struct {
 	// sub-provider.
 	Model string `yaml:"model" doc:"Ollama Cloud default model, e.g. gpt-oss:120b."`
 	// MaxTokens caps per-call output tokens. 0 inherits chat.max_tokens.
-	MaxTokens int `yaml:"max_tokens"`
+	MaxTokens int `yaml:"max_tokens" doc:"Output-token cap per call. 0 inherits chat.max_tokens."`
 }
 
 // ChatBedrockSubConfig describes the AWS Bedrock native sub-provider.
@@ -3162,7 +3171,7 @@ type ChatBedrockSubConfig struct {
 	// call. 0 inherits chat.max_tokens; if both are unset Bedrock
 	// applies the model's hard max output (often 128k+, which
 	// collapses the input budget on long-context models).
-	MaxTokens int `yaml:"max_tokens"`
+	MaxTokens int `yaml:"max_tokens" doc:"Output-token cap for each call to this sub-provider. 0 inherits chat.max_tokens; if both are 0 the model's own maximum applies, which can leave little room for input on long-context models."`
 }
 
 // ChatCodexSubscriptionSubConfig configures the direct ChatGPT-
@@ -3173,7 +3182,7 @@ type ChatBedrockSubConfig struct {
 // CLI does, and (b) lets us keep control of the tool catalog —
 // only tools we declare are visible to the model.
 type ChatCodexSubscriptionSubConfig struct {
-	Enabled bool `yaml:"enabled"`
+	Enabled bool `yaml:"enabled" doc:"Turns this sub-provider on. When false, routes that point at it are dropped at start with a warning. Default false."`
 	// AuthPath overrides ~/.codex/auth.json. Empty = default. A separate
 	// copy keeps the daemon and the interactive CLI from spending each
 	// other's single-use refresh tokens, but `codex login` then no longer
@@ -3181,7 +3190,7 @@ type ChatCodexSubscriptionSubConfig struct {
 	AuthPath string `yaml:"auth_path" doc:"The daemon's own copy of the Codex login; empty = ~/.codex/auth.json. With a separate copy, codex login does not reach the daemon: after logging in, copy ~/.codex/auth.json to this path (mode 0600); the daemon picks it up within a minute."`
 	// Model is the default model id passed in the request body.
 	// Empty = "gpt-6-luna" (#772; the subscription refuses gpt-5.4).
-	Model string `yaml:"model"`
+	Model string `yaml:"model" doc:"Model ID sent with each call. Empty means gpt-6-luna."`
 	// EffortLevel is the `reasoning.effort` field. Accepts
 	// "low" | "medium" | "high". Empty = don't send the field.
 	EffortLevel string `yaml:"effort_level" doc:"Codex reasoning effort: low|medium|high (empty = omit)."`
@@ -3196,17 +3205,17 @@ type ChatCodexSubscriptionSubConfig struct {
 // operators whose CLI stores tokens in Keychain can instead export
 // CLAUDE_CODE_OAUTH_TOKEN and leave AuthPath empty.
 type ChatClaudeSubscriptionSubConfig struct {
-	Enabled bool `yaml:"enabled"`
+	Enabled bool `yaml:"enabled" doc:"Turns this sub-provider on. When false, routes that point at it are dropped at start with a warning. Default false."`
 	// AuthPath overrides ~/.claude/.credentials.json. Empty = default.
-	AuthPath string `yaml:"auth_path"`
+	AuthPath string `yaml:"auth_path" doc:"The daemon's own copy of the login credentials. Empty uses ~/.claude/.credentials.json. With a separate copy the daemon and an interactive login do not spend each other's single-use refresh tokens, but a new interactive login no longer reaches the daemon."`
 	// Model is the default model id (e.g. claude-sonnet-4-6,
 	// claude-opus-4-6). Typically overridden per-request via the
 	// router when agent roles pin their own model.
-	Model string `yaml:"model"`
+	Model string `yaml:"model" doc:"Default model ID for this sub-provider. A role that names its own model overrides it per call."`
 	// MaxTokens caps the response output length. 0 = use the
 	// package default (8192). Required field on the wire; the
 	// provider synthesizes one so callers don't have to.
-	MaxTokens int `yaml:"max_tokens"`
+	MaxTokens int `yaml:"max_tokens" doc:"Output-token cap per call. 0 means 8192."`
 	// ThinkingBudget enables Anthropic extended thinking with the
 	// given budget_tokens. 0 disables thinking. Opus 4.7 always
 	// thinks regardless; this knob only matters for Opus 4.5/4.6
@@ -3215,7 +3224,7 @@ type ChatClaudeSubscriptionSubConfig struct {
 	// UserAgent overrides the User-Agent header. Empty = default
 	// "claude-cli/1.0.0 (external, <os>)" — posing as the CLI keeps
 	// us in the same rate-limit bucket the shipped binary uses.
-	UserAgent string `yaml:"user_agent"`
+	UserAgent string `yaml:"user_agent" doc:"User-Agent header sent with each call. Empty uses the built-in value."`
 }
 
 // ChatRouteConfig is one model-prefix → sub-provider mapping.
@@ -3242,13 +3251,13 @@ type ChatRouteConfig struct {
 	// route's calls behind a depth-N semaphore so autonomy bursts
 	// don't slam the upstream provider. Zero (the legacy default)
 	// keeps the previous "fire all calls in parallel" behaviour.
-	QueueDepth int `yaml:"queue_depth"`
+	QueueDepth int `yaml:"queue_depth" doc:"Maximum calls this route runs at once; further calls wait in a queue. 0: no limit, every call runs at once."`
 	// QueueTimeoutMs is the max wall time a queued call may wait
 	// before the router gives up and returns a 503-equivalent
 	// RouteOverflowError. Zero means "wait forever" — only safe
 	// when caller timeouts dominate. Recommended: small multiple
 	// of the upstream call's own timeout (e.g. 30000 = 30s).
-	QueueTimeoutMs int `yaml:"queue_timeout_ms"`
+	QueueTimeoutMs int `yaml:"queue_timeout_ms" doc:"How long, in milliseconds, a queued call may wait before the router gives up with a route-overflow error. 0 waits indefinitely; a small multiple of the upstream call's own timeout is a sensible value."`
 }
 
 // ResolvedAgentLLM returns the effective LLM config for agent containers.
@@ -3300,7 +3309,7 @@ type TelegramConfig struct {
 	// pinned to as its active project, mixing chat overhead with
 	// per-project task cost on the dashboards. Empty = legacy
 	// behaviour (active project wins).
-	DispatcherProjectID string `yaml:"dispatcher_project_id"`
+	DispatcherProjectID string `yaml:"dispatcher_project_id" doc:"Project the dispatcher's own model calls are charged to, so chat overhead stays out of other projects' costs. Empty: the conversation's active project."`
 	// DispatcherMaxIterations caps the dispatcher's tool-calling
 	// loop per chat turn. Default 10 (down from the historical 30
 	// — runaway tool loops were a recurring cost driver). Operators
@@ -3319,7 +3328,7 @@ type TelegramConfig struct {
 	// 9367192 (green), 16749490 (red), 16478047 (orange). Any
 	// other value (including 0) causes the bot to omit the
 	// field and let Telegram pick a default colour.
-	ForumTopicIconColor int `yaml:"forum_topic_icon_color"`
+	ForumTopicIconColor int `yaml:"forum_topic_icon_color" doc:"Colour of new forum-topic icons, as one of Telegram's six palette integers. Any other value, 0 included, lets Telegram choose."`
 	// WebUIBaseURL (optional) is the externally-reachable base URL
 	// of the daemon's web UI — e.g. "https://vornik.example.com".
 	// The 2026.6.0 /start onboarding wizard renders a clickable
@@ -3625,27 +3634,27 @@ type MemoryConfig struct {
 
 	// ConsolidateIntervalSeconds drives the periodic per-project
 	// gist-extraction loop (LLM-free, internal/memory/
-	// consolidate_worker.go). 0 disables the loop entirely —
-	// operators trigger gist generation on demand only. Default
-	// 600 (10 min); the library is sub-ms per kilobyte so leaving
-	// it on is cheap.
-	ConsolidateIntervalSeconds int `yaml:"consolidate_interval_seconds"`
+	// consolidate_worker.go). 0 means the default, 600 (10 min);
+	// a negative value turns the loop off, and operators trigger
+	// gist generation on demand only. The library is sub-ms per
+	// kilobyte, so leaving it on is cheap.
+	ConsolidateIntervalSeconds int `yaml:"consolidate_interval_seconds" doc:"Seconds between runs of the per-project term-summary loop, which makes no model calls. 0 means 600; a negative value turns the loop off."`
 
 	// ConsolidateMinTokenLength filters out single-character
 	// tokens before frequency ranking. Default 3 — keeps "NVDA" /
 	// "SPY" but drops "a" / "is" / "of".
-	ConsolidateMinTokenLength int `yaml:"consolidate_min_token_length"`
+	ConsolidateMinTokenLength int `yaml:"consolidate_min_token_length" doc:"Shortest word, in characters, the term summary counts. 0 means 3."`
 
 	// ConsolidateTopN bounds the ranked-list size persisted into
 	// project_gists.terms_json. Default 25 — matches the UI panel's
 	// "top terms" display budget.
-	ConsolidateTopN int `yaml:"consolidate_top_n"`
+	ConsolidateTopN int `yaml:"consolidate_top_n" doc:"Number of top terms kept per project. 0 means 25."`
 
 	// ConsolidateScanLimit caps the chunks per project the
 	// consolidator inspects each tick. Default 1000 — well above
 	// the 99th-percentile project size; raise for projects with
 	// long-tail corpora.
-	ConsolidateScanLimit int `yaml:"consolidate_scan_limit"`
+	ConsolidateScanLimit int `yaml:"consolidate_scan_limit" doc:"Most memories per project the term summary reads each run. 0 means 1000; raise it for large projects."`
 
 	// LLMConsolidateEnabled turns on the LLM-tier narrative pass
 	// — a short natural-language summary written into
@@ -3653,26 +3662,26 @@ type MemoryConfig struct {
 	// Off by default since it incurs per-tick LLM cost; opt in
 	// alongside `consolidate_llm_model` when you want the
 	// operator UI to surface a sentence-form project description.
-	LLMConsolidateEnabled bool `yaml:"llm_consolidate_enabled"`
+	LLMConsolidateEnabled bool `yaml:"llm_consolidate_enabled" doc:"Writes a short project summary with a model on top of the term summary. Default false, since each run costs a model call."`
 
 	// LLMConsolidateIntervalSeconds drives the LLM-tier
 	// narrative-generation loop. 0 → 3600 (1h). Slower than the
 	// LLM-free term loop because (a) narratives shift much more
 	// slowly than the term cloud and (b) per-tick cost matters.
-	LLMConsolidateIntervalSeconds int `yaml:"llm_consolidate_interval_seconds"`
+	LLMConsolidateIntervalSeconds int `yaml:"llm_consolidate_interval_seconds" doc:"Seconds between runs of the model-written project summary. 0 means 3600."`
 
 	// LLMConsolidateModel identifies the model used to generate
 	// project narratives. Empty leaves the chat router's default
 	// in place. Recommended a small OSS / managed model — the
 	// summary fits in one short paragraph so big-context models
 	// don't help.
-	LLMConsolidateModel string `yaml:"llm_consolidate_model"`
+	LLMConsolidateModel string `yaml:"llm_consolidate_model" doc:"Model for the project summary. Empty uses the chat router's default; a small model is enough for one paragraph."`
 
 	// LLMConsolidateSampleSize is how many chunk excerpts feed
 	// the narrative prompt. 0 → 8. Higher drives token cost up
 	// linearly; the summary doesn't improve materially past
 	// ~10 chunks.
-	LLMConsolidateSampleSize int `yaml:"llm_consolidate_sample_size"`
+	LLMConsolidateSampleSize int `yaml:"llm_consolidate_sample_size" doc:"Memory excerpts included in each project-summary prompt. 0 means 8; cost grows with the count, and quality levels off past about 10."`
 
 	// PromptInjectionScan controls the ingest prompt-injection gate,
 	// which scans chunk content for context-manipulation payloads (a
@@ -3736,7 +3745,7 @@ type InstinctConfig struct {
 
 	// MaxOutcomesPerTick caps the step-outcome rows pulled per tick.
 	// 0 → 2000.
-	MaxOutcomesPerTick int `yaml:"max_outcomes_per_tick"`
+	MaxOutcomesPerTick int `yaml:"max_outcomes_per_tick" doc:"Most step outcomes the instinct worker reads per tick. 0 means 2000."`
 
 	// MinSupport is the corroborating-outcome floor for the
 	// candidate→active transition. 0 → 3.
@@ -3746,9 +3755,9 @@ type InstinctConfig struct {
 	// RetireFloor are the confidence-model thresholds. 0 → design
 	// defaults (0.6 / 0.8 / 2 / 0.2).
 	ActiveConfidence  float64 `yaml:"active_confidence" doc:"Confidence floor for an active instinct."`
-	PromoteConfidence float64 `yaml:"promote_confidence"`
-	PromoteProjects   int     `yaml:"promote_projects"`
-	RetireFloor       float64 `yaml:"retire_floor"`
+	PromoteConfidence float64 `yaml:"promote_confidence" doc:"Confidence an active instinct needs, together with promote_projects, to be promoted to a global instinct shared across projects. 0 means 0.8."`
+	PromoteProjects   int     `yaml:"promote_projects" doc:"Projects that must corroborate an active instinct, together with promote_confidence, before it is promoted to a global instinct. 0 means 2."`
+	RetireFloor       float64 `yaml:"retire_floor" doc:"Confidence below which an instinct is retired. 0 means 0.2."`
 
 	// DecayHalflifeDays is the recency half-life for confidence decay.
 	// 0 → 30 (the design's 720h).
@@ -3757,17 +3766,17 @@ type InstinctConfig struct {
 	// Model is the cheap distill model for the (later-slice) LLM
 	// generalisation pass. Empty → fall back to chat.model. Inert in
 	// slice 1.
-	Model string `yaml:"model"`
+	Model string `yaml:"model" doc:"Model for the low-cost distillation pass that generalises instincts. Empty uses chat.model."`
 
 	// DeadDays is the retrieval prune-candidate threshold for the
 	// memory-hygiene consumer. 0 → 60. Inert in slice 1.
-	DeadDays int `yaml:"dead_days"`
+	DeadDays int `yaml:"dead_days" doc:"Days without retrieval after which the memory-hygiene consumer marks a memory as a prune candidate (advisory; nothing is deleted). Read only when instinct.consumers.memory_hygiene is on. 0 means 60."`
 
 	// MaxEvidenceAgeDays is the W1 evidence-freshness gate: when > 0, an
 	// instinct may not hold active/promoted while its newest corroboration
 	// is older than this many days (a freshly history-mined instinct gets a
 	// creation grace). 0 → gate OFF (no freshness gating).
-	MaxEvidenceAgeDays int `yaml:"max_evidence_age_days"`
+	MaxEvidenceAgeDays int `yaml:"max_evidence_age_days" doc:"When above 0, an instinct cannot stay active or promoted once its newest corroboration is older than this many days; a newly mined instinct gets a grace period. 0 turns the check off."`
 
 	// FloorMinCleanSupport / FloorConfidence are the W5 confidence floor:
 	// an instinct with >= FloorMinCleanSupport corroborations and ZERO
@@ -3775,8 +3784,8 @@ type InstinctConfig struct {
 	// FloorConfidence (applied before decay; mixed evidence never floored).
 	// Both must be > 0 to activate; either at 0 → floor OFF. Choose
 	// FloorConfidence < active_confidence so the floor never auto-activates.
-	FloorMinCleanSupport int     `yaml:"floor_min_clean_support"`
-	FloorConfidence      float64 `yaml:"floor_confidence"`
+	FloorMinCleanSupport int     `yaml:"floor_min_clean_support" doc:"Corroborations, with no contradiction, an instinct needs before its confidence is raised to floor_confidence. 0 in either floor setting turns the floor off."`
+	FloorConfidence      float64 `yaml:"floor_confidence" doc:"Confidence an instinct with floor_min_clean_support corroborations and no contradiction is raised to at least, before decay; mixed evidence is never raised. Both floor settings must be above 0 to take effect; keep this below active_confidence so the floor never activates an instinct by itself."`
 
 	// Consumers gates each behaviour-affecting consumer independently.
 	// All default false; all inert in slice 1.
@@ -3817,7 +3826,7 @@ type InstinctConsumersConfig struct {
 	// gate that lets a distilled instinct graduate out of the candidate
 	// cap. Default false → application rows are recorded but never affect
 	// scoring (byte-for-byte pre-slice-7 confidence).
-	ApplicationFeedback bool `yaml:"application_feedback"`
+	ApplicationFeedback bool `yaml:"application_feedback" doc:"Lets the results of applying instincts feed back into their confidence: an instinct that did not help loses confidence, and a distilled instinct needs successful applications before it graduates. Default false: applications are recorded but do not change scores."`
 
 	// ToolBudget supplies a learned complexity tier to toolbudget.Resolve on
 	// the ABSENT-VERDICT path only (the planner emitted no tier). Never
@@ -3884,14 +3893,14 @@ type MemoryClassifierConfig struct {
 	// the chat router's default in place. Recommended a small OSS
 	// model (gpt-oss-20b range) because classification is a
 	// closed-vocabulary task that doesn't need the bigger models.
-	Model string `yaml:"model"`
+	Model string `yaml:"model" doc:"Model for classification calls. Empty uses the chat router's default; a small model is enough for a fixed set of labels."`
 
 	// TimeoutSeconds caps a single LLM call. Default 30.
-	TimeoutSeconds int `yaml:"timeout_seconds"`
+	TimeoutSeconds int `yaml:"timeout_seconds" doc:"Time limit, in seconds, for one classification call. 0 means 30."`
 
 	// MaxPreviewBytes caps the chunk body sent to the LLM. Default
 	// 2048 — same rationale as the titler.
-	MaxPreviewBytes int `yaml:"max_preview_bytes"`
+	MaxPreviewBytes int `yaml:"max_preview_bytes" doc:"Bytes of a memory's text sent with each classification call. 0 means 2048."`
 
 	// AutoBackfillIntervalSeconds drives the background loop that
 	// classifies chunks the deterministic role-map left unclassified.
@@ -3901,12 +3910,12 @@ type MemoryClassifierConfig struct {
 	// existing deployments don't suddenly start billing LLM calls).
 	// Recommended ≥ 300 (5 min) to keep cache-warm semantics for the
 	// chat router.
-	AutoBackfillIntervalSeconds int `yaml:"auto_backfill_interval_seconds"`
+	AutoBackfillIntervalSeconds int `yaml:"auto_backfill_interval_seconds" doc:"Seconds between runs of the background classifier for memories the built-in rules left unclassified. 0 turns it off (the default); 300 or more is a sensible value."`
 
 	// AutoBackfillBatchSize caps how many chunks the loop processes
 	// per tick. Each chunk costs one LLM round-trip, so this is the
 	// per-tick spend ceiling. Default 25 (matches the titler).
-	AutoBackfillBatchSize int `yaml:"auto_backfill_batch_size"`
+	AutoBackfillBatchSize int `yaml:"auto_backfill_batch_size" doc:"Most memories the background classifier handles per run; each costs one model call. 0 means 25."`
 
 	// InlineFallbackEnabled adds an inline LLM classification pass
 	// to the ingest pipeline for chunks the deterministic role-map
@@ -3915,7 +3924,7 @@ type MemoryClassifierConfig struct {
 	// recommended catch path; enabling inline fallback trades
 	// ingest latency for fresher class labels. See Pipeline.IngestArtifact
 	// for the call site.
-	InlineFallbackEnabled bool `yaml:"inline_fallback_enabled"`
+	InlineFallbackEnabled bool `yaml:"inline_fallback_enabled" doc:"Classifies, during ingest, memories the built-in rules cannot place, with a model call. Default false: the background classifier handles them later; turning this on adds ingest latency for fresher labels."`
 }
 
 // MemoryTitlerConfig configures the per-chunk topic labeller. The
@@ -3930,31 +3939,31 @@ type MemoryTitlerConfig struct {
 	// Model is the chat model identifier. Empty leaves the
 	// chat router's default in place. Recommended: "gpt-oss:120b"
 	// for quality, smaller OSS models for cost.
-	Model string `yaml:"model"`
+	Model string `yaml:"model" doc:"Model for title generation. Empty uses the chat router's default; a small model keeps the cost low."`
 
 	// TimeoutSeconds caps a single LLM call. Default 30.
-	TimeoutSeconds int `yaml:"timeout_seconds"`
+	TimeoutSeconds int `yaml:"timeout_seconds" doc:"Time limit, in seconds, for one titling call. 0 means 30."`
 
 	// MaxPreviewBytes caps the chunk body sent to the LLM. Default
 	// 2048 — chunks are typically 2k tokens (~8 KiB), so this
 	// targets the head of each chunk where the topic is densest.
-	MaxPreviewBytes int `yaml:"max_preview_bytes"`
+	MaxPreviewBytes int `yaml:"max_preview_bytes" doc:"Bytes from the start of a memory sent with each titling call. 0 means 2048."`
 
 	// AutoBackfillIntervalSeconds is the cadence of the background
 	// retry loop that fills in titles missed by the inline titler
 	// (LLM timeout, empty response, model momentarily unavailable).
 	// Without this loop a chunk that fails to title once stays NULL
 	// forever — display falls back to H1/source name, which is
-	// strictly worse than the LLM label. Default 300 (5 minutes);
-	// 0 disables the loop entirely (operator runs the backfill CLI
-	// on demand).
-	AutoBackfillIntervalSeconds int `yaml:"auto_backfill_interval_seconds"`
+	// strictly worse than the LLM label. 0 means the default, 300
+	// (5 minutes); a negative value turns the loop off (the
+	// operator runs the backfill CLI on demand).
+	AutoBackfillIntervalSeconds int `yaml:"auto_backfill_interval_seconds" doc:"Seconds between runs of the background titler, which fills in titles the inline titler missed (a timeout, an empty answer). 0 means 300; a negative value turns it off."`
 
 	// AutoBackfillBatchSize caps how many NULL-title chunks one
 	// background tick processes. Each chunk costs one LLM round-
 	// trip, so the cap throttles spend when a large ingest leaves
 	// many chunks to backfill. Default 25.
-	AutoBackfillBatchSize int `yaml:"auto_backfill_batch_size"`
+	AutoBackfillBatchSize int `yaml:"auto_backfill_batch_size" doc:"Most untitled memories the background titler handles per run; each costs one model call. 0 means 25."`
 }
 
 // MemoryGraphConfig configures the knowledge-graph extraction
@@ -4016,19 +4025,19 @@ type MemoryGraphConfig struct {
 	// is the decision-driver. No code default change because
 	// upgrading the model raises per-chunk cost; operators with
 	// the audit symptom should set this explicitly.
-	ExtractorModel    string `yaml:"extractor_model"`
-	ResolverModel     string `yaml:"resolver_model"`
-	RelationshipModel string `yaml:"relationship_model"`
-	ValidatorModel    string `yaml:"validator_model"`
+	ExtractorModel    string `yaml:"extractor_model" doc:"Model for the knowledge graph's extraction stage. Empty uses the built-in default; a stronger model finds more at a higher cost per memory."`
+	ResolverModel     string `yaml:"resolver_model" doc:"Model for the knowledge graph's entity-resolution stage. Empty uses the built-in default."`
+	RelationshipModel string `yaml:"relationship_model" doc:"Model for the knowledge graph's relationship stage. Empty uses the built-in default."`
+	ValidatorModel    string `yaml:"validator_model" doc:"Model for the knowledge graph's validation stage. Empty uses the built-in default."`
 
 	// PollIntervalSeconds between drain ticks. Default 30.
-	PollIntervalSeconds int `yaml:"poll_interval_seconds"`
+	PollIntervalSeconds int `yaml:"poll_interval_seconds" doc:"Seconds between knowledge-graph runs. 0 means 30."`
 
 	// BatchSize caps how many chunks one tick processes. Default 10.
-	BatchSize int `yaml:"batch_size"`
+	BatchSize int `yaml:"batch_size" doc:"Most memories one knowledge-graph run processes. 0 means 10."`
 
 	// MaxParallel — concurrent pipeline runs per tick. Default 1.
-	MaxParallel int `yaml:"max_parallel"`
+	MaxParallel int `yaml:"max_parallel" doc:"Knowledge-graph runs allowed at once. 0 means 1."`
 
 	// GaugeRefreshSeconds is the cadence for refreshing the
 	// catalog Prometheus gauges (chunks_pending / chunks_done /
@@ -4037,7 +4046,7 @@ type MemoryGraphConfig struct {
 	// many minutes (the relationship stage on gpt-oss-120b runs
 	// serially) — operators want dashboards updating much faster
 	// than that. Default 30.
-	GaugeRefreshSeconds int `yaml:"gauge_refresh_seconds"`
+	GaugeRefreshSeconds int `yaml:"gauge_refresh_seconds" doc:"Seconds between refreshes of the knowledge graph's metrics (pending and done memories, entities, edges, mentions). 0 means 30."`
 }
 
 // VoiceConfig wires the daemon-level speech-to-text + text-to-
@@ -4094,11 +4103,11 @@ type VoiceSTTConfig struct {
 
 	// LanguageHint is an optional BCP-47 nudge for the recogniser
 	// (e.g. "en"). Empty leaves auto-detect.
-	LanguageHint string `yaml:"language_hint"`
+	LanguageHint string `yaml:"language_hint" doc:"Language hint for speech recognition, as a BCP-47 tag such as \"en\". Empty: the language is detected."`
 
 	// Threads pins the OMP thread count. Zero defers to
 	// whisper.cpp's default.
-	Threads int `yaml:"threads"`
+	Threads int `yaml:"threads" doc:"Threads used for speech recognition. 0 uses the library's default."`
 }
 
 // VoiceTTSConfig configures the text-to-speech provider. The MVP
@@ -4125,12 +4134,12 @@ type VoiceTTSConfig struct {
 
 	// Speed is the synthesis playback speed (1.0 = natural). Zero
 	// falls back to 1.0.
-	Speed float64 `yaml:"speed"`
+	Speed float64 `yaml:"speed" doc:"Speech speed, where 1.0 is natural. 0 means 1.0."`
 
 	// MaxTextRunes caps one synthesis call so a wide LLM reply
 	// can't overflow the platform's voice envelope. Zero falls
 	// back to the provider default (1500 runes ~ 90s).
-	MaxTextRunes int `yaml:"max_text_runes"`
+	MaxTextRunes int `yaml:"max_text_runes" doc:"Most characters spoken in one synthesis call. 0 uses the provider's limit, about 1500."`
 }
 
 // NodeConfig declares which responsibilities this node carries. A named

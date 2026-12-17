@@ -218,7 +218,9 @@ func accountTransitionFixture(t *testing.T) accountTransitionTestDB {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tables := []string{"agent_account_transitions", "broker_standing_grants", "agent_secrets", "mcp_oauth_tokens", "agent_integration_approvals"}
+	// companion_events: the change's #1115 event joins its transaction
+	// (the #1115 stack gate, 2026-12-16).
+	tables := []string{"agent_account_transitions", "broker_standing_grants", "agent_secrets", "mcp_oauth_tokens", "agent_integration_approvals", "companion_events"}
 	for _, table := range tables {
 		if _, err = conn.ExecContext(ctx, "CREATE TEMP TABLE "+table+" (LIKE public."+table+" INCLUDING ALL)"); err != nil {
 			_ = conn.Close()

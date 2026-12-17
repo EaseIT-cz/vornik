@@ -43,8 +43,8 @@ func (s *Server) companionGrantAgentAdmin(w http.ResponseWriter, r *http.Request
 		respondError(w, http.StatusServiceUnavailable, "AGENT_ADMIN_UNAVAILABLE", "the agent admin service is not wired into this daemon")
 		return
 	}
-	if req.SkillAdmin || req.SkillWrite || req.MemoryWrite || req.AllowedWorkflows != nil || req.DelegateDisabled {
-		respondError(w, http.StatusBadRequest, "VALIDATION_ERROR", "an agent admin key carries no skill, memory-write, workflow-list or no-delegate settings")
+	if req.SkillAdmin || req.SkillWrite || req.MemoryWrite || req.AllowedWorkflows != nil || req.DelegateDisabled || req.AllowedTools != nil {
+		respondError(w, http.StatusBadRequest, "VALIDATION_ERROR", "an agent admin key carries no skill, memory-write, workflow-list, no-delegate or tool-list settings")
 		return
 	}
 	n, err := s.approverDevices.CountActiveDevices(r.Context())

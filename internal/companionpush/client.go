@@ -58,6 +58,15 @@ func newClient() *client {
 	return c
 }
 
+// DialForTest routes p's pushes through dial instead of the guarded dialer.
+// It exists for tests in other packages (the #1115 executor-e2e
+// acceptance): their receiver is an httptest server on loopback, which the
+// reach guard refuses by design. The guard is tested in this package.
+// Call it before Run; production code never calls it.
+func DialForTest(p *Pusher, dial func(ctx context.Context, network, addr string) (net.Conn, error)) {
+	p.client.http.Transport.(*http.Transport).DialContext = dial
+}
+
 // errRefused marks a push the reach guard refused (not worth retrying).
 var errRefused = errors.New("refused by the reach guard")
 

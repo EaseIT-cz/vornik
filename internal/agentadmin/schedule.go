@@ -7,6 +7,9 @@ import (
 	"strconv"
 	"strings"
 
+	"vornik.io/vornik/internal/agentns"
+	"vornik.io/vornik/internal/companionpush"
+
 	"vornik.io/vornik/internal/registry"
 )
 
@@ -20,7 +23,7 @@ const maxScheduleInputBytes = 2048
 
 // renderSchedule turns the agent's schedule into broker.schedule's JSON flow
 // mapping, which is valid YAML. "" for none.
-func renderSchedule(in *ScheduleInput) (string, string) {
+func renderSchedule(in *ScheduleInput, ns string) (string, string) {
 	if in == nil {
 		return "", ""
 	}
@@ -35,11 +38,28 @@ func renderSchedule(in *ScheduleInput) (string, string) {
 			return "", "the schedule's inputs must be a JSON object"
 		}
 	}
-	out, err := canonicalOf(map[string]any{"cron": strings.TrimSpace(in.Cron), "timezone": strings.TrimSpace(in.Timezone), "inputs": inputs})
+	m := map[string]any{"cron": strings.TrimSpace(in.Cron), "timezone": strings.TrimSpace(in.Timezone), "inputs": inputs}
+	if n := notifyMap(in.Notify, ns); n != nil {
+		m["notify"] = n
+	}
+	out, err := canonicalOf(m)
 	if err != nil {
 		return "", "the schedule's inputs must be a JSON object"
 	}
 	return string(out), ""
+}
+
+// notifyMap renders a schedule's push target (#1114 part 3): the URL and,
+// when a credential is named, its secret reference. nil for none.
+func notifyMap(n *ScheduleNotifyInput, ns string) map[string]any {
+	if n == nil {
+		return nil
+	}
+	m := map[string]any{"url": strings.TrimSpace(n.URL)}
+	if c := strings.TrimSpace(n.Credential); c != "" {
+		m["token_from"] = "secret://" + ns + "/" + c
+	}
+	return m
 }
 
 // scheduleSignature is the schedule's part of the reach signature: the
@@ -58,7 +78,13 @@ func scheduleSignature(s *registry.BrokerSchedule) (string, error) {
 	if inputs == nil {
 		inputs = map[string]any{}
 	}
-	raw, err := canonicalOf(map[string]any{"cron": strings.TrimSpace(s.Cron), "timezone": tz, "inputs": inputs})
+	m := map[string]any{"cron": strings.TrimSpace(s.Cron), "timezone": tz, "inputs": inputs}
+	if s.Notify != nil {
+		// #1114 part 3: the push target is approved with the schedule (the
+		// URL and the reference, never a value).
+		m["notify"] = map[string]any{"url": strings.TrimSpace(s.Notify.URL), "token_from": strings.TrimSpace(s.Notify.TokenFrom)}
+	}
+	raw, err := canonicalOf(m)
 	return string(raw), err
 }
 
@@ -77,7 +103,7 @@ func scheduleSentence(id string, s *registry.BrokerSchedule, prev *WorkflowState
 		tz = "UTC"
 	}
 	inputs, _ := canonicalOf(s.Inputs)
-	return fmt.Sprintf(" It will also run %q automatically, %s (%s), with %s.", id, describeCron(s.Cron), tz, inputs)
+	return fmt.Sprintf(" It will also run %q automatically, %s (%s), with %s%s.", id, describeCron(s.Cron), tz, inputs, notifyClause(s.Notify))
 }
 
 var monthNames = []string{"", "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"}
@@ -181,4 +207,41 @@ func DescribeSchedule(s *registry.BrokerSchedule) string {
 		tz = "UTC"
 	}
 	return describeCron(s.Cron) + " (" + tz + ")"
+}
+
+// notifyClause is what the approval says about a schedule's push target
+// (#1114 part 3). The clause is always present when a target is named:
+// the renderer has no secret source, so it cannot tell whether the
+// credential is set.
+func notifyClause(n *registry.ScheduleNotify) string {
+	if n == nil {
+		return ""
+	}
+	out := fmt.Sprintf(", and tell %s when each run ends or needs you (the run's id, state and workflow, and its write actions' states", strings.TrimSpace(n.URL))
+	if ref := strings.TrimSpace(n.TokenFrom); ref != "" {
+		name := ref[strings.LastIndex(ref, "/")+1:]
+		out += fmt.Sprintf("; with no bearer while %s is unset", name)
+	} else {
+		out += "; with no bearer"
+	}
+	return out + ")"
+}
+
+// checkScheduleNotify refuses a push target the daemon could never use for
+// this project: no push at all, a URL outside the project's reach, a bad
+// credential name (#1114 part 3, change 2).
+func checkScheduleNotify(st *State, p *ProjectState, n *ScheduleNotifyInput) string {
+	if n == nil {
+		return ""
+	}
+	if !st.PushOn {
+		return "this daemon does not push (companion push is off), so a schedule cannot name a push target"
+	}
+	if err := companionpush.ValidateNotifyURL(n.URL, p.PushAllowed); err != nil {
+		return "schedule." + err.Error()
+	}
+	if c := strings.TrimSpace(n.Credential); c != "" && (!credentialRe.MatchString(c) || !agentns.ValidSecretName(c)) {
+		return fmt.Sprintf("the schedule's push credential %q must be A-Z, 0-9 or _ and start with a letter", c)
+	}
+	return ""
 }

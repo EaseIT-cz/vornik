@@ -75,9 +75,9 @@ const (
 // ScoringPolicy is the workflow-pinned description of where the scorer reads
 // its producer and verifier evidence.
 type ScoringPolicy struct {
-	Kind         ScoreKind `json:"kind" yaml:"kind"`
-	ProducerStep string    `json:"producerStep" yaml:"producerStep"`
-	VerifierStep string    `json:"verifierStep" yaml:"verifierStep"`
+	Kind         ScoreKind `json:"kind" yaml:"kind" doc:"How the execution's quality is scored: pinned_case_validation or contract_satisfaction."`
+	ProducerStep string    `json:"producerStep" yaml:"producerStep" doc:"Step whose output the scorer reads as the work produced."`
+	VerifierStep string    `json:"verifierStep" yaml:"verifierStep" doc:"Step whose output the scorer reads as the verifier's evidence."`
 }
 
 // PinnedCaseEvidence is one verifier-emitted testing.cases[] entry.

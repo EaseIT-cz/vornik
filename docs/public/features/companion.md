@@ -3,11 +3,11 @@ sources:
     - path: internal/api/companion_artifacts.go
       sha256: 3ad6022ea09f444eace44d417596dd259bd5a603307401b1309161255aa2110f
     - path: internal/api/companion_mcp.go
-      sha256: 00d155c35eb1c3f42d3efbb1105714abd3aaae27a5de02490967f124c7318ee1
+      sha256: 91b0a7bf5fa606b424f7a0bccaba37c756f9a49b90461db4f0e0d3b219593294
     - path: contrib/claude-code-companion/.claude-plugin/plugin.json
-      sha256: b3c2700b5d107020ffe8a5ef874a014e3268b663cfd41bd0c9fa41b8f382eea2
+      sha256: f399796612c3380759c94d8e8bd72959bc9a9d7ab47a5c31214b5f4b501191c3
     - path: contrib/codex-companion/.codex-plugin/plugin.json
-      sha256: b367a1749940183412b08725bb88a702862cdac630b9bd6cfcc543e3dd913b2b
+      sha256: f7f7b5f96605b021f8d3701affd590301a14dcfbb7da3392af309ac875666a04
 ---
 # Companion plugin
 
@@ -42,7 +42,7 @@ The companion exposes these MCP tools. Each refuses an argument it does not decl
 | `list_scopes` | list the repo scopes the project's memory is partitioned into |
 | `memory_correct` | soft-refute a wrong or stale memory chunk, optionally storing the correction |
 | `memory_list` | what the key's project memory holds, newest first, a page at a time (short id, age, source, origin, snippet), or a search; carries `export_url`, the link to the memory page on the paired approver device |
-| `whoami` | show this key's project, the repo scope your calls resolve to right now, the database this daemon writes (so a destructive tool can verify its target instead of trusting a name you typed), and this project's embedding readiness — how much of its memory is semantically searchable, plus the embed-queue depth, so a caller can wait for ingest to finish instead of querying a half-indexed corpus. Also reports the daemon's build revision and its resolved embedding model, which a benchmark needs to attribute a run to a release and to an embedding space. |
+| `whoami` | show this key's project, the repo scope your calls resolve to right now, the database this daemon writes (so a destructive tool can verify its target instead of trusting a name you typed), the instance's role (`instance_role`: `production`, `test` or `dev` as the operator set it in config, or `unspecified`; models are told to trust it over the database, project or host name, and not to infer a role from those names when it is `unspecified`), and this project's embedding readiness — how much of its memory is semantically searchable, plus the embed-queue depth, so a caller can wait for ingest to finish instead of querying a half-indexed corpus. Also reports the daemon's build revision and its resolved embedding model, which a benchmark needs to attribute a run to a release and to an embedding space. And the key's spend: `budget_spent_usd` (lifetime, the figure the key's budget cap is checked against) and, for a capped key, `budget_remaining_usd`. A missing `budget_spent_usd` means the spend could not be read, never zero. |
 | `report_problem` | build an anonymized problem report + prefilled issue URL for you to review and submit |
 | `delegate` | queue an async task on vornik; returns a task id and a poll hint. For a broker workflow that proposes no writes, `max_age_seconds` (up to 900) reuses your own run of the same workflow with the same inputs started at most that long ago, instead of running it again (`reused: true`, `as_of`) |
 | `status` | check a delegated task's status and attempt number; after a failed attempt it also names the step that failed and its error class, so you can see a retry is running. Outside a broker project a failed task's last error is included, redacted: a line that holds a secret reads `[withheld: secret]` (`result` returns it the same way). While the task runs it carries `progress`: the running step, its position (step 2 of 3) and when it started. A task held because an interrupted config change is waiting for the operator carries `paused`: the journal id, since when, and who resolves it (the operator, on their approver device or on the host; the assistant cannot) |
@@ -54,7 +54,10 @@ The companion exposes these MCP tools. Each refuses an argument it does not decl
 | `list_artifacts` | list a completed run's permitted output files by `task_id` and `execution_id`; returns artifact IDs and metadata, never storage paths |
 | `read_artifact` | read a permitted output by task, execution and artifact ID; text inline, binary as a short-lived download URL |
 | `cancel` | cancel a task that hasn't finished, including one waiting on its child tasks or for input: stops its running execution, so no further step runs and the project's next task can start. A task awaiting approval is not cancelled here; it is approved or rejected |
-| `list` | list recent companion-created tasks for the project; an agent admin key may name another project of its own namespace with `project` (its slug or full id), or every project it can see with `project: "*"` (advertised as `companion-list-all-projects`) |
+| `reply` | answer a question your own task asked and resume it (`text` up to 4,000 characters; pass `checkpoint_id` to answer the question you saw). Not for approvals, budget or untrusted-content decisions, which the operator answers, nor for broker tasks |
+| `subscribe` | agent admin keys only: register the key's one webhook for event notices, `{url, credential?, kinds}`. A new or changed URL or credential is approved on the paired phone first; changing only `kinds` applies at once. See "Event subscriptions" below |
+| `unsubscribe` | agent admin keys only: delete the key's event subscription and withdraw any approval it waits on |
+| `list` | list recent companion-created tasks for the project; an agent admin key may name another project of its own namespace with `project` (its slug or full id), or every project it can see with `project: "*"` (advertised as `companion-list-all-projects`). Each row carries its `task_type`. With `task_type`, `list` returns only this key's tasks with exactly that `task_type`, in any project and of any age (at most the newest 1000, with `truncated: true` when there are more), so an empty answer means no such task: give each run its own `task_type` to find it again after a lost answer (advertised as `companion-list-task-type`; not combined with `project`) |
 | `catalog` | show which workflows this key may delegate to, with cost estimates and whether each can reach the network |
 | `skill_propose` | propose a knowledge skill (instructional know-how) as a draft (needs `skill_write`) |
 | `skill_search` | find active/trusted knowledge skills by scope, domain, role (needs `skill_read`) |
@@ -551,6 +554,12 @@ about it is stricter:
 - **Broker workflows only.** A key on a broker project can run only workflows
   that declare a `broker:` block, and a broker workflow runs nowhere except in
   a broker project.
+- **An answer that asks.** A workflow whose answer asks the person something
+  sets `expects_reply: true` in its `egress` block. `catalog` lists it, and
+  `result`'s `egress` block always carries it (true or false), so a voice
+  client can listen for a reply instead of announcing. Vornik keeps no
+  conversation state: the reply is a new turn. An agent that sets it through
+  `define_workflow` needs the user's approval on their phone.
 - **Typed inputs, no prompt.** A broker workflow declares an `input_schema`.
   `delegate` takes `inputs` that must match it, and refuses a free-text
   `prompt`. Every string input must be bounded (`enum`, a date or time
@@ -601,6 +610,23 @@ task finishes or the time runs out, so a chat agent does not have to poll.
 `notify: {url, token}` to `delegate` (when the daemon advertises
 `companion-push`). Vornik then POSTs `{task_id, state}` when the task ends,
 and `{task_id, action_id, action, state}` when a proposed write changes state.
+While the task waits on you it also POSTs `{task_id, state: "input-required",
+checkpoint_id}` once per question it asks, and `{task_id, state:
+"approval-required"}` when it waits for an approval (approvals stay on the
+paired phone). Two questions have different `checkpoint_id`s; dedupe on
+`(task_id, state, checkpoint_id)`, and ignore an `input-required` for a task
+you have already seen end.
+To answer, call `reply {task_id, text, checkpoint_id}` (when the daemon
+advertises `companion-reply`): `status` shows the question as
+`open_question`, and passing its `checkpoint_id` makes sure you answer the
+question you saw. `reply` works only on a task your key started, and not on
+a broker task; approvals are given on the paired phone.
+**Scheduled runs push too.** An agent's `define_workflow` schedule may name
+a push target, `notify: {url, credential}`, approved on the phone with the
+schedule. Each run it starts then pushes like a delegated task, and the
+body adds `schedule` (the workflow id). `credential` names a credential of
+the agent's namespace that holds the bearer token (request it with
+`request_credential`); until it is set, the pushes carry no bearer.
 Pushes carry ids and closed states only, with `Authorization: Bearer <token>`
 if you gave one; fetch anything else with `status` or `result`. A push can
 arrive twice or report only the latest state, so treat it as a prompt to
@@ -608,6 +634,52 @@ check, not as the record. Delivery is retried on later passes and survives a
 daemon restart. The response to `delegate` says `"push": "registered"`, or
 `"not_registered"` if the webhook could not be stored (the task still runs;
 poll it). A `notify` the daemon refuses creates no task.
+
+**Event subscriptions.** An agent admin key can register one webhook that
+hears about its whole namespace, not one task (when the daemon advertises
+`companion-subscribe`):
+
+```
+subscribe {url: "https://hooks.example/vornik", credential: "HOOK_TOKEN",
+           kinds: ["approval", "action", "run", "inbox", "credential", "connection"]}
+```
+
+- **Who may subscribe.** Only an agent admin key, because its new target is
+  approved on the paired phone. Any other key is refused with
+  `SUBSCRIBE_NEEDS_AGENT_ADMIN`. `credential` names a credential of the
+  key's namespace that holds the bearer; its value is read at each send, so
+  a rotated credential reaches the subscription. A token value is refused.
+- **Approval.** The first `subscribe`, and any later one with a new URL or
+  credential, answers `awaiting_approval` with an `approval_url`. Nothing is
+  sent to a URL before the user approves it there. While a new URL waits,
+  the approved one keeps receiving; if the user rejects the new URL, or the
+  request expires after 7 days, the old one stays. A rejected or expired
+  first request deletes the subscription. `unsubscribe` deletes it at any
+  time, and so does revoking the key; rotating the key carries it over.
+- **The body.** One POST per event: `{event_id, kind, state, subject_id,
+  project_id?}`, ids and closed states only. `subject_id` is the approval
+  request id, action id, task id, credential name or connection name.
+  `project_id` is absent for approvals and credentials.
+- **What a key sees.** Approvals and credentials of its own namespace;
+  actions, runs, inbox items and connections of its namespace's projects.
+  Never another namespace's events, and never a kind it did not subscribe.
+  A new subscription starts at the newest event: no backlog.
+- **Delivery.** In event order, at least once: dedupe on `event_id`. Each
+  POST is tried twice per pass with a 10 s timeout, redirects refused,
+  through the same address guard as other pushes (allowed private ranges
+  come from the key's home project). A failed event stops that
+  subscription's pass and is retried every pass; other subscriptions and
+  task pushes go on. After 7 days of failures the subscription is
+  `disabled`; `subscribe` again with the same URL resumes it from where it
+  stopped.
+- **Gap.** With retention on (`retention.enabled`, off by default), events are kept 7 days; with it off they are not pruned. A subscriber that falls further behind
+  receives one `{kind: "gap", state: "events_lost", from_event_id,
+  to_event_id}` naming the lost window, then the events after it; re-read
+  state with `list_my_setup`, `status` or `list`.
+- `whoami` and `list_my_setup` show the subscription: `state`
+  (`pending_approval`, `active`, `disabled`), `kinds`, `url`, `pending_url`,
+  the credential name and `failing_since`, never a token. The doctor check
+  `companion_subscriptions` names failing, disabled and stuck ones.
 
 Pushes go to public addresses only, unless the project lists the private
 range the receiver lives in:
@@ -630,6 +702,23 @@ through the `companion-broker` and `companion-result-wait` flags in
 `/api/v1/capabilities` and fall back on an older daemon. `vornikctl companion
 grant --no-delegate` refuses to hand out a key from a daemon too old to honour
 the flag: it revokes the key and tells you to upgrade.
+
+**Offering a key fewer tools.** Every tool a client is offered costs it
+prompt space on every turn. `vornikctl companion grant --tools
+recall,remember` makes a key that is offered, and may call, only those
+tools (each must be one its other settings allow; any other call answers
+`TOOL_NOT_ALLOWED`). An OAuth member entry takes the same list as `tools:`.
+Like `--no-delegate`, `--tools` revokes a key from a daemon too old to
+honour it.
+
+**A longer default life for notes.** A note saved with `remember` expires
+after 30 days unless the call passes `ttl_days`. A client that will not
+pass it on every call, such as a voice assistant, can be given a key-wide
+default: `vornikctl companion grant --remember-ttl-days 3650`, or
+`remember_default_ttl_days: 3650` on an OAuth member entry. The value is 0
+(the 30-day default) to 3650 days. A call's own `ttl_days` still wins. It
+changes only how long a note lasts, not how far it is trusted. Like
+`--tools`, the flag revokes a key from a daemon too old to honour it.
 
 **What this does and does not promise.** The front agent never holds the
 credential and never sees content outside the declared egress schema. That is

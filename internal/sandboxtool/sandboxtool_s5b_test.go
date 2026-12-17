@@ -330,8 +330,12 @@ func TestRun_QueueWaitIsMeasuredApartFromRunTime(t *testing.T) {
 	if wait < 0.1 {
 		t.Fatalf("wait = %vs, want >= 0.1s", wait)
 	}
-	if run >= 0.1 {
-		t.Fatalf("run duration = %vs must exclude the wait", run)
+	// A duration that included the queue wait would be at least the wait
+	// itself, so compare with the measured wait, not a fixed bound: the
+	// 0.1 s bound failed on a loaded host (run = 0.103 s, gate run of
+	// 2026-12-14, #1116's batch) although the wait was excluded.
+	if run >= wait {
+		t.Fatalf("run duration = %vs must exclude the wait (%vs)", run, wait)
 	}
 }
 

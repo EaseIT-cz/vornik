@@ -50,7 +50,14 @@ companion:
         memory_read: true
         memory_write: true
         budget_usd: 5
+        tools: [recall, remember]   # optional: offer only these
 ```
+
+An entry with no `workflows` makes a memory-only key: it cannot start
+tasks, and the app is not offered the task tools. List the workflows
+the app may run (`workflows: [research]`) when it should. `tools`
+narrows what the app is offered to the listed tools; each must be one
+the key may call.
 
 The approval page offers `member_default` first, then each listed project
 the person belongs to, and the app's key is made in the project they pick.
@@ -80,6 +87,7 @@ from users (issue trackers, forums) and can change without notice.
 | Gemini CLI | dynamic registration | `allow_loopback_redirects: true` | reported |
 | VS Code | metadata document | `allow_loopback_redirects: true` | reported |
 | Cursor | dynamic registration | `allow_loopback_redirects: true`; `redirect_presets: [cursor]` | reported |
+| Home Assistant | registered by hand | `redirect_presets: [home-assistant]` | reported |
 <!-- connector-table:end -->
 
 What the settings mean:
@@ -88,11 +96,18 @@ What the settings mean:
   the person's own machine return to `http://127.0.0.1`, `http://[::1]` or
   `http://localhost` on any port. It is off by default. The proof-key
   check (PKCE) stays required, so a stolen sign-in code cannot be used
-  without the app's own secret.
+  without the one-time code verifier that only the signing-in app holds.
 - **`redirect_presets`** adds a named app's return addresses on top of
-  the defaults, so you list nothing by hand. The one preset today is
-  `cursor`. Like any app-specific address, it can be claimed by another app
-  on the person's machine, so turn it on only for an app you use.
+  the defaults, so you list nothing by hand. Two presets exist: `cursor`
+  adds `cursor://anysphere.cursor-mcp/oauth/callback`, and `home-assistant`
+  adds `https://my.home-assistant.io/redirect/oauth`. Turn a preset on only
+  for an app you use. Each carries its own risk. Cursor's `cursor://`
+  address can be claimed by another app on the person's machine. Home
+  Assistant's address is a page on a host the Home Assistant project runs,
+  not on the person's machine: turning it on trusts that host to pass the
+  sign-in code only to the person's own Home Assistant. Either way, the
+  person still approves each sign-in on the consent page, and the
+  proof-key check (PKCE) stays required.
 
 ```yaml
 companion:
@@ -123,6 +138,22 @@ companion:
    one with `vornikctl companion grant`).
 3. Read what the app asks for, choose the repository scope its memory
    calls default to, and approve.
+
+**Home Assistant** registers no client itself, so register one once and
+give Home Assistant its id:
+
+```bash
+curl -fsS -X POST https://vornik.example.com/oauth/register \
+  -H 'Content-Type: application/json' \
+  -d '{"client_name":"Home Assistant","redirect_uris":["https://my.home-assistant.io/redirect/oauth"],"token_endpoint_auth_method":"none"}'
+```
+
+The answer holds a `client_id`. In Home Assistant, add it under
+Application Credentials with any text as the secret: Vornik's clients have
+no secret, so its token endpoint ignores one sent in the form. What proves
+the sign-in is the proof-key check (PKCE), which Vornik requires; a sign-in
+without it is refused. Then add the MCP integration with the connector
+address and sign in as in step 2.
 
 The app now lists Vornik's tools. Its access ends at the first of: you
 revoke it; it goes 30 days without refreshing; 90 days pass since you

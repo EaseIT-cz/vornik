@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 
+	"vornik.io/vornik/internal/agentns"
+	"vornik.io/vornik/internal/companionevents"
 	"vornik.io/vornik/internal/persistence"
 )
 
@@ -100,9 +102,32 @@ func (r *AgentSecretRepository) ListNamespaces(ctx context.Context) ([]string, e
 	return out, rows.Err()
 }
 
-// Delete implements persistence.AgentSecretRepository.
+// Delete implements persistence.AgentSecretRepository. Removing an agent's
+// secret writes its credential deleted event in the same transaction
+// (GitHub #1115, event-subscriptions design section C.5); deleting a missing
+// one, or one outside an agent namespace (the operator's), writes none.
 func (r *AgentSecretRepository) Delete(ctx context.Context, namespace, name string) error {
-	_, err := r.db.ExecContext(ctx, `DELETE FROM agent_secrets WHERE namespace = ? AND name = ?`, namespace, name)
+	return persistence.RunInTx(ctx, r.db, func(x persistence.DBTX) error {
+		res, err := x.ExecContext(ctx, `DELETE FROM agent_secrets WHERE namespace = ? AND name = ?`, namespace, name)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			return err
+		}
+		return recordCredentialEvent(ctx, x, namespace, name, "deleted")
+	})
+}
+
+// recordCredentialEvent writes one credential event on x, the transaction of
+// the change, for a secret in an agent namespace only: credential events are
+// visible by namespace (design section E).
+func recordCredentialEvent(ctx context.Context, x persistence.DBTX, namespace, name, state string) error {
+	if !agentns.Valid(namespace) {
+		return nil
+	}
+	_, _, err := companionevents.Record(ctx, NewCompanionEventRepository(x), x,
+		companionevents.Event{Kind: companionevents.KindCredential, SubjectID: name, State: state, Namespace: namespace})
 	return err
 }
 

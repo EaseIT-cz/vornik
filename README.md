@@ -188,6 +188,7 @@ judge-free figures did not move at all, so the judge-free tier is the headline n
 | **Sign in from your AI apps** | Claude, ChatGPT, Codex and Cursor connect to Vornik's MCP endpoint with OAuth, so nobody pastes a key; Claude Code signs in with `vornikctl companion login` ([connector guide](https://docs.vornik.io/guides/connectors/)). |
 | **Memory for AWS DevOps Agent** | An AWS DevOps Agent investigation recalls your team's incident memory and approved runbooks from your own Vornik, with a read-only key ([guide](https://docs.vornik.io/guides/aws-devops-agent/)). |
 | **You approve on your phone** | New connections, credentials and every proposed write wait for you on a paired phone, which is notified when one arrives. |
+| **Your assistant hears what needs it** | A task that asks a question or waits for an approval pushes that state to your assistant, which can answer it with `reply`; an agent's key can subscribe one phone-approved webhook to its approvals, actions, runs and connections. |
 | **Experts other agents can consult** | A project answers other agents over A2A, each caller key bounded by rate, budget and a daily quota, and only from material you approved. |
 | **Output a person can review** | Agents are told to write for a person, and reviews report readability with numbers the daemon measures. |
 | **EU AI Act transparency built in** | Every channel tells people they are talking to an AI, and generated output carries a signed mark anyone can verify. |
@@ -205,7 +206,7 @@ judge-free figures did not move at all, so the judge-free tier is the headline n
 | [Getting started](docs/public/getting-started/index.md) | Install, first run, your first task |
 | [Architecture](docs/public/concepts/architecture.md) | Daemon, tasks, leases, executor, workflows, MCP |
 | [Benchmarks](https://docs.vornik.io/benchmarks/) | What we measure, results by release, how to reproduce |
-| [Configuration](docs/public/configuration.md) | Where config lives + the key reference |
+| [Configuration](docs/public/configuration.md) | Where config lives, and a reference for every daemon key, project, swarm and workflow file key, and environment variable |
 | [CLI reference](docs/public/cli.md) | `vornik` (daemon) and `vornikctl` (control) |
 | [Editions](docs/public/editions.md) | Community vs Enterprise feature matrix |
 | [Contributing](docs/public/contributing.md) | Dev setup, the CLA, the PR bar |
@@ -242,4 +243,4 @@ Contributions welcome under a [CLA](docs/public/contributing.md)
 
 </div>
 
-<!-- summary-reviewed-through: 2026.12.3 -->
+<!-- summary-reviewed-through: 2026.12.4 -->

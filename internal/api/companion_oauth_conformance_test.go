@@ -43,6 +43,8 @@ type conformanceProfile struct {
 	redirect string   // the redirect it uses at authorize
 	loopback bool     // needs companion.oauth.allow_loopback_redirects
 	preset   string   // the redirect_presets entry the app needs (LLD 25 F11)
+	byHand   bool     // the operator registers its client once, by hand (GitHub #1111)
+	secret   bool     // sends a client_secret at the token step, which Vornik ignores (GitHub #1111)
 	protocol string   // the MCP protocol version it asks for
 	want     string   // the version Vornik answers (F5.5)
 }
@@ -63,7 +65,16 @@ var conformanceProfiles = []conformanceProfile{
 	{name: "Cursor", evidence: "reported", register: []string{"cursor://anysphere.cursor-mcp/oauth/callback",
 		"http://localhost:8787/callback"}, redirect: "http://localhost:8787/callback", loopback: true,
 		preset: "cursor", protocol: "2025-03-26", want: "2025-06-18"},
+	// GitHub #1111: Home Assistant's MCP client registers no client itself;
+	// the operator registers one by hand and enters its client_id (and a
+	// placeholder secret) in Application Credentials. It returns through
+	// my.home-assistant.io and posts the secret with the code.
+	{name: "Home Assistant", evidence: "reported", byHand: true, secret: true,
+		register: []string{haCallback1111}, redirect: haCallback1111,
+		preset: "home-assistant", protocol: "2025-06-18", want: "2025-06-18"},
 }
+
+const haCallback1111 = "https://my.home-assistant.io/redirect/oauth"
 
 type conformanceEnv struct {
 	*oauthEnv673
@@ -146,8 +157,12 @@ func (c *conformanceEnv) signIn(t *testing.T, p conformanceProfile) (string, map
 	if q.Query().Get("state") != "st-"+p.name || q.Query().Get("code") == "" {
 		t.Fatalf("code redirect %q", back)
 	}
-	tok := c.form(oauthTokenPath, url.Values{"grant_type": {"authorization_code"}, "code": {q.Query().Get("code")},
-		"code_verifier": {verifier673}, "redirect_uri": {p.redirect}, "client_id": {clientID}, "resource": {resource673}})
+	form := url.Values{"grant_type": {"authorization_code"}, "code": {q.Query().Get("code")},
+		"code_verifier": {verifier673}, "redirect_uri": {p.redirect}, "client_id": {clientID}, "resource": {resource673}}
+	if p.secret {
+		form.Set("client_secret", "placeholder")
+	}
+	tok := c.form(oauthTokenPath, form)
 	var out map[string]any
 	_ = json.Unmarshal(tok.Body.Bytes(), &out)
 	if tok.Code != http.StatusOK || out["access_token"] == nil || out["refresh_token"] == nil {
@@ -357,5 +372,29 @@ func TestConformance_ModernClientOnTheSameEndpoint(t *testing.T) {
 		"clientInfo": map[string]any{"name": "legacy", "version": "1"}})
 	if result(init)["protocolVersion"] != "2025-11-25" {
 		t.Fatalf("a 2025-11-25 initialize on the same endpoint: %v", init)
+	}
+}
+
+// GitHub #1111: with only redirect_presets: [home-assistant] set, Home
+// Assistant signs in and the default apps (Claude, ChatGPT) still do.
+func TestConformance_HomeAssistantPresetKeepsDefaults_1111(t *testing.T) {
+	ran := 0
+	for _, p := range conformanceProfiles {
+		if p.name != "Claude" && p.name != "ChatGPT" && p.name != "Home Assistant" {
+			continue
+		}
+		ran++
+		t.Run(p.name, func(t *testing.T) {
+			c := newConformanceEnv(t)
+			c.cfg.Companion.OAuth.RedirectPresets = []string{"home-assistant"}
+			if _, tok := c.signIn(t, p); tok["access_token"] == nil {
+				t.Fatalf("no access token for %s", p.name)
+			}
+		})
+	}
+	// A renamed profile must not shrink this test to a subset (review of
+	// #1111, finding 7).
+	if ran != 3 {
+		t.Fatalf("ran %d of the 3 profiles Claude, ChatGPT and Home Assistant; was one renamed?", ran)
 	}
 }

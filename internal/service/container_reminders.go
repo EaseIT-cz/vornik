@@ -16,6 +16,7 @@ import (
 	"vornik.io/vornik/internal/executor"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/reminders"
+	"vornik.io/vornik/internal/slack"
 	"vornik.io/vornik/internal/taskcreate"
 	"vornik.io/vornik/internal/telegram"
 )
@@ -51,14 +52,8 @@ func (r *containerReminderFileSenderResolver) ResolveReminderFileSender(channel,
 	}
 	switch channel {
 	case "slack":
-		for i, ch := range r.c.SlackChannels {
-			if ch == nil || i >= len(r.c.SlackProjects) || r.c.SlackProjects[i] == nil {
-				continue
-			}
-			teamID := strings.TrimSpace(r.c.SlackProjects[i].Slack.TeamID)
-			if teamID != "" && strings.HasPrefix(channelRef, teamID+"/") {
-				return slackFileSender{channel: ch, sessionID: channelRef, disclosure: r.c.AIDisclosure}
-			}
+		if ch := r.c.slackChannelForSession(channelRef); ch != nil {
+			return slackFileSender{channel: ch, sessionID: channelRef, disclosure: r.c.AIDisclosure}
 		}
 	case "email":
 		for _, ch := range r.c.EmailChannels {
@@ -115,6 +110,70 @@ func (cr *containerChannelResolver) ResolveChannel(name string) conversation.Cha
 				return ch
 			}
 		}
+	}
+	return nil
+}
+
+// ResolveChannelForSession implements conversation.SessionChannelResolver: for
+// Slack it returns the app that owns the session (GitHub #1119), and nil when
+// none does; every other channel resolves by name.
+func (cr *containerChannelResolver) ResolveChannelForSession(name, sessionID string) conversation.Channel {
+	if cr == nil || cr.c == nil {
+		return nil
+	}
+	if name != "slack" {
+		return cr.ResolveChannel(name)
+	}
+	if ch := cr.c.slackChannelForSession(sessionID); ch != nil {
+		return ch
+	}
+	return nil // not a typed nil: callers compare the interface with nil
+}
+
+// slackChannelForSession returns the Slack channel whose app owns sessionID
+// (slack-channel-continuity.md, Amendment 2026-12-15): the only app on the
+// session's team; else the app whose channel_allowlist lists a shared
+// channel, or whose bot is in a DM. No owner, or more than one, is nil with
+// a warning, never the first channel: before #1119 the first channel built
+// (project ids sorted) took every push, and a second app's sessions failed.
+func (c *Container) slackChannelForSession(sessionID string) *slack.Channel {
+	teamID, channelID, ok := slack.SessionTeamChannel(sessionID)
+	if !ok {
+		return nil
+	}
+	var candidates []*slack.Channel
+	for _, ch := range c.SlackChannels {
+		if ch != nil && ch.ServesTeam(teamID) {
+			candidates = append(candidates, ch)
+		}
+	}
+	if len(candidates) <= 1 {
+		if len(candidates) == 1 {
+			return candidates[0]
+		}
+		return nil
+	}
+	var owners []*slack.Channel
+	for _, ch := range candidates {
+		if strings.HasPrefix(channelID, "D") {
+			if ch.OwnsDirectMessage(context.Background(), teamID, channelID) {
+				owners = append(owners, ch)
+			}
+		} else if ch.AllowsSharedChannel(teamID, channelID) {
+			owners = append(owners, ch)
+		}
+	}
+	switch len(owners) {
+	case 1:
+		return owners[0]
+	case 0:
+		c.Logger.Warn().Str("session_id", sessionID).
+			Msg("slack: no app on this team owns the session; push not sent")
+	default:
+		// validateSlackTeams keeps allowlists on a shared team disjoint, so
+		// this is a configuration fault, not a routing choice.
+		c.Logger.Warn().Str("session_id", sessionID).Int("owners", len(owners)).
+			Msg("slack: more than one app owns the session; push not sent")
 	}
 	return nil
 }

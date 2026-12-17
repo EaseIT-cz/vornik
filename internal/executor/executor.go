@@ -3031,15 +3031,9 @@ retryLoop:
 		if lastErr != nil {
 			errMsg = lastErr.Error()
 		}
-		if childID, err := e.scheduleCheckpointFollowUp(ctx, task, stepID, errMsg); err != nil {
-			e.logger.Warn().Err(err).Str("task_id", task.ID).
-				Msg("checkpoint: follow-up task creation skipped — partial work is merged but the operator will need to reschedule manually")
-		} else {
-			e.logger.Info().
-				Str("task_id", task.ID).
-				Str("checkpoint_task_id", childID).
-				Msg("checkpoint: continuation task scheduled — partial work merged to project")
-		}
+		// GitHub #1122: only a terminally failed task, one per parent, with
+		// the failed execution's files.
+		e.scheduleContinuationIfDone(ctx, task, execution.ID, stepID, errMsg)
 	}
 }
 
@@ -3540,8 +3534,9 @@ func (e *Executor) releaseRecoveredTask(taskID string) {
 	// (which only writes status, not the lease columns). We need to
 	// call ReleaseLease to atomically clear lease_id/leased_by/
 	// leased_at/lease_expires_at while preserving the terminal
-	// status. Postgres' WHERE lease_id=$2 guard makes this a no-op
-	// if the lease is already cleared.
+	// status. The WHERE lease_id guard makes this a no-op if the
+	// lease is already cleared; since GitHub #1066 that miss returns
+	// ErrLeaseNotFound, logged below.
 	switch task.Status {
 	case persistence.TaskStatusCompleted, persistence.TaskStatusFailed, persistence.TaskStatusCancelled:
 		if task.LeaseID == nil || *task.LeaseID == "" {

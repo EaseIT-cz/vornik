@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"vornik.io/vornik/internal/agentadmin"
-	"vornik.io/vornik/internal/agentns"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/registry"
 )
@@ -59,17 +58,7 @@ var agentAdminMutating = map[string]bool{
 // namespace (design §5: the key delegates into every broker project of its
 // namespace, so it must read those tasks' status and results).
 func keyCoversProject(key *persistence.APIKey, project string) bool {
-	if key == nil {
-		return false
-	}
-	if project == key.ProjectID {
-		return true
-	}
-	if !key.AgentAdmin {
-		return false
-	}
-	ns, ok := agentns.FromID(project)
-	return ok && ns == key.AgentNamespace
+	return key.CoversProject(project)
 }
 
 // isAgentAdminTool reports whether name is an admin verb.
@@ -88,9 +77,18 @@ func (s *Server) companionToolsFor(key *persistence.APIKey) []mcpToolDef {
 	// Offer exactly what the key may call: the same gate the call path
 	// applies (DoD lane bring-up, 2026-10-02: an agent admin key was offered
 	// memory and skill tools its broker home project always refuses).
+	if key == nil {
+		// No caller passes nil (tools/list resolves the key first); if one
+		// ever does, it is offered nothing, never everything (#1112).
+		s.logger.Error().Msg("companion: tools/list reached with no key; offering nothing")
+		return nil
+	}
 	var defs []mcpToolDef
 	for _, d := range companionToolDefs() {
-		if key == nil || s.gateCompanionTool(key, d.Name) == nil {
+		if companionSubscriptionTools[d.Name] && s.companionSubscriber == nil {
+			continue // GitHub #1115: offered only where a subscription is delivered
+		}
+		if s.gateCompanionTool(key, d.Name) == nil {
 			defs = append(defs, d)
 		}
 	}
@@ -242,10 +240,10 @@ func described(desc string, m map[string]any) map[string]any {
 
 // companionAdminToolDefs are the admin verbs' definitions. Every mutating
 // verb returns {change_id, effect: applied|awaiting_approval|refused,
-// approval_url?, reason?, sentence?}.
+// request_id?, approval_url?, reason?, sentence?}.
 func companionAdminToolDefs() []mcpToolDef {
-	effect := " Returns {change_id, effect: applied | awaiting_approval | refused, approval_url, reason, sentence}. " +
-		"awaiting_approval means the user must approve on their phone at approval_url; tell them the sentence."
+	effect := " Returns {change_id, effect: applied | awaiting_approval | refused, request_id, approval_url, reason, sentence}. " +
+		"awaiting_approval means the user must approve on their phone at approval_url; tell them the sentence. request_id names that approval request in event pushes."
 	roleTools := "Each tool is a workspace/clock built-in (see describe_installation) or mcp__<server>__<tool> for a read tool of a server already approved for this project."
 	return []mcpToolDef{
 		{Name: agentadmin.VerbShowWorkflow, Description: "Read an owned project's active workflow definition: steps, prompts, schemas, schedule, hand-over and limits. Read this before redefining a workflow; pending changes are not live. Returns an error when the project or workflow is missing or outside your namespace. No credentials or runtime settings.", InputSchema: obj(map[string]any{"project": str(agentadmin.ProjectRefRule), "slug": str("Workflow slug within the project.")}, "project", "slug")},
@@ -272,10 +270,11 @@ func companionAdminToolDefs() []mcpToolDef {
 				"name", "instructions", "tools")}}, "slug", "roles")},
 		{Name: agentadmin.VerbDefineWorkflow, Description: "Define a workflow you can delegate: steps run in order; what it returns is exactly the egress schema, which the user approves." + effect,
 			InputSchema: obj(map[string]any{"project": str(agentadmin.ProjectRefRule), "slug": str("The workflow's slug."), "purpose": str("One line."),
-				"steps":     map[string]any{"type": "array", "maxItems": 10, "description": "Run in order. " + agentadmin.HandoffRule, "items": obj(map[string]any{"name": str("Step name."), "role": str("A role of the project."), "instructions": str("What the step does.")}, "name", "role", "instructions")},
-				"inputs":    map[string]any{"type": "object", "description": inputsDescription()},
-				"artifacts": map[string]any{"type": "array", "maxItems": 16, "items": map[string]any{"type": "string"}, "description": "Optional additional bare output filenames. The user approves returning their entire bytes, including binary files. Empty exposes no additional files."},
-				"egress":    map[string]any{"type": "object", "description": "JSON Schema of what you get back: objects with additionalProperties false, strings with maxLength <= 2000, arrays with maxItems <= 50, numbers, booleans, enums."},
+				"steps":         map[string]any{"type": "array", "maxItems": 10, "description": "Run in order. " + agentadmin.HandoffRule, "items": obj(map[string]any{"name": str("Step name."), "role": str("A role of the project."), "instructions": str("What the step does.")}, "name", "role", "instructions")},
+				"inputs":        map[string]any{"type": "object", "description": inputsDescription()},
+				"artifacts":     map[string]any{"type": "array", "maxItems": 16, "items": map[string]any{"type": "string"}, "description": "Optional additional bare output filenames. The user approves returning their entire bytes, including binary files. Empty exposes no additional files."},
+				"egress":        map[string]any{"type": "object", "description": "JSON Schema of what you get back: objects with additionalProperties false, strings with maxLength <= 2000, arrays with maxItems <= 50, numbers, booleans, enums."},
+				"expects_reply": map[string]any{"type": "boolean", "description": "Optional (GitHub #1126): true when the answer asks the person something, so a voice client listens for a reply instead of announcing. Per workflow; the user approves it on the phone."},
 				"proposes": map[string]any{"type": "array", "maxItems": 8, "description": "Optional writes the workflow may PROPOSE; the user approves each one on their phone before it is made. " +
 					"Each: {action (a-z, 0-9, _), tool (mcp__<server>-write__<tool> of an approved write tool, or api:<name>:<METHOD>:<path> of an approved API write), " +
 					"args_schema (JSON Schema object of the arguments; for an API write, the request body), " +
@@ -287,6 +286,10 @@ func companionAdminToolDefs() []mcpToolDef {
 					"cron":     str("5-field cron: minute hour day-of-month month day-of-week, e.g. \"0 8 1 * *\" for 08:00 on the 1st of every month. At most hourly; no @shortcuts."),
 					"timezone": str("IANA timezone, e.g. Europe/Prague; default UTC."),
 					"inputs":   map[string]any{"type": "object", "description": "The inputs every scheduled run gets; they must match the workflow's inputs schema."},
+					"notify": described("Optional (GitHub #1114): where each run pushes its id and state when it ends, needs input or waits for an approval, "+
+						"as delegate's notify does; the body also names the workflow (schedule). The user approves the URL with the schedule. "+
+						"credential names a credential of your namespace holding the bearer token the receiver checks; request it with request_credential. Without it, pushes carry no bearer.",
+						obj(map[string]any{"url": str("http or https; a private address must be in the project's companion_push.allowed_cidrs."), "credential": str("Optional credential name, A-Z 0-9 _.")}, "url")),
 				}, "cron", "inputs")),
 				"hand_over": described("Optional: when this workflow completes, start another workflow of your namespace and hand it chosen output files. "+
 					"The user approves the hand-over on their phone. The target runs on its own project's budget. A chain stops after 3 hand-overs from one delegation, and a loop is refused. "+

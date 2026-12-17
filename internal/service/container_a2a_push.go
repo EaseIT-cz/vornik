@@ -22,8 +22,9 @@ func (c *Container) a2aPushNotifier() *a2a.PushNotifier {
 }
 
 // steeringMux fans a steering notification out to every wired sink (the
-// chat/DM notifier + the A2A push notifier). Each sink no-ops for tasks it
-// doesn't own, so a fan-out is safe.
+// chat/DM notifier, the operator alert, the A2A push notifier, the companion
+// push loop). Sinks run inline on the executor's goroutine; each must return
+// at once (the companion pusher only kicks).
 type steeringMux struct {
 	sinks []executor.SteeringNotifier
 }
@@ -51,6 +52,9 @@ func (c *Container) combinedSteeringNotifier() executor.SteeringNotifier {
 	if p := c.a2aPushNotifier(); p != nil {
 		sinks = append(sinks, p)
 	}
+	// Always: the pusher and its repositories are final only in startWork,
+	// after this runs, so the sink decides at call time (#1114).
+	sinks = append(sinks, companionPushSteeringSink{c: c})
 	switch len(sinks) {
 	case 0:
 		return nil
@@ -59,4 +63,15 @@ func (c *Container) combinedSteeringNotifier() executor.SteeringNotifier {
 	default:
 		return &steeringMux{sinks: sinks}
 	}
+}
+
+// companionPushSteeringSink kicks the companion push loop when a task starts
+// waiting on its client (#1114 part 1; push design, amendment 2026-12-15).
+// The loop is built in startBrokerLoops, after the executor takes its
+// steering notifier, so the sink reads c.companionPusher at call time, as the
+// broker closures do; a nil pusher's kick is a no-op.
+type companionPushSteeringSink struct{ c *Container }
+
+func (s companionPushSteeringSink) NotifySteeringRequired(ctx context.Context, task *persistence.Task, state string) {
+	s.c.companionPusher.NotifySteeringRequired(ctx, task, state)
 }

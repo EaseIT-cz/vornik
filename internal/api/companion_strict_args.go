@@ -107,6 +107,9 @@ var companionToolArgs = map[string]func() any{
 	"status":           func() any { return &taskIDArg{} },
 	"result":           func() any { return &resultArgs{} },
 	"cancel":           func() any { return &cancelArgs{} },
+	"reply":            func() any { return &replyArgs{} },     // GitHub #1114 part 2
+	"subscribe":        func() any { return &subscribeArgs{} }, // GitHub #1115 stage 3
+	"unsubscribe":      func() any { return &noArgs{} },
 	"list":             func() any { return &listArgs{} },
 	"catalog":          func() any { return &noArgs{} },
 	"whoami":           func() any { return &whoamiArgs{} },

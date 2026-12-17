@@ -15,22 +15,22 @@ type ToolBudgetConfig struct {
 	// Enabled gates the whole feature. False (the default) makes
 	// toolbudget.Resolve a passthrough — roles run on their static
 	// VORNIK_MAX_TOOL_ITERATIONS exactly as before.
-	Enabled bool `yaml:"enabled"`
+	Enabled bool `yaml:"enabled" doc:"Scales each role's tool budget by the task's complexity tier. Default false: role budgets are fixed."`
 	// Factors maps a complexity tier to a multiplier on the role's base
 	// budget. Omitted tiers fall back to the design defaults below.
-	Factors map[string]float64 `yaml:"factors"`
+	Factors map[string]float64 `yaml:"factors" doc:"Multiplier on a role's base tool budget for each complexity tier. A tier left out uses its built-in multiplier."`
 	// MaxFactor is the hard ceiling on any factor regardless of tier.
 	// 0 → default 2.0.
-	MaxFactor float64 `yaml:"max_factor"`
+	MaxFactor float64 `yaml:"max_factor" doc:"Highest multiplier for any tier. 0 means 2.0."`
 	// AutonomyMaxFactor is the tighter ceiling applied to unattended
 	// (non-operator) tasks. 0 → default 1.5.
-	AutonomyMaxFactor float64 `yaml:"autonomy_max_factor"`
+	AutonomyMaxFactor float64 `yaml:"autonomy_max_factor" doc:"Highest multiplier applied to an unattended task's tool budget. 0 means 1.5."`
 	// MinStepTimeoutSeconds floors the coupled step-timeout scaling
 	// (toolbudget.ScaleTimeout) so a downscaled small task still gets
 	// enough wall-clock for container startup + a few iterations. 0 →
 	// default 300 (5m). The floor never raises a step above its native
 	// configured timeout.
-	MinStepTimeoutSeconds int `yaml:"min_step_timeout_seconds"`
+	MinStepTimeoutSeconds int `yaml:"min_step_timeout_seconds" doc:"Shortest step timeout, in seconds, after scaling, so a scaled-down task still has time to start its container and work. 0 means 300; never raises a step above its own configured timeout."`
 }
 
 // defaultToolBudgetFactors is the LLD §7 factor table. Recalibrated

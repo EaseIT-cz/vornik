@@ -24,6 +24,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
@@ -32,6 +33,7 @@ import (
 	"vornik.io/vornik/internal/cli"
 	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/docsmeta"
+	"vornik.io/vornik/internal/registry"
 )
 
 const genHeader = "<!-- Generated from source — do not edit by hand. -->\n\n"
@@ -39,14 +41,18 @@ const genHeader = "<!-- Generated from source — do not edit by hand. -->\n\n"
 const (
 	cliPage    = "docs/public/reference/vornikctl.md"
 	configPage = "docs/public/reference/configuration.md"
-	llmsPage   = "docs/public/llms.txt"
+	// The file formats the registry reads (#1118).
+	projectPage  = "docs/public/reference/project-file.md"
+	swarmPage    = "docs/public/reference/swarm-file.md"
+	workflowPage = "docs/public/reference/workflow-file.md"
+	llmsPage     = "docs/public/llms.txt"
 )
 
 var markdownLinkRE = regexp.MustCompile(`!?\[(.*?)\]\([^)]*\)`)
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: docs-gen <cli|config|editions|llms|tools|agent-start|all|stamp>")
+		fmt.Fprintln(os.Stderr, "usage: docs-gen <cli|config|registry|env|editions|llms|tools|agent-start|all|stamp|coverage>")
 		os.Exit(2)
 	}
 	root, err := repoRoot()
@@ -61,7 +67,11 @@ func main() {
 	case "cli":
 		writePage(filepath.Join(root, cliPage), genHeader+renderCLI(cli.RootCmd(), loadCLIAllow(root)), deny)
 	case "config":
-		writePage(filepath.Join(root, configPage), genHeader+renderConfig(reflect.TypeOf(config.Config{})), deny)
+		writePage(filepath.Join(root, configPage), genHeader+renderConfig(reflect.ValueOf(config.DefaultConfig())), deny)
+	case "registry":
+		writeRegistryPages(root, deny)
+	case "env":
+		writeEnvPage(root, deny)
 	case "editions":
 		writeEditions(root, deny)
 	case "llms":
@@ -72,7 +82,9 @@ func main() {
 		writeAgentStart(root, deny)
 	case "all":
 		writePage(filepath.Join(root, cliPage), genHeader+renderCLI(cli.RootCmd(), loadCLIAllow(root)), deny)
-		writePage(filepath.Join(root, configPage), genHeader+renderConfig(reflect.TypeOf(config.Config{})), deny)
+		writePage(filepath.Join(root, configPage), genHeader+renderConfig(reflect.ValueOf(config.DefaultConfig())), deny)
+		writeRegistryPages(root, deny)
+		writeEnvPage(root, deny)
 		writeEditions(root, deny)
 		// Before llms.txt, which reads every page the nav lists (#938).
 		writeAgentStart(root, deny)
@@ -90,6 +102,8 @@ func main() {
 		writeToolRegistry(root)
 	case "stamp":
 		stamp(root, os.Args[2:])
+	case "coverage":
+		os.Exit(runCoverage(root, os.Args[2:], os.Stdout, os.Stderr))
 	case "brief-input":
 		// #614 C1: what an architect brief's author may be shown of one
 		// design, on stdout. Refuses a design not marked customer.
@@ -760,25 +774,25 @@ func renderFlags(fs *pflag.FlagSet) string {
 // config reference generation
 // ---------------------------------------------------------------------------
 
-type docRow struct{ key, typ, doc, env string }
+type docRow struct{ key, typ, def, doc, env string }
 
-// renderConfig reflects over the config struct type and emits a Markdown table
-// of every field carrying a `doc:"..."` tag, grouped by top-level section.
-// Deny-by-default: an untagged field is never published.
-func renderConfig(t reflect.Type) string {
-	rows := collectDocRows(t, "")
+// renderConfig walks a defaulted config value (config.DefaultConfig() in
+// production) and emits a Markdown table per top-level section with a row
+// for every doc-tagged key (docs-publishing-design.md, Amendment 2026-12-14,
+// #1118). A doc-tagged section or list keeps its row and its fields follow
+// it; the Default column reads the value; a field of a list or map element
+// reads "per entry". Deny-by-default: an untagged field is never published.
+func renderConfig(v reflect.Value) string {
+	rows := collectDocRows(v)
 	var b strings.Builder
 	b.WriteString("# Configuration reference\n\n")
-	b.WriteString("vornik reads its configuration from `config.yaml`. The keys below are the customer-facing settings, by dotted YAML path. Where an environment variable overrides a key it is listed; an override wins over the file, and `vornikctl config show --provenance` shows which one supplied each value on the running daemon.\n\n")
+	b.WriteString("vornik reads its configuration from `config.yaml`. The keys below are the customer-facing settings, by dotted YAML path; `[]` marks a field of each entry of a list or map. Default is the value the daemon uses when the file does not set the key; \"—\" means none (an empty string, a zero or an empty list), and \"per entry\" marks a field each entry sets for itself. Where an environment variable overrides a key it is listed; an override wins over the file, and `vornikctl config show --provenance` shows which one supplied each value on the running daemon.\n\n")
 
 	// Group by first path segment, preserving first-seen section order.
 	var order []string
 	groups := map[string][]docRow{}
 	for _, r := range rows {
-		sec := r.key
-		if i := strings.IndexByte(r.key, '.'); i >= 0 {
-			sec = r.key[:i]
-		}
+		sec := config.TopLevelKey(r.key)
 		if _, ok := groups[sec]; !ok {
 			order = append(order, sec)
 		}
@@ -786,54 +800,143 @@ func renderConfig(t reflect.Type) string {
 	}
 	for _, sec := range order {
 		b.WriteString("## " + sec + "\n\n")
-		b.WriteString("| Key | Type | Description | Environment override |\n|---|---|---|---|\n")
+		b.WriteString("| Key | Type | Default | Description | Environment override |\n|---|---|---|---|---|\n")
 		for _, r := range groups[sec] {
 			env := "—"
 			if r.env != "" {
 				env = "`" + r.env + "`"
 			}
-			fmt.Fprintf(&b, "| `%s` | %s | %s | %s |\n", r.key, r.typ, escapePipes(r.doc), env)
+			fmt.Fprintf(&b, "| `%s` | %s | %s | %s | %s |\n", r.key, r.typ, r.def, escapePipes(r.doc), env)
 		}
 		b.WriteString("\n")
 	}
 	return b.String()
 }
 
-// collectDocRows walks every yaml-tagged leaf through config.WalkLeaves — the
-// same enumeration the resolved-config dump uses, so a key cannot be
-// documented and undumpable or the reverse — and keeps the doc-tagged ones.
-func collectDocRows(t reflect.Type, _ string) []docRow {
-	if t.Kind() == reflect.Pointer {
-		t = t.Elem()
-	}
-	var rows []docRow
-	config.WalkLeaves(reflect.New(t).Elem(), func(key string, f reflect.StructField, _ reflect.Value) {
-		// Skip top-level sections deliberately hidden from the PUBLIC config
-		// reference. The trading feature is withheld from the published site
-		// (mkdocs exclude_docs drops its feature/guide pages); the generated
-		// config reference must not re-expose it via its keys. The keys still
-		// work — they're just not advertised on docs.vornik.io.
-		if publicDocExcludedSections[strings.SplitN(key, ".", 2)[0]] {
+// docRowsOf walks every key and container of v with config.WalkKeysTree,
+// list and map elements open, and calls emit for each doc-tagged one outside
+// the sections withheld from the public site, a container before its keys.
+// Deny-by-default: an untagged key or container is never emitted.
+func docRowsOf(v reflect.Value, emit func(key string, f reflect.StructField, fv reflect.Value, container bool)) {
+	keep := func(key string, f reflect.StructField, fv reflect.Value, container bool) {
+		// The trading feature is withheld from the published site (mkdocs
+		// exclude_docs drops its pages), so its keys must not reappear here.
+		// They still work; they are just not advertised on docs.vornik.io.
+		if publicDocExcludedSections[config.TopLevelKey(key)] || f.Tag.Get("doc") == "" {
 			return
 		}
-		doc := f.Tag.Get("doc")
-		if doc == "" {
-			return // deny-by-default — an untagged leaf is internal
+		emit(key, f, fv, container)
+	}
+	config.WalkKeysTree(v, true,
+		func(key string, f reflect.StructField, fv reflect.Value) { keep(key, f, fv, true) },
+		func(key string, f reflect.StructField, fv reflect.Value) { keep(key, f, fv, false) })
+}
+
+// collectDocRows builds the configuration reference's rows: each key's
+// default and environment override beside its description.
+func collectDocRows(v reflect.Value) []docRow {
+	var rows []docRow
+	docRowsOf(v, func(key string, f reflect.StructField, fv reflect.Value, container bool) {
+		def := "—"
+		if !container {
+			def = defaultCell(key, fv)
 		}
-		ft := f.Type
-		if ft.Kind() == reflect.Pointer {
-			ft = ft.Elem()
-		}
-		rows = append(rows, docRow{key: key, typ: friendlyType(ft), doc: doc, env: config.EnvOverrideFor(key)})
+		rows = append(rows, docRow{key: key, typ: friendlyType(f.Type), def: def, doc: f.Tag.Get("doc"), env: config.EnvOverrideFor(key)})
 	})
 	return rows
 }
 
+// registryPages are the three file formats the registry reads, with the
+// type each is decoded into.
+var registryPages = []struct {
+	path, title, intro string
+	v                  reflect.Value
+}{
+	{projectPage, "Project file reference", "A project file (`configs/projects/<id>.yaml`) declares one project: its swarm, workflows, memory, budget, channels and autonomy. The keys below are the documented ones, by dotted YAML path; `[]` marks a field of each entry of a list or map.", reflect.ValueOf(registry.Project{})},
+	{swarmPage, "Swarm file reference", "A swarm file (`configs/swarms/<id>.md`) declares a team of roles: each role's model, tools, limits and output contract. The keys below are the documented ones, by dotted YAML path; `[]` marks a field of each entry of a list or map.", reflect.ValueOf(registry.Swarm{})},
+	{workflowPage, "Workflow file reference", "A workflow file (`configs/workflows/<id>.md`, YAML front matter) declares a capability: its steps, the role that runs each, and how steps hand work on. The keys below are the documented ones, by dotted YAML path; `[]` marks a field of each entry of a list or map.", reflect.ValueOf(registry.Workflow{})},
+}
+
+func writeRegistryPages(root string, deny []string) {
+	for _, p := range registryPages {
+		writePage(filepath.Join(root, p.path), genHeader+renderKeyPage(p.title, p.intro, p.v), deny)
+	}
+}
+
+// renderKeyPage renders the reference of a file format the registry reads
+// (project, swarm, workflow): one table, Key, Type and Description. These
+// files have no single default value (the registry applies defaults in
+// several places in code) and no environment overrides.
+func renderKeyPage(title, intro string, v reflect.Value) string {
+	var b strings.Builder
+	b.WriteString("# " + title + "\n\n" + intro + "\n\n")
+	n := 0
+	docRowsOf(v, func(key string, f reflect.StructField, _ reflect.Value, _ bool) {
+		if n == 0 {
+			b.WriteString("| Key | Type | Description |\n|---|---|---|\n")
+		}
+		n++
+		fmt.Fprintf(&b, "| `%s` | %s | %s |\n", key, friendlyType(f.Type), escapePipes(f.Tag.Get("doc")))
+	})
+	if n == 0 {
+		b.WriteString("No key of this file is documented yet.\n")
+	}
+	return b.String()
+}
+
+var durationType = reflect.TypeOf(time.Duration(0))
+
+// defaultCell renders a key's default value. A field of a list or map entry
+// has none ("per entry"); a bool prints as itself; any other empty value
+// (an empty string, a zero, an empty list, a nil section) is "—".
+func defaultCell(key string, fv reflect.Value) string {
+	if strings.Contains(key, config.ElementMarker) {
+		return "per entry"
+	}
+	for fv.IsValid() && fv.Kind() == reflect.Pointer {
+		if fv.IsNil() {
+			return "—"
+		}
+		fv = fv.Elem()
+	}
+	if !fv.IsValid() {
+		return "—"
+	}
+	if fv.Kind() == reflect.Bool {
+		return fmt.Sprintf("`%t`", fv.Bool())
+	}
+	if fv.IsZero() || ((fv.Kind() == reflect.Slice || fv.Kind() == reflect.Map) && fv.Len() == 0) {
+		return "—"
+	}
+	if fv.Type() == durationType {
+		return "`" + time.Duration(fv.Int()).String() + "`"
+	}
+	if fv.CanInterface() {
+		if st, ok := fv.Interface().(fmt.Stringer); ok {
+			return codeCell(st.String())
+		}
+	}
+	return codeCell(fmt.Sprintf("%v", fv.Interface()))
+}
+
+// codeCell renders a value as inline code on one table row: pipes escaped,
+// line breaks folded to spaces.
+func codeCell(s string) string {
+	return "`" + escapePipes(strings.Join(strings.Fields(s), " ")) + "`"
+}
+
 var publicDocExcludedSections = map[string]bool{
-	"trading": true,
+	"trading":            true,
+	"trading_rate_limit": true, // a project-file section of the same feature
 }
 
 func friendlyType(t reflect.Type) string {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t == durationType {
+		return "duration"
+	}
 	switch t.Kind() {
 	case reflect.Bool:
 		return "bool"

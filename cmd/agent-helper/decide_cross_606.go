@@ -110,7 +110,11 @@ func (c *crossRun) prepare() {
 func (c *crossRun) prepareOne(i int, cand DecideCandidate) {
 	o := &c.d.Candidates[i]
 	o.Branch, o.Model = cand.Branch, cand.Model
-	patch, _ := os.ReadFile(cand.Path)
+	patch, overCap := readCandidatePatch(cand.Path)
+	if overCap {
+		o.Ineligible, o.Suite = patchOverCapNote, decide.SuiteNotApplied
+		return
+	}
 	c.patches[i] = patch
 	if len(bytes.TrimSpace(patch)) == 0 {
 		o.Ineligible, o.Suite = "no candidate", decide.SuiteNoTests

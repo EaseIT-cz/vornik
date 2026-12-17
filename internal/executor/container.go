@@ -3125,20 +3125,28 @@ func (e *Executor) dependencyMounts(task *persistence.Task, plan *executionPlan,
 // warm path computes it (its roleEnv carries only the delta, so a global model
 // is not in it). It also sets the reasoning level (GitHub #869).
 func (e *Executor) applyTokenLimits(envVars map[string]string, effectiveModel string, task *persistence.Task, roleConfig *registry.SwarmRole) {
+	// The cap's source and the fallback flag go to the agent so an output-cap
+	// failure can name them (GitHub #1074, reasoning-control design,
+	// amendment 2026-12-16). The base cap is read from the agent's base
+	// environment (e.config.AgentLLMEnv), not envVars: the warm path passes
+	// only the per-step delta.
+	base, _ := strconv.Atoi(e.config.AgentLLMEnv["VORNIK_LLM_MAX_TOKENS"])
+	maxTokens, source := AgentOutputCap(base, e.config.ModelLimits, effectiveModel, roleConfig)
+	if source == capSourceModelLimits(effectiveModel) || source == CapSourceRole {
+		envVars["VORNIK_LLM_MAX_TOKENS"] = strconv.Itoa(maxTokens)
+	}
+	if effectiveModel != "" && effectiveModel == roleConfig.ModelFallback && effectiveModel != roleConfig.Model {
+		envVars["VORNIK_LLM_ROLE_FALLBACK"] = "1"
+	}
+	// Deferred so the counterfactual block below, which may lower the cap,
+	// can rename the source before it is stamped.
+	defer func() { envVars["VORNIK_LLM_MAX_TOKENS_SOURCE"] = source }()
 	if effectiveModel != "" {
-		if limit, ok := e.config.ModelLimits[effectiveModel]; ok {
-			if limit.MaxTokens > 0 {
-				envVars["VORNIK_LLM_MAX_TOKENS"] = strconv.Itoa(limit.MaxTokens)
-			}
-			if limit.ContextSize > 0 {
-				envVars["VORNIK_LLM_CONTEXT_SIZE"] = strconv.Itoa(limit.ContextSize)
-			}
+		if limit, ok := e.config.ModelLimits[effectiveModel]; ok && limit.ContextSize > 0 {
+			envVars["VORNIK_LLM_CONTEXT_SIZE"] = strconv.Itoa(limit.ContextSize)
 		}
 	}
 	setReasoningEnv(envVars, effectiveModel, e.config.ModelLimits, roleConfig)
-	if roleConfig.MaxTokens > 0 {
-		envVars["VORNIK_LLM_MAX_TOKENS"] = strconv.Itoa(roleConfig.MaxTokens)
-	}
 	if roleConfig.ContextSize > 0 {
 		envVars["VORNIK_LLM_CONTEXT_SIZE"] = strconv.Itoa(roleConfig.ContextSize)
 	}
@@ -3146,6 +3154,7 @@ func (e *Executor) applyTokenLimits(envVars map[string]string, effectiveModel st
 		current, _ := strconv.Atoi(envVars["VORNIK_LLM_MAX_TOKENS"])
 		if current == 0 || cfBudget.MaxTokens < current {
 			envVars["VORNIK_LLM_MAX_TOKENS"] = strconv.Itoa(cfBudget.MaxTokens)
+			source = CapSourceCounterfactual
 		}
 	}
 }
@@ -3329,6 +3338,49 @@ func applyMemorySearchPolicyEnv(env map[string]string, role *registry.SwarmRole)
 	if p.Limit > 0 {
 		env["VORNIK_MEM_LIMIT"] = strconv.Itoa(p.Limit)
 	}
+}
+
+// AgentOutputCap is the output cap an agent runs under before the route's
+// clamp, and the source that set it, in precedence order: the agent's own
+// default, runtime.agent_llm.max_tokens (base), the model's
+// model_limits.max_tokens (an entry of 0 is skipped), then the role's
+// maxTokens, whatever model runs. applyTokenLimits and the doctor's
+// role_output_cap check both call it, so the two cannot disagree (GitHub
+// #1074). A counterfactual budget, which may only lower the cap, is applied
+// by applyTokenLimits alone.
+func AgentOutputCap(base int, limits map[string]ModelLimit, model string, role *registry.SwarmRole) (int, string) {
+	maxTokens, source := agentDefaultMaxTokens, CapSourceAgentDefault
+	if base > 0 {
+		maxTokens, source = base, CapSourceAgentLLM
+	}
+	if limit := limits[model]; model != "" && limit.MaxTokens > 0 {
+		maxTokens, source = limit.MaxTokens, capSourceModelLimits(model)
+	}
+	if role != nil && role.MaxTokens > 0 {
+		maxTokens, source = role.MaxTokens, CapSourceRole
+	}
+	return maxTokens, source
+}
+
+// The cap sources AgentOutputCap and applyTokenLimits name (GitHub #1074).
+// agentDefaultMaxTokens mirrors the agent's LLM_MAX_TOKENS default in
+// images/vornik-agent/entrypoint.sh.
+const (
+	agentDefaultMaxTokens   = 8192
+	CapSourceAgentDefault   = "the agent's default (8192)"
+	CapSourceAgentLLM       = "runtime.agent_llm.max_tokens"
+	CapSourceRole           = "the role's maxTokens"
+	CapSourceCounterfactual = "a counterfactual budget"
+)
+
+func capSourceModelLimits(model string) string {
+	return "runtime.agent_llm.model_limits." + model + ".max_tokens"
+}
+
+// ReasoningLevelFor is the reasoning level a role runs a model at: the
+// role's, else the model's (GitHub #869). Exported for the doctor (#1074).
+func ReasoningLevelFor(model string, limits map[string]ModelLimit, role *registry.SwarmRole) string {
+	return reasoningLevelFor(model, limits, role)
 }
 
 // reasoningLevelFor resolves the agent's reasoning level (GitHub #869,

@@ -196,6 +196,12 @@ func (s *Server) serveModernFromLegacy(w http.ResponseWriter, r *http.Request, r
 	} else {
 		s.handleCompanionToolCall(buf, r, req.ID, req.Params)
 	}
+	decorateLegacyAnswer(w, req, buf)
+}
+
+// decorateLegacyAnswer writes the buffered legacy answer as a 2026-07-28
+// answer. A legacy error keeps its data (GitHub #1108 item 5).
+func decorateLegacyAnswer(w http.ResponseWriter, req jsonRPCRequest, buf *bufferedResponse) {
 	if buf.status != 0 && buf.status != http.StatusOK {
 		// A non-200 status from the legacy tool path (never set today)
 		// passes to the client unchanged (review 408f F1).
@@ -221,7 +227,7 @@ func (s *Server) serveModernFromLegacy(w http.ResponseWriter, r *http.Request, r
 		// 403 with no challenge: a new token would not help (408f F2, 7ba7 F1).
 		modernError(w, http.StatusForbidden, req.ID, mcpCodeExecutionMismatch, resp.Error.Message, nil)
 	case resp.Error != nil:
-		writeJSONRPCError(w, req.ID, resp.Error.Code, resp.Error.Message)
+		modernError(w, http.StatusOK, req.ID, resp.Error.Code, resp.Error.Message, resp.Error.Data)
 	default:
 		if resp.Result == nil {
 			resp.Result = map[string]any{}

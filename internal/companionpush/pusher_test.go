@@ -25,13 +25,32 @@ type fakeOutbox struct {
 	// onDue runs after each scan, before the loop sends: a transition landing
 	// between scan and compare-and-set.
 	onDue func()
+	// clears counts ClearResumedSteeringPushes calls; scans counts
+	// DueTaskPushes calls, so a test can check the order.
+	clears, scans, clearedAtScan int
+}
+
+func dueName(d *persistence.TaskPushDue) string {
+	if d.PushedName != "" {
+		return d.PushedName
+	}
+	return d.State
+}
+
+func (f *fakeOutbox) ClearResumedSteeringPushes(context.Context) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.clears++
+	return 0, nil
 }
 
 func (f *fakeOutbox) DueTaskPushes(context.Context, int) ([]persistence.TaskPushDue, error) {
 	f.mu.Lock()
+	f.scans++
+	f.clearedAtScan = f.clears
 	var out []persistence.TaskPushDue
 	for _, d := range f.tasks {
-		if d.PushedState == nil || *d.PushedState != d.State {
+		if d.PushedState == nil || *d.PushedState != dueName(d) {
 			cp := *d
 			out = append(out, cp)
 		}
@@ -315,4 +334,112 @@ func TestPass_NoOutboxIsANoOp(_ *testing.T) {
 	New(Config{Logger: zerolog.Nop()}).Pass(context.Background())
 	var nilP *Pusher
 	nilP.Pass(context.Background())
+}
+
+// GitHub #1114 part 1 (push design, amendment 2026-12-15): a question's body
+// says input-required and carries its checkpoint_id; what is recorded is the
+// per-question name; and the resumed rows are cleared before every scan.
+func TestPass1114_QuestionBodyAndRecordedName(t *testing.T) {
+	rx := &receiver{}
+	srv := httptest.NewServer(http.HandlerFunc(rx.handler))
+	defer srv.Close()
+	ob := &fakeOutbox{tasks: map[string]*persistence.TaskPushDue{
+		"t1": {TaskID: "t1", ProjectID: "proj", State: "input-required", PushedName: "input-required:q1", CheckpointID: "q1", URL: srv.URL},
+		"t2": {TaskID: "t2", ProjectID: "proj", State: "approval-required", PushedName: "approval-required", URL: srv.URL},
+	}}
+	p := testPusher(t, ob, loopAllowed)
+	p.Pass(context.Background())
+	p.Pass(context.Background())
+	if rx.count() != 2 {
+		t.Fatalf("pushes = %d, want 2 (one each)", rx.count())
+	}
+	byTask := map[string]map[string]any{}
+	for _, b := range rx.bodies {
+		byTask[b["task_id"].(string)] = b
+	}
+	if b := byTask["t1"]; len(b) != 3 || b["state"] != "input-required" || b["checkpoint_id"] != "q1" {
+		t.Fatalf("question body = %v, want task_id, state input-required, checkpoint_id q1", b)
+	}
+	if b := byTask["t2"]; len(b) != 2 || b["state"] != "approval-required" {
+		t.Fatalf("approval body = %v, want task_id and state approval-required, no checkpoint_id", b)
+	}
+	if got := ob.tasks["t1"].PushedState; got == nil || *got != "input-required:q1" {
+		t.Fatalf("recorded = %v, want the per-question name", got)
+	}
+	if ob.clears != 2 || ob.clearedAtScan != 2 {
+		t.Fatalf("clears = %d (at last scan %d), want one before each of 2 scans", ob.clears, ob.clearedAtScan)
+	}
+}
+
+// Two questions of one task keep separate retry counts: an abandoned first
+// question does not stop the second.
+func TestPass1114_EachQuestionHasItsOwnRetryCount(t *testing.T) {
+	rx := &receiver{status: http.StatusServiceUnavailable}
+	srv := httptest.NewServer(http.HandlerFunc(rx.handler))
+	defer srv.Close()
+	ob := &fakeOutbox{tasks: map[string]*persistence.TaskPushDue{
+		"t1": {TaskID: "t1", ProjectID: "proj", State: "input-required", PushedName: "input-required:q1", CheckpointID: "q1", URL: srv.URL},
+	}}
+	p := testPusher(t, ob, loopAllowed)
+	for i := 0; i < 12; i++ {
+		p.Pass(context.Background())
+	}
+	sent := rx.count()
+	ob.mu.Lock()
+	ob.tasks["t1"].PushedName, ob.tasks["t1"].CheckpointID = "input-required:q2", "q2"
+	ob.mu.Unlock()
+	p.Pass(context.Background())
+	if rx.count() != sent+2 {
+		t.Fatalf("POSTs after the second question = %d, want %d: it has its own count", rx.count(), sent+2)
+	}
+}
+
+// The pusher is a steering sink that only kicks: the steering mux calls it
+// inline on the executor's goroutine, so it must return at once even with
+// the kick channel full.
+func TestNotifySteeringRequired1114_OnlyKicksAndNeverBlocks(t *testing.T) {
+	p := New(Config{Outbox: &fakeOutbox{}, Logger: zerolog.Nop()})
+	done := make(chan struct{})
+	go func() {
+		for i := 0; i < 1000; i++ {
+			p.NotifySteeringRequired(context.Background(), &persistence.Task{ID: "t"}, "AWAITING_INPUT")
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("NotifySteeringRequired blocked")
+	}
+	select {
+	case <-p.kick:
+	default:
+		t.Fatal("NotifySteeringRequired did not kick")
+	}
+	var nilP *Pusher
+	nilP.NotifySteeringRequired(context.Background(), nil, "")
+}
+
+// GitHub #1114 part 3 (push design, amendment 2026-12-15, change 4): a
+// scheduled run's body names its schedule; a companion task's never does,
+// even when its row carries a workflow id.
+func TestPass1114p3_AScheduledRunNamesItsSchedule(t *testing.T) {
+	rx := &receiver{}
+	srv := httptest.NewServer(http.HandlerFunc(rx.handler))
+	defer srv.Close()
+	ob := &fakeOutbox{tasks: map[string]*persistence.TaskPushDue{
+		"s1": {TaskID: "s1", ProjectID: "proj", State: "COMPLETED", PushedName: "COMPLETED", URL: srv.URL, Source: "SCHEDULED", WorkflowID: "ns--p--digest"},
+		"c1": {TaskID: "c1", ProjectID: "proj", State: "COMPLETED", PushedName: "COMPLETED", URL: srv.URL, Source: "COMPANION", WorkflowID: "ns--p--digest"},
+	}}
+	testPusher(t, ob, loopAllowed).Pass(context.Background())
+	byTask := map[string]map[string]any{}
+	for _, b := range rx.bodies {
+		byTask[b["task_id"].(string)] = b
+	}
+	if b := byTask["s1"]; b["schedule"] != "ns--p--digest" || len(b) != 3 {
+		t.Fatalf("scheduled body = %v", b)
+	}
+	if b := byTask["c1"]; b["schedule"] != nil || len(b) != 2 {
+		t.Fatalf("companion body = %v", b)
+	}
 }

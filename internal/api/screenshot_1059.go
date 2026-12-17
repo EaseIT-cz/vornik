@@ -95,10 +95,19 @@ func prepareScreenshotArgs(args string, c config.ScreenshotCeilings) (string, st
 		{"max_bytes", c.MaxBytes, "bytes"},
 		{"max_tiles", c.MaxTiles, "tiles"},
 	} {
-		v, ok := m[k.key].(float64)
+		raw, present := m[k.key]
+		if !present {
+			continue
+		}
+		v, ok := raw.(float64)
+		if !ok {
+			// Refused here, naming the argument, rather than by the
+			// scraper's schema (GitHub #1108 item 12).
+			return "", "", fmt.Errorf("web_screenshot: %s must be a number (this Vornik's ceiling is %s)", k.key, humanLimit(k.limit, k.unit))
+		}
 		// Compared as floats: a huge JSON number does not convert to int
 		// reliably (review 201e).
-		if ok && v > float64(k.limit) {
+		if v > float64(k.limit) {
 			return "", "", fmt.Errorf("web_screenshot: %s %.0f is above this Vornik's ceiling of %s", k.key, v, humanLimit(k.limit, k.unit))
 		}
 	}

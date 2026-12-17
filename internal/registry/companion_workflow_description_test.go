@@ -143,3 +143,77 @@ func TestShippedCompanionWorkflows_DerivedNetworkAccessPinned(t *testing.T) {
 		}
 	}
 }
+
+// TestShippedResearchGather_NoWebAnswerIsARefusal pins GitHub #1095
+// (task_20261212094548_899cb485d1f62cf5, 2026-12-12). A host delegated a
+// literature question ("which fine-tuned code verifiers exist?") that
+// needed the web. The analyst has no fetch tool, answered anyway, cited
+// arXiv ids and repo URLs "from verified recall", led with a
+// recommendation, and buried "no web tool available" in its methodology.
+// Several of those citations were wrong, and the findings were
+// auto-ingested into project memory as 10 chunks.
+//
+// The delegate guard refuses a URL in the prompt; a question without a
+// URL passes it. So the workflow itself must (1) tell the host that
+// reads catalog() it does not research current or external sources,
+// (2) instruct the analyst to
+// lead with a refusal when the topic needs them, and to label memory as
+// memory, never as a web citation, and (3) not feed its own
+// memory-derived synthesis back into memory.
+func TestShippedResearchGather_NoWebAnswerIsARefusal(t *testing.T) {
+	wf := loadShippedWorkflow(t, "companion-research-gather.md")
+
+	desc := strings.ToLower(wf.Description)
+	if !strings.Contains(desc, "cannot answer questions that need the web") {
+		t.Errorf("description must tell a chooser it cannot answer web-research questions; got %q",
+			wf.Description)
+	}
+
+	step, ok := wf.Steps["gather"]
+	if !ok {
+		t.Fatal("companion-research-gather has no gather step")
+	}
+	// A prompt is checked as text: no unit test can show a model obeys it.
+	// So each rule of the #1095 change table is pinned as its own clause
+	// (whitespace-normalised, so re-wrapping the paragraph does not break
+	// it), and the order is pinned too: the decision comes before the
+	// refusal branch, and the refusal branch before the answer branch.
+	prompt := strings.Join(strings.Fields(step.Prompt), " ")
+	clauses := []string{
+		// 1. decide first
+		"Decide first whether the topic can be answered from what this run can read",
+		// 2. the refusal leads the document
+		"whose FIRST line is `NEEDS WEB ACCESS:",
+		// 3. memory listed as unverified, no recommendation
+		"each item labelled as unverified",
+		"Give no recommendation",
+		// 4. the way forward is named
+		"upload them to `companion-rag-ingest`",
+		// 5. the answer branch: memory cited as memory, never a URL from recall
+		"Otherwise produce `artifacts/out/findings.md`",
+		`or "project memory" with the memory chunk's id`,
+		"never cite a URL from your own knowledge",
+	}
+	// Sequential scan: each clause is searched for only after the end of
+	// the previous match, so a clause that occurs solely before its
+	// predecessor fails even if it is present elsewhere.
+	pos := 0
+	for _, want := range clauses {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("gather prompt must contain %q (#1095); got:\n%s", want, step.Prompt)
+			continue
+		}
+		i := strings.Index(prompt[pos:], want)
+		if i < 0 {
+			t.Errorf("gather prompt has %q out of order: decision, then refusal branch, then answer branch (#1095)", want)
+			continue
+		}
+		pos += i + len(want)
+	}
+
+	if wf.WantsOutputIngest() {
+		t.Error("companion-research-gather must set ingest_output_artifacts: false: its findings " +
+			"are synthesised from project memory, and re-ingesting them turned unverified recall " +
+			"into 10 memory chunks (#1095)")
+	}
+}

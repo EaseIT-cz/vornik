@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"vornik.io/vornik/internal/companionevents"
 	"vornik.io/vornik/internal/controlplane"
 )
 
@@ -105,6 +106,22 @@ func connectorServerFromTool(toolName string) string {
 	return server
 }
 
+// recordConnectorAuthEvent records a connection auth_failing companion event
+// for one alert (GitHub #1115, event-subscriptions design section C.6). The
+// alert has no transaction to join (the worker reads the audit ledger and
+// changes nothing), so the event is written in its own short one. A failed
+// write is logged; the alert has already gone.
+func (c *Container) recordConnectorAuthEvent(ctx context.Context, f controlplane.ConnectorAuthFailure) {
+	if c.repos == nil || c.repos.CompanionEvents == nil {
+		return
+	}
+	if _, _, err := companionevents.Record(ctx, c.repos.CompanionEvents, nil, companionevents.Event{
+		Kind: companionevents.KindConnection, SubjectID: f.Server, State: "auth_failing", ProjectID: f.ProjectID,
+	}); err != nil {
+		c.Logger.Warn().Err(err).Str("project", f.ProjectID).Str("server", f.Server).Msg("connector-auth: companion event write failed")
+	}
+}
+
 // startConnectorAuthWorker wires and starts the alert worker, leader-gated.
 //
 // Unconditional — no config flag. A connector that has lost authentication is
@@ -123,6 +140,7 @@ func (c *Container) startConnectorAuthWorker(ctx context.Context) {
 	w := &controlplane.ConnectorAuthWorker{
 		Failures: &dbConnectorAuthSource{db: c.DB, window: connectorAuthAlertWindow},
 		Alert:    alert,
+		OnAlert:  c.recordConnectorAuthEvent,
 		Logger:   c.Logger.With().Str("component", "control-plane").Str("worker", "connector-auth").Logger(),
 	}
 	if elector := c.initWorkerElector("control_plane_connector_auth"); elector != nil {

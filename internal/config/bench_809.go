@@ -14,7 +14,7 @@ import (
 // switches. Off and empty by default.
 type BenchConfig struct {
 	Instance bool                `yaml:"instance" doc:"This daemon is an isolated benchmark instance. Required, with an agentbench_ database, before any bench.learning key is accepted." since:"2026.11.7"`
-	Learning BenchLearningConfig `yaml:"learning" doc:"The learning study's bench-only switches (GitHub #809). Refused on any daemon that is not a bench instance; not reloadable." since:"2026.11.7"`
+	Learning BenchLearningConfig `yaml:"learning" doc:"The learning study's bench-only switches. Refused on any daemon that is not a bench instance; not reloadable." since:"2026.11.7"`
 }
 
 // BenchLearningConfig is the bench-only learning block.

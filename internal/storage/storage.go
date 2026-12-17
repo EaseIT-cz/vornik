@@ -321,6 +321,10 @@ type Repositories struct {
 	// BrokerActions persists writes proposed by broker workflows, approved in
 	// /inbox and executed by the daemon (broker write-actions design §5).
 	BrokerActions persistence.BrokerActionRepository
+	// CompanionEvents is the companion event table (GitHub #1115): the
+	// daemon-side event writers outside a repository transaction (the
+	// budget_near_cap inbox event) record through it.
+	CompanionEvents persistence.CompanionEventRepository
 	// BrokerGrants persists standing grants (broker write-actions design,
 	// tier 2): a person's approval of a declared class of writes.
 	BrokerGrants       persistence.BrokerGrantRepository
@@ -351,6 +355,9 @@ type Repositories struct {
 	// CompanionPushOutbox reads due companion pushes and records delivery
 	// (broker write-actions design §7a).
 	CompanionPushOutbox persistence.CompanionPushOutbox
+	// CompanionSubscriptions holds the per-key event subscriptions (GitHub
+	// #1115): one webhook row per key. The event table is CompanionEvents.
+	CompanionSubscriptions persistence.CompanionSubscriptionRepository
 	// ClusterNodes backs the fleet heartbeat registry (migration 95,
 	// Slice C1). Every DB-having node (ui/worker/all) upserts its
 	// own row; the /api/v1/cluster endpoint reads the table.
@@ -551,6 +558,7 @@ func buildSQLiteRepositories(db *sql.DB) *Repositories {
 		TelegramPollerState:     sqlite.NewTelegramPollerStateRepository(db),
 		WorkflowProposals:       sqlite.NewWorkflowProposalRepository(db),
 		BrokerActions:           sqlite.NewBrokerActionRepository(db),
+		CompanionEvents:         sqlite.NewCompanionEventRepository(db),
 		BrokerGrants:            sqlite.NewBrokerGrantRepository(db),
 		AccountTransitions:      persistence.TrackHeldTransitions(sqlite.NewAccountTransitionRepository(db)), // #669: held tickets
 		AgentSecrets:            sqlite.NewAgentSecretRepository(db),
@@ -562,6 +570,7 @@ func buildSQLiteRepositories(db *sql.DB) *Repositories {
 		AgentGrants:             sqlite.NewAgentGrantRepository(db),
 		AgentAdminRefusals:      sqlite.NewAgentAdminRefusalRepository(db),
 		CompanionPushOutbox:     sqlite.NewCompanionPushOutbox(db),
+		CompanionSubscriptions:  sqlite.NewCompanionSubscriptionRepository(db),
 		// Round 3 — memory + KG.
 		StepOutcomes:         sqlite.NewExecutionStepOutcomeRepository(db),
 		StepPrompts:          sqlite.NewStepPromptRepository(db),
@@ -751,6 +760,7 @@ func Build(dbtx persistence.DBTX) *Repositories {
 		TelegramPollerState:            postgres.NewTelegramPollerStateRepository(dbtx),
 		WorkflowProposals:              postgres.NewWorkflowProposalRepository(dbtx),
 		BrokerActions:                  postgres.NewBrokerActionRepository(dbtx),
+		CompanionEvents:                postgres.NewCompanionEventRepository(dbtx),
 		BrokerGrants:                   postgres.NewBrokerGrantRepository(dbtx),
 		AccountTransitions:             persistence.TrackHeldTransitions(postgres.NewAccountTransitionRepository(dbtx)), // #669: held tickets
 		AgentSecrets:                   postgres.NewAgentSecretRepository(dbtx),
@@ -762,6 +772,7 @@ func Build(dbtx persistence.DBTX) *Repositories {
 		AgentGrants:                    postgres.NewAgentGrantRepository(dbtx),
 		AgentAdminRefusals:             postgres.NewAgentAdminRefusalRepository(dbtx),
 		CompanionPushOutbox:            postgres.NewCompanionPushOutbox(dbtx),
+		CompanionSubscriptions:         postgres.NewCompanionSubscriptionRepository(dbtx),
 		ExecutionNarration:             postgres.NewExecutionNarrationRepository(dbtx),
 	}
 	withPostgresTradingStores(r, dbtx)

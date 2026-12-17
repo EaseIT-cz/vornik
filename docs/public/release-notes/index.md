@@ -1,7 +1,7 @@
 ---
 sources:
     - path: docs/release-notes
-      sha256: 1f90f7001b5495638a284369e259d731b5170d16b5875fc539948e9f11f19097
+      sha256: 27ebbe9b8f1b211e86e02e2e746d58204d00d72ff5879a853e1a386c918d353d
 ---
 # Release Notes
 
@@ -16,6 +16,68 @@ behavior changes, and notable fixes. Internal-only changes are omitted.
     new behavior; those are called out below.
 
 ---
+
+## 2026.12.4 — Cifa
+
+Your assistant now hears from Vornik when something needs it: a task that asks a question or waits for an approval tells it, it can answer the question in place, scheduled runs report their end, and an agent's key can subscribe one webhook to everything its namespace does. A key can be offered only the tools it needs. Every configuration parameter is now in the reference. A workflow whose last step failed no longer multiplies into a tree of identical retries.
+
+**Benchmark: agent quality on a small model.** On Qwen4-35B-A3B on one RTX 3090, Enterprise instincts came close to Community's three attempts chosen by cross-testing on hidden tests (54.0% of runs against 56.6%, a gap the study cannot separate) on less than a quarter of their tokens (1.22M per run against 4.94M). Both lean above the 51.8% of Vornik with Enterprise features off; three attempts complete significantly more tasks (97.8% against 92.7%). Instincts also used fewer tokens than the baseline on 85 of 137 tasks (8.6% fewer per run on average). The runs had dynamic tool budgets, speed-aware timeouts and optional work off for the local model. Results, the pre-registered test and what it does not show: [Results by release](../benchmarks/results.md#agent-quality-on-a-small-model-three-attempts-instincts-and-the-baseline-2026-12).
+
+**Before upgrading:** if an OAuth member entry lists no `workflows`, its app's next key cannot start tasks (see below). One migration removes duplicate judge verdicts on PostgreSQL, keeping the newest per task; take the usual backup. The other migrations are additive or drop duplicate indexes.
+
+### Upgrade requirements
+
+- **An OAuth member entry with no `workflows` now gives the app a key that cannot start tasks.** Before, such an entry's key could start any workflow in its project. Keys already given out keep their rights until you revoke them: `vornikctl key list -p <project>` shows them and `vornikctl key revoke <keyID> -p <project>` revokes one; the person's next approval gives the app the narrowed key. The daemon names each affected entry in its log at start. List `workflows` on an entry whose app should start tasks, and upgrade every daemon that shares the config before relying on this.
+- **Database migrations.** On PostgreSQL, one migration deletes duplicate judge verdicts, keeping one per task (the newest, the one the console already showed), and then makes the task unique, as it always was on SQLite. Another drops indexes that a database first built from the initial schema held twice; each drop takes a lock of milliseconds. The rest add two columns to `api_keys` and three tables for event subscriptions.
+- **Set `instance_role`** (`production`, `test` or `dev`) at the top of `config.yaml`, so `whoami` tells models what the instance is instead of leaving them to guess from a database name. Unset, it reports `unspecified`; any other value stops the daemon at start, and a change takes a restart.
+- **Delete `chat.system_prompt` from `config.yaml`** if you set it. Nothing ever read it, so it never reached a model. The file still loads; the daemon warns at start and `vornikctl doctor` lists it under `config_undeclared_keys`.
+- **Stored push targets are deleted when no push can use them.** With retention on, a push address and its bearer token are deleted 7 days after their task ends and its actions settle. Before, they were kept for good.
+- **The research-gather workflow refuses questions that need the web.** It has no web access, so it answers `NEEDS WEB ACCESS` instead of citing sources from the model's own recall, and no longer saves its findings to project memory. Send web research to a workflow that can fetch pages.
+- **Claude Code users on companion plugin 0.51: update to 0.52.1.** Claude Code 2.1.346 refused 0.51's MCP entry, so the companion tools were missing.
+- **A push target an A2A client set on a reminder's task** is now served by the companion pusher, in the companion envelope `{task_id, state}`, instead of the A2A one. We know of no client that does this.
+
+### The name
+
+**Cifa,** the fifth and last release under the name, closing 2026. CIFA is *Calculatorul Institutului de Fizică Atomică*, the computer of the Institute of Atomic Physics at Măgurele, near Bucharest; CIFA-1, commissioned in April 1957, was Romania's first electronic computer. It had about 1,500 vacuum tubes, a 512-word magnetic-drum memory, 31-bit words and 16 instructions, and it managed about 50 operations a second. It ran about two hours a day for some two years, then was scrapped; nothing of it survives. Its builders made a small machine do real work, which is what this release's benchmark asks of a small model on one graphics card.
+
+### New features
+
+**Assistants that hear from Vornik**
+
+- **Hear when a task needs you**: a delegated task that asks a question pushes `input-required` (with the question's `checkpoint_id`) to its `notify` URL, and `approval-required` while it waits for an approval.
+- **Answer in place**: `reply {task_id, text, checkpoint_id}` answers a question your own task asked and resumes it; `status` shows the open question. It cannot answer an approval, a budget raise or an untrusted-content decision, and it does not reach broker tasks.
+- **Scheduled runs tell your app**: an agent's schedule can name a push target, approved with it on the phone; each run then pushes when it ends, needs input or waits for an approval, naming its schedule.
+- **One webhook for everything an assistant's namespace does**: an agent admin key can `subscribe {url, credential?, kinds}` to approvals, broker actions, runs, inbox items, credentials and connections (advertised as `companion-subscribe`). You approve each new URL on the paired phone before anything is sent to it. Each event is one POST of ids and closed states, in order; the doctor check `companion_subscriptions` names a failing one.
+- **An answer that asks says so**: a broker workflow can declare `expects_reply: true`, so a voice assistant listens for the reply without its wake word. An agent that sets it needs your approval on the phone.
+
+**Companion keys**
+
+- **Offer a key only the tools it needs**: `vornikctl companion grant --tools recall,remember`, or `tools:` on an OAuth member entry. Each tool offered costs a client prompt space on every turn.
+- **Notes that last**: `vornikctl companion grant --remember-ttl-days 3650` (or `remember_default_ttl_days:` on an OAuth member entry) gives a key's notes a default life of up to 3,650 days, for a client such as a voice assistant that does not pass `ttl_days` on every call.
+- **`whoami` reports spend and role**: the key's spend and, for a capped key, what remains of its budget; and the instance's `instance_role`, which models are told to trust over names.
+- **Find a task you lost track of**: `list` returns each task's `task_type`, and `list {task_type}` finds your key's own task by it, however old.
+- **Home Assistant connects with one setting**: `companion.oauth.redirect_presets: [home-assistant]` allows its sign-in callback without retyping Claude's and ChatGPT's.
+
+**Documentation and diagnosis**
+
+- **Every configuration parameter is documented**: the daemon's config, the project, swarm and workflow files, and the environment variables, each with its default, and a release check keeps it so.
+- **The doctor finds a step that can never pass**: a step that must write a file, run by a role with no file-writing tool, is reported by `workflow_swarm_compat` and logged at start.
+- **The doctor warns about a reasoning model's output cap**: `role_output_cap` flags a role model with a reasoning level and a cap under 32,768 tokens, and an output-cap failure names the model, whether it was the fallback, and the setting that chose the cap.
+
+### Fixes
+
+- **One failed step no longer becomes ten tasks.** A failed task got a checkpoint continuation for every retried attempt, and a line of continuations reached four instead of three. Now a failed task gets one continuation, which receives the failed run's output files, and the line stops at three.
+- **Deep research no longer calls a page it read "not read"** because a URL it guessed for the same page answered 404.
+- **PR review findings always carry their explanation**, and the review states Vornik's own count of the findings it posted.
+- **Slack with two apps in one workspace**: completion notices, reminders, turn status and operator alerts went through the first app and failed for the other app's conversations. Each now goes through the app that owns the conversation.
+- **Rotating an agent admin key works.** It failed before, because a namespace may hold one live agent admin key; the new key is now created in the transaction that revokes the old one, and keeps its event subscription.
+- **A failed attempt's release is retried**, logged and counted, so a task no longer waits out its lease after a lost release.
+- **An unknown step type's error lists every valid type**, `decide` included.
+- **Security hardening:** the Slack bot token's file check admits Slack's API host only over https; the decide step reads a candidate patch through a 4 MiB cap, and its parser no longer stops at a very long line, which could hide a change to a protected test file; an app's approval mints a key only for the entry the consent page showed; a tool name from an MCP server reaches a request header only when it is a valid tool name.
+
+---
+
+**Known issues.** A task that resumes and waits again within 30 seconds, without a new question, does not get the second push; its status still shows the wait. Rotating an agent admin key while its event subscription waits for approval leaves the subscription pending; unsubscribe and subscribe again. Push targets and companion events are pruned only with retention turned on (off by default).
 
 ## 2026.12.3 — Cifa
 

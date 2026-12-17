@@ -1321,6 +1321,45 @@ func RunTaskRepositorySuite(t *testing.T, repo persistence.TaskRepository) {
 		}
 	})
 
+	// GitHub #1066: both drivers discarded the UPDATE's result, so a release
+	// that matched no row (the lease moved: recovery re-leased the task, a
+	// cancel cleared it, an earlier release landed) returned nil, the same as
+	// one that landed. A miss now says so, as RenewLease's does.
+	t.Run("ReleaseLease_miss_returns_ErrLeaseNotFound", func(t *testing.T) {
+		project := uniqueID("proj")
+		_ = repo.Create(ctx, newQueuedTask(project))
+		leased, err := repo.LeaseTask(ctx, persistence.LeaseOptions{
+			ProjectID:            project,
+			LeaseHolder:          "test",
+			LeaseDurationSeconds: 300,
+		})
+		if err != nil {
+			t.Fatalf("LeaseTask: %v", err)
+		}
+		err = repo.ReleaseLease(ctx, leased.ID, "lease-not-real", persistence.TaskStatusQueued, persistence.ReleaseOptions{})
+		if !errors.Is(err, persistence.ErrLeaseNotFound) {
+			t.Fatalf("release by a wrong lease id: expected ErrLeaseNotFound, got %v", err)
+		}
+		got, err := repo.Get(ctx, leased.ID)
+		if err != nil {
+			t.Fatalf("Get: %v", err)
+		}
+		if got.Status != persistence.TaskStatusLeased || got.LeaseID == nil || *got.LeaseID != *leased.LeaseID {
+			t.Fatalf("a missed release changed the row: status=%s lease=%v", got.Status, got.LeaseID)
+		}
+
+		if err := repo.ReleaseLease(ctx, leased.ID, *leased.LeaseID, persistence.TaskStatusQueued, persistence.ReleaseOptions{}); err != nil {
+			t.Fatalf("release by the held lease id: %v", err)
+		}
+		err = repo.ReleaseLease(ctx, leased.ID, *leased.LeaseID, persistence.TaskStatusFailed, persistence.ReleaseOptions{})
+		if !errors.Is(err, persistence.ErrLeaseNotFound) {
+			t.Fatalf("a second release of a released lease: expected ErrLeaseNotFound, got %v", err)
+		}
+		if got, _ := repo.Get(ctx, leased.ID); got == nil || got.Status != persistence.TaskStatusQueued {
+			t.Fatalf("the second release changed the row: %+v", got)
+		}
+	})
+
 	t.Run("LeaseTask_respects_dependencies", func(t *testing.T) {
 		project := uniqueID("proj")
 		parent := newQueuedTask(project)
@@ -1841,6 +1880,106 @@ func RunAPIKeyRepositorySuite(t *testing.T, repo persistence.APIKeyRepository) {
 		}
 		if got, err := repo.GetByID(ctx, plain.ID); err != nil || got.DelegateDisabled {
 			t.Fatalf("default must be false: %+v, %v", got, err)
+		}
+	})
+
+	// GitHub #1109 (LLD 22, amendment 2026-12-16): a key's default remember
+	// expiry round-trips on every read path; a key without one reads 0.
+	t.Run("RememberDefaultTTLDays_round_trips_1109", func(t *testing.T) {
+		hash := uniqueID("hash")
+		k := &persistence.APIKey{
+			ID: uniqueID("akey"), ProjectID: uniqueID("proj"), KeyHash: hash,
+			KeyPrefix: "sk-test", CreatedAt: time.Now().UTC(), ClientKind: "claude-code",
+			MemoryRead: true, MemoryWrite: true, RememberDefaultTTLDays: 3650,
+		}
+		if err := repo.Create(ctx, k); err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+		got, err := repo.LookupActiveByHash(ctx, hash)
+		if err != nil || got.RememberDefaultTTLDays != 3650 {
+			t.Fatalf("LookupActiveByHash = %+v, %v", got, err)
+		}
+		byID, err := repo.GetByID(ctx, k.ID)
+		if err != nil || byID.RememberDefaultTTLDays != 3650 {
+			t.Fatalf("GetByID = %+v, %v", byID, err)
+		}
+		listed, err := repo.ListByProject(ctx, k.ProjectID)
+		if err != nil || len(listed) != 1 || listed[0].RememberDefaultTTLDays != 3650 {
+			t.Fatalf("ListByProject = %+v, %v", listed, err)
+		}
+		// The two remaining reads (review round 1, F1): the companion key
+		// list behind the admin page and the attribution list.
+		companion, err := repo.ListCompanionByProject(ctx, k.ProjectID)
+		if err != nil || len(companion) != 1 || companion[0].RememberDefaultTTLDays != 3650 {
+			t.Fatalf("ListCompanionByProject = %+v, %v", companion, err)
+		}
+		attributable, err := repo.ListAttributable(ctx)
+		if err != nil {
+			t.Fatalf("ListAttributable: %v", err)
+		}
+		found := false
+		for _, a := range attributable {
+			if a.ID == k.ID {
+				found = true
+				if a.RememberDefaultTTLDays != 3650 {
+					t.Fatalf("ListAttributable lost the default: %+v", a)
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("ListAttributable did not return key %s", k.ID)
+		}
+		plain := &persistence.APIKey{
+			ID: uniqueID("akey"), ProjectID: uniqueID("proj"), KeyHash: uniqueID("hash"),
+			KeyPrefix: "sk-test", CreatedAt: time.Now().UTC(),
+		}
+		if err := repo.Create(ctx, plain); err != nil {
+			t.Fatalf("Create plain: %v", err)
+		}
+		if got, err := repo.GetByID(ctx, plain.ID); err != nil || got.RememberDefaultTTLDays != 0 {
+			t.Fatalf("no default reads 0: %+v, %v", got, err)
+		}
+	})
+
+	// GitHub #1112 (LLD 26 §6): a key's tool allowlist round-trips on every
+	// read path; nil (no list) stays nil, so an old key is unchanged.
+	t.Run("AllowedTools_round_trips_on_every_read_1112", func(t *testing.T) {
+		hash := uniqueID("hash")
+		k := &persistence.APIKey{
+			ID: uniqueID("akey"), ProjectID: uniqueID("proj"), KeyHash: hash,
+			KeyPrefix: "sk-test", CreatedAt: time.Now().UTC(),
+			MemoryRead: true, MemoryWrite: true, AllowedTools: []string{"recall", "remember"},
+		}
+		if err := repo.Create(ctx, k); err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+		got, err := repo.LookupActiveByHash(ctx, hash)
+		if err != nil {
+			t.Fatalf("LookupActiveByHash: %v", err)
+		}
+		if strings.Join(got.AllowedTools, ",") != "recall,remember" {
+			t.Fatalf("allowed_tools on LookupActiveByHash = %v", got.AllowedTools)
+		}
+		byID, err := repo.GetByID(ctx, k.ID)
+		if err != nil {
+			t.Fatalf("GetByID: %v", err)
+		}
+		if strings.Join(byID.AllowedTools, ",") != "recall,remember" {
+			t.Fatalf("allowed_tools on GetByID = %v", byID.AllowedTools)
+		}
+		listed, err := repo.ListByProject(ctx, k.ProjectID)
+		if err != nil || len(listed) != 1 || strings.Join(listed[0].AllowedTools, ",") != "recall,remember" {
+			t.Fatalf("allowed_tools on ListByProject = %+v, %v", listed, err)
+		}
+		plain := &persistence.APIKey{
+			ID: uniqueID("akey"), ProjectID: uniqueID("proj"), KeyHash: uniqueID("hash"),
+			KeyPrefix: "sk-test", CreatedAt: time.Now().UTC(),
+		}
+		if err := repo.Create(ctx, plain); err != nil {
+			t.Fatalf("Create plain: %v", err)
+		}
+		if got, err := repo.GetByID(ctx, plain.ID); err != nil || got.AllowedTools != nil {
+			t.Fatalf("no list must stay nil: %+v, %v", got, err)
 		}
 	})
 

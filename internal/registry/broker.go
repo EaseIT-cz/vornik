@@ -6,12 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/netip"
 	"path"
 	"regexp"
 	"sort"
 	"strings"
 	"time"
 	"unicode"
+
+	"vornik.io/vornik/internal/companionpush"
+	"vornik.io/vornik/internal/mcpauth"
 
 	"github.com/santhosh-tekuri/jsonschema/v5"
 
@@ -73,7 +77,7 @@ var brokerRefusedKeywords = []string{"$ref", "$defs", "definitions", "oneOf", "a
 type WorkflowBroker struct {
 	// InputSchema is the JSON Schema (object) that delegate() validates the
 	// caller's `inputs` against. `prompt` is refused for broker workflows.
-	InputSchema map[string]any `yaml:"input_schema" json:"input_schema"`
+	InputSchema map[string]any `yaml:"input_schema" json:"input_schema" doc:"The JSON Schema object that delegate() validates the caller's inputs against; broker workflows refuse a prompt."`
 	// Egress declares the one document that may leave.
 	Egress BrokerEgress `yaml:"egress" json:"egress"`
 	// Proposes declares the writes the workflow may propose. A proposal is
@@ -92,12 +96,22 @@ type WorkflowBroker struct {
 // BrokerSchedule is when a broker workflow runs by itself, and with what.
 type BrokerSchedule struct {
 	// Cron is a 5-field POSIX expression, evaluated in Timezone.
-	Cron string `yaml:"cron" json:"cron"`
+	Cron string `yaml:"cron" json:"cron" doc:"A 5-field POSIX cron expression, evaluated in the schedule's timezone."`
 	// Timezone is an IANA zone name; empty means UTC.
-	Timezone string `yaml:"timezone,omitempty" json:"timezone,omitempty"`
+	Timezone string `yaml:"timezone,omitempty" json:"timezone,omitempty" doc:"An IANA timezone name for the schedule; empty means UTC."`
 	// Inputs are the fixed inputs of every scheduled run, valid against the
 	// workflow's input_schema.
-	Inputs map[string]any `yaml:"inputs" json:"inputs"`
+	Inputs map[string]any `yaml:"inputs" json:"inputs" doc:"Fixed inputs for every scheduled run; they must be valid against the workflow's input_schema."`
+	// Notify, when set, is where each scheduled run pushes its state
+	// (GitHub #1114 part 3, #522; push design, amendment 2026-12-15).
+	Notify *ScheduleNotify `yaml:"notify,omitempty" json:"notify,omitempty" doc:"Where each scheduled run pushes its state (end, input-required, approval-required, its write actions), as delegate's notify does. Approved with the schedule." since:"2026.12.4"`
+}
+
+// ScheduleNotify is a schedule's push target. The token is a secret
+// reference resolved when each run starts; it is never written here.
+type ScheduleNotify struct {
+	URL       string `yaml:"url" json:"url" doc:"The push URL: http or https, never localhost, loopback or link-local; a private address must also be in the project's companion_push.allowed_cidrs." since:"2026.12.4"`
+	TokenFrom string `yaml:"token_from,omitempty" json:"token_from,omitempty" doc:"The bearer token, as a secret:// reference in the workflow's namespace and the project's permissions.secrets. Unset: pushes carry no bearer." since:"2026.12.4"`
 }
 
 // BrokerScheduleMinGap is the hourly floor of design §17.1: it bounds
@@ -115,19 +129,19 @@ func (s *BrokerSchedule) Location() (*time.Location, error) {
 // BrokerProposal is one kind of write a broker workflow may propose.
 type BrokerProposal struct {
 	// Action is the kind's name, unique within the workflow.
-	Action string `yaml:"action" json:"action"`
+	Action string `yaml:"action" json:"action" doc:"Names the proposal's action kind; it must be unique within the workflow."`
 	// Tool is the MCP tool the daemon calls after approval, as
 	// mcp__<server>__<tool>. The server must be declared broker_write, and
 	// no role may hold the tool.
-	Tool string `yaml:"tool" json:"tool"`
+	Tool string `yaml:"tool" json:"tool" doc:"The MCP tool the daemon calls after approval, named as mcp__<server>__<tool>. The server must be declared broker_write, and no role may hold the tool."`
 	// Output is the bare .json file name the agent writes the proposal to.
-	Output string `yaml:"output" json:"output"`
+	Output string `yaml:"output" json:"output" doc:"The bare .json file name the agent writes the proposal to."`
 	// ArgsSchema bounds the arguments the agent drafts.
-	ArgsSchema map[string]any `yaml:"args_schema" json:"args_schema"`
+	ArgsSchema map[string]any `yaml:"args_schema" json:"args_schema" doc:"The JSON Schema that bounds the arguments the agent may draft."`
 	// MaxArgsBytes caps the proposal file; 0 = BrokerArgsMaxBytesDefault.
-	MaxArgsBytes int `yaml:"max_args_bytes,omitempty" json:"max_args_bytes,omitempty"`
+	MaxArgsBytes int `yaml:"max_args_bytes,omitempty" json:"max_args_bytes,omitempty" doc:"Caps the proposal file size in bytes; 0 uses the daemon's default proposal-argument cap."`
 	// ApprovalTTL is how long a proposal waits for approval; "" = 24h.
-	ApprovalTTL string `yaml:"approval_ttl,omitempty" json:"approval_ttl,omitempty"`
+	ApprovalTTL string `yaml:"approval_ttl,omitempty" json:"approval_ttl,omitempty" doc:"A duration string for how long a proposal waits for approval; empty means 24 hours."`
 	// Standing declares the action eligible for standing grants (broker
 	// write-actions design, tier 2). Absent: never covered, and the
 	// proposal's JSON (the reach signature's input) is unchanged.
@@ -135,7 +149,7 @@ type BrokerProposal struct {
 	// Batch makes the proposal file a list of items, each staged as its own
 	// row (GitHub #965). Allowed only for a daemon tool, whose schema the
 	// daemon owns (IsDaemonBrokerTool).
-	Batch bool `yaml:"batch,omitempty" json:"batch,omitempty"`
+	Batch bool `yaml:"batch,omitempty" json:"batch,omitempty" doc:"When true, the proposal file is a list of items and each is staged as its own row. Allowed only for a daemon tool whose schema the daemon owns."`
 }
 
 // Proposal limits (design §4.1).
@@ -227,16 +241,19 @@ func isBareJSONName(name string) bool {
 // BrokerEgress declares what a broker workflow may return.
 type BrokerEgress struct {
 	// Artifacts names additional approved whole-file outputs; empty denies all.
-	Artifacts []string `yaml:"artifacts,omitempty" json:"artifacts,omitempty"`
+	Artifacts []string `yaml:"artifacts,omitempty" json:"artifacts,omitempty" doc:"Names additional approved whole-file outputs for egress; empty denies all."`
 	// Output is the ORIGINAL file name (before the executor's
 	// disambiguation suffix) of the OUTPUT artifact that is the egress.
-	Output string `yaml:"output" json:"output"`
+	Output string `yaml:"output" json:"output" doc:"Identifies the original file name, before the executor's disambiguation suffix, of the output artifact used for egress."`
 	// Schema is the JSON Schema the output document is validated against.
-	Schema map[string]any `yaml:"schema" json:"schema"`
+	Schema map[string]any `yaml:"schema" json:"schema" doc:"Supplies the JSON Schema that the egress output document is validated against."`
 	// MaxBytes caps the document; 0 = BrokerEgressMaxBytesDefault.
-	MaxBytes int `yaml:"max_bytes,omitempty" json:"max_bytes,omitempty"`
+	MaxBytes int `yaml:"max_bytes,omitempty" json:"max_bytes,omitempty" doc:"Caps the egress document in bytes; 0 uses the daemon's default egress cap."`
 	// Provenance is third_party (default) or first_party.
-	Provenance string `yaml:"provenance,omitempty" json:"provenance,omitempty"`
+	Provenance string `yaml:"provenance,omitempty" json:"provenance,omitempty" doc:"Marks egress provenance as \"third_party\" (the default) or \"first_party\"."`
+	// ExpectsReply says the answer asks the person something, so a voice
+	// client opens a conversation instead of announcing (GitHub #1126).
+	ExpectsReply bool `yaml:"expects_reply,omitempty" json:"expects_reply,omitempty" doc:"Says the answer asks the person something, so a voice client should listen for a reply (it opens a conversation instead of announcing). catalog and result carry it; Vornik keeps no conversation state." since:"2026.12.4"`
 }
 
 // EffectiveProvenance resolves the default.
@@ -322,6 +339,30 @@ func (b *WorkflowBroker) validateSchedule(inputSchema *jsonschema.Schema) error 
 	}
 	if err := b.CheckDocumentValues(sc.Inputs); err != nil {
 		return fmt.Errorf("broker.schedule.inputs: %w", err)
+	}
+	return validateScheduleNotify(sc.Notify)
+}
+
+// everyPrefix lets ValidateNotifyURL grant every private range, so it
+// refuses only what no project's allowed_cidrs could allow: the rules that
+// need no project (#1114 part 3, change 1). define_workflow and the fire
+// path apply the project's own list.
+var everyPrefix = []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0"), netip.MustParsePrefix("::/0")}
+
+func validateScheduleNotify(n *ScheduleNotify) error {
+	if n == nil {
+		return nil
+	}
+	if strings.TrimSpace(n.URL) == "" {
+		return fmt.Errorf("broker.schedule.notify.url is required")
+	}
+	if err := companionpush.ValidateNotifyURL(n.URL, everyPrefix); err != nil {
+		return fmt.Errorf("broker.schedule.%s", err.Error())
+	}
+	if ref := strings.TrimSpace(n.TokenFrom); ref != "" {
+		if _, ok := mcpauth.ParseSecretRef(ref); !ok {
+			return fmt.Errorf("broker.schedule.notify.token_from must be a secret:// reference")
+		}
 	}
 	return nil
 }

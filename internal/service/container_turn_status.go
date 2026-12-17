@@ -65,7 +65,7 @@ func (r *turnStatusReporter) ReportTurnStatus(ctx context.Context, channelName, 
 	if r.resolver == nil {
 		return
 	}
-	ch := r.resolver.ResolveChannel(channelName)
+	ch := conversation.ResolveForSession(r.resolver, channelName, sessionID)
 	if ch == nil {
 		return
 	}

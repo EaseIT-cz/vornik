@@ -183,8 +183,16 @@ func (r *AccountTransitionRepository) Finish(ctx context.Context, t persistence.
 		if err = publishAccountRows(ctx, x, p); err != nil {
 			return err
 		}
-		_, err = x.ExecContext(ctx, `UPDATE agent_account_transitions SET busy=FALSE,owner='',operation='' WHERE scope=$1`, t.Scope)
-		return err
+		if _, err = x.ExecContext(ctx, `UPDATE agent_account_transitions SET busy=FALSE,owner='',operation='' WHERE scope=$1`, t.Scope); err != nil {
+			return err
+		}
+		// A stored credential value (enterCredential's publication) is a
+		// credential set event, last in this transaction (GitHub #1115,
+		// event-subscriptions design sections B and C.5).
+		if p.Secret != nil && p.Secret.Kind == "secret" {
+			return recordCredentialEvent(ctx, x, p.Secret.Namespace, p.Secret.Name, "set")
+		}
+		return nil
 	})
 }
 

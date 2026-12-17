@@ -26,7 +26,7 @@ func TestCheckpointCov_ScheduleFollowUp_MaxAttemptsFloor(t *testing.T) {
 	}
 	repo.AddTask(parent)
 
-	childID, err := e.scheduleCheckpointFollowUp(context.Background(), parent, "implement", "iteration cap")
+	childID, err := e.scheduleCheckpointFollowUp(context.Background(), parent, "", "implement", "iteration cap")
 	require.NoError(t, err)
 	child, _ := repo.Get(context.Background(), childID)
 	require.NotNil(t, child)
@@ -46,7 +46,7 @@ func TestCheckpointCov_ScheduleFollowUp_NoPromptPlaceholder(t *testing.T) {
 	}
 	repo.AddTask(parent)
 
-	childID, err := e.scheduleCheckpointFollowUp(context.Background(), parent, "step", "err")
+	childID, err := e.scheduleCheckpointFollowUp(context.Background(), parent, "", "step", "err")
 	require.NoError(t, err)
 	child, _ := repo.Get(context.Background(), childID)
 	prompt := extractPromptFromTask(child)
@@ -74,7 +74,7 @@ func TestCheckpointCov_ScheduleFollowUp_DepthWalkErrorProceeds(t *testing.T) {
 	// AddTask bypasses the err field for storage; Get still trips repo.err.
 	repo.AddTask(parent)
 
-	childID, err := e.scheduleCheckpointFollowUp(context.Background(), parent, "implement", "err")
+	childID, err := e.scheduleCheckpointFollowUp(context.Background(), parent, "", "implement", "err")
 	require.NoError(t, err, "a depth-walk DB error must not abort the follow-up")
 	assert.NotEmpty(t, childID)
 }
@@ -103,7 +103,9 @@ func TestCheckpointCov_CountDepth_StopsAtNilAncestor(t *testing.T) {
 	}
 	depth, err := e.countCheckpointDepth(context.Background(), leaf)
 	require.NoError(t, err)
-	assert.Equal(t, 0, depth, "a missing ancestor terminates the walk at the current depth")
+	// #1124: the leaf itself is a continuation and counts; the missing
+	// ancestor ends the walk there.
+	assert.Equal(t, 1, depth, "a missing ancestor terminates the walk at the current depth")
 }
 
 // TestCheckpointCov_CountDepth_PropagatesGetError — a DB error on the walk

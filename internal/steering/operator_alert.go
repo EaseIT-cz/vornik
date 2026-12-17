@@ -191,7 +191,15 @@ func (n *OperatorAlertNotifier) NotifySteeringRequired(ctx context.Context, task
 				"subject": "vornik: an autonomous task needs your attention",
 			}
 		}
-		if _, err := ch.Send(ctx, msg); err != nil {
+		// Each recipient's session picks its own channel instance (#1119).
+		sch := conversation.ResolveForSession(n.resolver, n.cfg.Channel, session)
+		if sch == nil {
+			n.logger.Warn().Str("task_id", task.ID).Str("channel", n.cfg.Channel).
+				Str("session", session).Msg("operator-alert: no channel owns this session; skipping")
+			operatorAlertTotal.WithLabelValues("steering", "no_outbound").Inc()
+			continue
+		}
+		if _, err := sch.Send(ctx, msg); err != nil {
 			n.logger.Warn().Err(err).Str("task_id", task.ID).Str("channel", n.cfg.Channel).
 				Str("session", session).Msg("operator-alert: outbound send failed")
 			operatorAlertTotal.WithLabelValues("steering", "send_failed").Inc()
@@ -226,7 +234,7 @@ func (n *OperatorAlertNotifier) SendOperator(ctx context.Context, subject, body 
 	if n == nil || !n.enabled || n.resolver == nil || !n.cfg.configured() {
 		return ErrOperatorAlertUnavailable
 	}
-	ch := n.resolver.ResolveChannel(n.cfg.Channel)
+	ch := conversation.ResolveForSession(n.resolver, n.cfg.Channel, n.cfg.Session)
 	if ch == nil {
 		n.logger.Warn().Str("channel", n.cfg.Channel).Msg("operator-alert: configured channel has no outbound; skipping")
 		operatorAlertTotal.WithLabelValues("operator", "no_outbound").Inc()

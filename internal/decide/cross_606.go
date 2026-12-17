@@ -1,8 +1,6 @@
 package decide
 
 import (
-	"bufio"
-	"bytes"
 	"fmt"
 	"path"
 	"sort"
@@ -81,8 +79,7 @@ func PatchChanges(patch []byte) []Change {
 		return c
 	}
 	var cur *Change
-	sc := bufio.NewScanner(bytes.NewReader(patch))
-	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	sc := patchScanner(patch)
 	for sc.Scan() {
 		line := sc.Text()
 		switch {

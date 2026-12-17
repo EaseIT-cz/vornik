@@ -94,18 +94,50 @@ func (r *BrokerActionRepository) Stage(ctx context.Context, a *persistence.Broke
 	return n == 1, nil
 }
 
-// PromoteStaged implements persistence.BrokerActionRepository.
+// PromoteStaged implements persistence.BrokerActionRepository. Each promoted
+// row writes a pending_approval event in the same transaction (#1115 C.2).
 func (r *BrokerActionRepository) PromoteStaged(ctx context.Context, taskID string) (int64, error) {
-	return rowsAffected(r.db.ExecContext(ctx,
-		`UPDATE broker_actions SET status = 'pending' WHERE task_id = ? AND status = 'staged'`, taskID))
+	return r.transitionMany(ctx, persistence.BrokerActionPending,
+		`UPDATE broker_actions SET status = 'pending' WHERE task_id = ? AND status = 'staged'
+		RETURNING action_id, project_id`, taskID)
 }
 
 // PromoteStagedOfCompletedTasks implements persistence.BrokerActionRepository.
 func (r *BrokerActionRepository) PromoteStagedOfCompletedTasks(ctx context.Context) (int64, error) {
-	return rowsAffected(r.db.ExecContext(ctx, `
+	return r.transitionMany(ctx, persistence.BrokerActionPending, `
 		UPDATE broker_actions SET status = 'pending'
 		WHERE status = 'staged'
-		  AND task_id IN (SELECT id FROM tasks WHERE status = 'COMPLETED')`))
+		  AND task_id IN (SELECT id FROM tasks WHERE status = 'COMPLETED')
+		RETURNING action_id, project_id`)
+}
+
+// transitionMany runs query, an UPDATE … RETURNING action_id, project_id
+// moving rows to status, and writes each changed row's action event in the
+// same transaction (#1115 C.2). It returns the number of rows changed.
+func (r *BrokerActionRepository) transitionMany(ctx context.Context, status, query string, args ...any) (int64, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	changed, err := updateActions(ctx, tx, query, args...)
+	if err != nil {
+		return 0, err
+	}
+	if err := recordActionEvents(ctx, tx, status, changed); err != nil {
+		return 0, err
+	}
+	return int64(len(changed)), tx.Commit()
+}
+
+// transitionOne is transitionMany for one guarded row:
+// ErrBrokerActionNoTransition when the guard matched none.
+func (r *BrokerActionRepository) transitionOne(ctx context.Context, status, query string, args ...any) error {
+	n, err := r.transitionMany(ctx, status, query, args...)
+	if err == nil && n == 0 {
+		return persistence.ErrBrokerActionNoTransition
+	}
+	return err
 }
 
 // DiscardStagedOrphans implements persistence.BrokerActionRepository.
@@ -167,22 +199,27 @@ func (r *BrokerActionRepository) Approve(ctx context.Context, actionID, shownArg
 	if err = approveGuardedAction(ctx, tx, a, shownArgsSHA256, approver, now); err != nil {
 		return err
 	}
+	if err = recordActionEvents(ctx, tx, persistence.BrokerActionApproved, []changedAction{{a.ActionID, a.ProjectID}}); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
 // Reject implements persistence.BrokerActionRepository.
 func (r *BrokerActionRepository) Reject(ctx context.Context, actionID, approver string, now time.Time) error {
-	return transitionErr(r.db.ExecContext(ctx, `
+	return r.transitionOne(ctx, persistence.BrokerActionRejected, `
 		UPDATE broker_actions SET status = 'rejected', approver = ?, decided_at = ?
-		WHERE action_id = ? AND status IN ('pending', 'approved')`,
-		approver, sqliteTime(now), actionID))
+		WHERE action_id = ? AND status IN ('pending', 'approved')
+		RETURNING action_id, project_id`,
+		approver, sqliteTime(now), actionID)
 }
 
 // ClaimForExecution implements persistence.BrokerActionRepository.
 func (r *BrokerActionRepository) ClaimForExecution(ctx context.Context, actionID string, now time.Time) (bool, error) {
-	n, err := rowsAffected(r.db.ExecContext(ctx, `
+	n, err := r.transitionMany(ctx, persistence.BrokerActionExecuting, `
 		UPDATE broker_actions SET status = 'executing', executed_at = ?
-		WHERE action_id = ? AND status = 'approved' AND expires_at > ?`, sqliteTime(now), actionID, sqliteTime(now)))
+		WHERE action_id = ? AND status = 'approved' AND expires_at > ?
+		RETURNING action_id, project_id`, sqliteTime(now), actionID, sqliteTime(now))
 	return n == 1, err
 }
 
@@ -198,13 +235,22 @@ func (r *BrokerActionRepository) Finish(ctx context.Context, actionID, status, o
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := transitionErr(tx.ExecContext(ctx, `
+	changed, err := updateActions(ctx, tx, `
 		UPDATE broker_actions SET status = ?, outcome_class = ?, outcome_json = ?, executed_at = ?
-		WHERE action_id = ? AND status = 'executing'`,
-		status, outcomeClass, outcome, sqliteTime(now), actionID)); err != nil {
+		WHERE action_id = ? AND status = 'executing'
+		RETURNING action_id, project_id`,
+		status, outcomeClass, outcome, sqliteTime(now), actionID)
+	if err != nil {
 		return err
 	}
+	if len(changed) == 0 {
+		return persistence.ErrBrokerActionNoTransition
+	}
 	if err := refundStandingUse(ctx, tx, actionID, status, outcomeClass); err != nil {
+		return err
+	}
+	// The event last (#1115 C.2, section B: Record ends its transaction).
+	if err := recordActionEvents(ctx, tx, status, changed); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -242,17 +288,22 @@ func (r *BrokerActionRepository) Resolve(ctx context.Context, actionID, status, 
 	if len(note) == 0 {
 		note = []byte(`{}`)
 	}
-	return transitionErr(r.db.ExecContext(ctx, `
+	// vornikctl broker-action resolve runs in another process and writes
+	// through this method, so its event is written here too (#1115 C.2).
+	return r.transitionOne(ctx, status, `
 		UPDATE broker_actions SET status = ?, outcome_class = 'operator_resolved', outcome_json = ?, approver = COALESCE(approver, ?), executed_at = ?
-		WHERE action_id = ? AND status IN ('executing', 'unknown')`,
-		status, note, approver, sqliteTime(now), actionID))
+		WHERE action_id = ? AND status IN ('executing', 'unknown')
+		RETURNING action_id, project_id`,
+		status, note, approver, sqliteTime(now), actionID)
 }
 
-// ExpireDue implements persistence.BrokerActionRepository.
+// ExpireDue implements persistence.BrokerActionRepository. Each expired row
+// writes an expired event in the same transaction (#1115 C.2).
 func (r *BrokerActionRepository) ExpireDue(ctx context.Context, now time.Time) (int64, error) {
-	return rowsAffected(r.db.ExecContext(ctx, `
+	return r.transitionMany(ctx, persistence.BrokerActionExpired, `
 		UPDATE broker_actions SET status = 'expired'
-		WHERE status IN ('pending', 'approved') AND expires_at <= ?`, sqliteTime(now)))
+		WHERE status IN ('pending', 'approved') AND expires_at <= ?
+		RETURNING action_id, project_id`, sqliteTime(now))
 }
 
 // CountStuck implements persistence.BrokerActionRepository.

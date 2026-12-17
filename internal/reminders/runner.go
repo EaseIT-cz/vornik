@@ -421,7 +421,7 @@ func (r *Runner) deliver(ctx context.Context, rem *persistence.Reminder) {
 		r.cfg.Logger.Warn().Str("reminder_id", rem.ID).Msg("reminders: no resolver — delivery attempt failed")
 		return
 	}
-	ch := r.cfg.Resolver.ResolveChannel(rem.Channel)
+	ch := conversation.ResolveForSession(r.cfg.Resolver, rem.Channel, rem.ChannelRef)
 	if ch == nil {
 		r.failAttempt(ctx, rem, "channel "+rem.Channel+" not configured")
 		r.cfg.Logger.Warn().

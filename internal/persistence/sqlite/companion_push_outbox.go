@@ -25,12 +25,24 @@ func (o *CompanionPushOutbox) DueTaskPushes(ctx context.Context, limit int) ([]p
 		limit = 100
 	}
 	rows, err := o.db.QueryContext(ctx, `
-		SELECT c.task_id, t.project_id, t.status, c.url, COALESCE(c.token, ''), c.pushed_state
-		FROM a2a_push_configs c JOIN tasks t ON t.id = c.task_id
-		WHERE t.creation_source = 'COMPANION'
-		  AND t.status IN ('COMPLETED', 'FAILED', 'CANCELLED')
-		  AND (c.pushed_state IS NULL OR c.pushed_state <> t.status)
-		ORDER BY c.created_at LIMIT ?`, limit)
+		SELECT task_id, project_id, workflow_id, source, state, pushed_name, checkpoint_id, url, token, pushed_state FROM (
+			SELECT c.task_id, t.project_id, COALESCE(t.workflow_id, '') AS workflow_id, t.creation_source AS source, c.url, COALESCE(c.token, '') AS token, c.pushed_state, c.created_at,
+			       COALESCE(t.open_checkpoint_id, '') AS checkpoint_id,
+			       t.status IN ('AWAITING_INPUT', 'AWAITING_APPROVAL') AS waiting,
+			       CASE t.status WHEN 'AWAITING_INPUT' THEN 'input-required'
+			                 WHEN 'AWAITING_APPROVAL' THEN 'approval-required'
+			                 ELSE t.status END AS state,
+			       CASE t.status WHEN 'AWAITING_INPUT' THEN
+			                   CASE WHEN COALESCE(t.open_checkpoint_id, '') = '' THEN 'input-required'
+			                        ELSE 'input-required:' || t.open_checkpoint_id END
+			                 WHEN 'AWAITING_APPROVAL' THEN 'approval-required'
+			                 ELSE t.status END AS pushed_name
+			FROM a2a_push_configs c JOIN tasks t ON t.id = c.task_id
+			WHERE t.creation_source IN ('COMPANION', 'SCHEDULED')
+			  AND t.status IN ('COMPLETED', 'FAILED', 'CANCELLED', 'AWAITING_INPUT', 'AWAITING_APPROVAL')
+		) d
+		WHERE pushed_state IS NULL OR pushed_state <> pushed_name
+		ORDER BY waiting DESC, created_at LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -39,13 +51,27 @@ func (o *CompanionPushOutbox) DueTaskPushes(ctx context.Context, limit int) ([]p
 	for rows.Next() {
 		var d persistence.TaskPushDue
 		var pushed sql.NullString
-		if err := rows.Scan(&d.TaskID, &d.ProjectID, &d.State, &d.URL, &d.Token, &pushed); err != nil {
+		if err := rows.Scan(&d.TaskID, &d.ProjectID, &d.WorkflowID, &d.Source, &d.State, &d.PushedName, &d.CheckpointID, &d.URL, &d.Token, &pushed); err != nil {
 			return nil, err
 		}
 		d.PushedState = nullToPtr(pushed)
 		out = append(out, d)
 	}
 	return out, rows.Err()
+}
+
+// ClearResumedSteeringPushes implements persistence.CompanionPushOutbox
+// (#1114 part 1, step 1b).
+func (o *CompanionPushOutbox) ClearResumedSteeringPushes(ctx context.Context) (int64, error) {
+	res, err := o.db.ExecContext(ctx, `
+		UPDATE a2a_push_configs SET pushed_state = NULL
+		WHERE (pushed_state = 'approval-required' OR pushed_state = 'input-required' OR pushed_state LIKE 'input-required:%')
+		  AND task_id IN (SELECT id FROM tasks WHERE creation_source IN ('COMPANION', 'SCHEDULED')
+		      AND status NOT IN ('COMPLETED', 'FAILED', 'CANCELLED', 'AWAITING_INPUT', 'AWAITING_APPROVAL'))`)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 // MarkTaskPushed implements persistence.CompanionPushOutbox.
@@ -64,7 +90,7 @@ func (o *CompanionPushOutbox) DueActionPushes(ctx context.Context, limit int) ([
 		FROM broker_actions a
 		JOIN tasks t ON t.id = a.task_id
 		LEFT JOIN a2a_push_configs c ON c.task_id = a.task_id
-		WHERE t.creation_source = 'COMPANION'
+		WHERE t.creation_source IN ('COMPANION', 'SCHEDULED')
 		  AND a.status IN ('pending', 'approved', 'rejected', 'expired', 'executed', 'failed', 'unknown')
 		  AND (a.pushed_state IS NULL OR a.pushed_state <> `+actionFrontStateSQL+`)
 		ORDER BY a.created_at LIMIT ?`, limit)

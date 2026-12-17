@@ -42,13 +42,13 @@ type OutputSchema struct {
 	// https://docs.vornik.io may layer enforcement
 	// on top once schemas start actually evolving and the
 	// operator-decided semantics for "incompatible version" are clear.
-	Version int `yaml:"version,omitempty"`
+	Version int `yaml:"version,omitempty" doc:"Operator-managed integer bumped when the schema's contract changes in a way consumers need to know about, such as a renamed or newly required field or tighter plausibility. Defaults to 0 and is metadata only: the daemon does not enforce monotonicity or reject version mismatches."`
 	// Type is the JSON type for this schema node:
 	//   "object", "array", "string", "number", "bool", "any" (or empty).
 	// Validator entries the schema generates carry this type so
 	// validateRequiredOutputKeys can assert it. Empty means "any
 	// non-null value", matching the legacy bare-key behaviour.
-	Type string `yaml:"type,omitempty"`
+	Type string `yaml:"type,omitempty" doc:"Sets the JSON type for this schema node: object, array, string, number, bool or any. Empty means any non-null value, preserving legacy bare-key behavior."`
 	// Description is LLM-facing prose explaining what this node must
 	// contain. It is emitted into the provider JSON Schema (where
 	// every provider forwards it to the model) and rendered as a
@@ -60,25 +60,25 @@ type OutputSchema struct {
 	// never shown — the dev-swarm analyst's `test_case_ids` prose,
 	// added the previous day to make the graded gate metric
 	// satisfiable, was invisible for exactly that reason.
-	Description string `yaml:"description,omitempty"`
+	Description string `yaml:"description,omitempty" doc:"LLM-facing prose explaining what this schema node must contain. It is included in the provider JSON Schema and rendered as a comment above the property in the prompt skeleton."`
 	// Required is the list of property names that must exist on this
 	// object. Each entry maps to one (or more, for nested objects)
 	// derived RequiredOutputKeys path:type strings — see
 	// DeriveRequiredOutputKeys.
-	Required []string `yaml:"required,omitempty"`
+	Required []string `yaml:"required,omitempty" doc:"Lists property names that must exist on this object. Entries are also converted into required-output-key path and type checks, including multiple paths for nested objects."`
 	// Properties declares the nested schema for each property. Only
 	// meaningful when Type=="object". Names not in Required may still
 	// appear here — they're optional but typed when present.
-	Properties map[string]*OutputSchema `yaml:"properties,omitempty"`
+	Properties map[string]*OutputSchema `yaml:"properties,omitempty" doc:"Declares the nested schema for each property of an object; only meaningful when type is object. Properties not listed in required remain optional but are typed when present."`
 	// Items is the schema each array element must satisfy. Only
 	// meaningful when Type=="array".
-	Items *OutputSchema `yaml:"items,omitempty"`
+	Items *OutputSchema `yaml:"items,omitempty" doc:"Schema that every array element must satisfy; meaningful only when type is array."`
 	// MinLength enforces a minimum on string values. Today only
 	// MinLength=1 is honoured (translated into an implicit
 	// plausibility rule that rejects "" — the validator's type
 	// check accepts empty strings). Phase 2 may add full numeric
 	// bounds.
-	MinLength int `yaml:"minLength,omitempty"`
+	MinLength int `yaml:"minLength,omitempty" doc:"Minimum length for string values. Currently only 1 is honored, rejecting an empty string through an implicit plausibility rule; other values are not enforced."`
 	// Enum constrains a string/number to a fixed value set.
 	//
 	// Emitted to the provider by convertSchemaNode and, since D6
@@ -89,7 +89,7 @@ type OutputSchema struct {
 	// provider only where the provider honours json_schema; the
 	// daemon-side check is the backstop for the providers that do not.
 	// See 2026-08-13-agent-quality-benchmark-design.md D6.
-	Enum []any `yaml:"enum,omitempty"`
+	Enum []any `yaml:"enum,omitempty" doc:"Constrains a string or number to a fixed set of allowed values. It is sent to the provider in the JSON Schema and enforced by the executor's output validator on receipt; provider-side enforcement applies only where the provider honors JSON Schema."`
 	// OnViolation says what an out-of-enum value MEANS: "fail"
 	// (default) rejects the step with INVALID_OUTPUT and routes it
 	// into the shape-retry ladder; "warn" logs, counts, and lets the
@@ -101,7 +101,7 @@ type OutputSchema struct {
 	// empty or unrecognised tier to 1.0x deliberately, a decision made
 	// under incident pressure on 2026-06-13, and failing the step
 	// there would invert it. Only meaningful beside an Enum.
-	OnViolation string `yaml:"onViolation,omitempty"`
+	OnViolation string `yaml:"onViolation,omitempty" doc:"Defines what an out-of-enum value means: fail (the default) rejects the step as INVALID_OUTPUT and enters the shape-retry ladder, while warn logs and counts it but lets it through for a downstream fallback. Only meaningful alongside enum."`
 	// Plausibility is the conditional-non-empty block from the
 	// existing PlausibilityRules feature, hoisted under the schema
 	// so role YAMLs declare shape constraints in one place.

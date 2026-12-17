@@ -11,6 +11,7 @@ import (
 	"vornik.io/vornik/internal/approval"
 	"vornik.io/vornik/internal/auth"
 	"vornik.io/vornik/internal/authsession"
+	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/persistence"
 )
 
@@ -237,9 +238,10 @@ func (s *Server) oauthDeviceDecide(w http.ResponseWriter, r *http.Request, fl *o
 }
 
 // oauthDeviceToken is the device_code grant at the token endpoint (RFC 8628
-// §3.4, §3.5).
-func (s *Server) oauthDeviceToken(w http.ResponseWriter, r *http.Request, resource string) {
-	o, _ := s.oauthState()
+// §3.4, §3.5). It uses the config the token endpoint read, as the other
+// grants do, so a reload between two reads cannot hand oauthIssue a nil
+// config (GitHub #1108 item 6).
+func (s *Server) oauthDeviceToken(w http.ResponseWriter, r *http.Request, o *config.CompanionOAuthConfig, resource string) {
 	f, now := r.PostForm, s.deviceNow()
 	// The server has one resource; a request naming another is refused, as
 	// the code exchange refuses it (review 8f2d F1).

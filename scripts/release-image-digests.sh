@@ -21,6 +21,18 @@ fi
 ref=$1 tag=$2 name=$3
 platforms=(amd64 arm64)
 
+# The images are public, so the read needs no credentials. skopeo still reads
+# its default auth file first and stops when that file is unreadable, as it was
+# on the 2026.12.3 release runner (#1116). With REGISTRY_AUTH_FILE unset, read
+# with an empty auth file of our own; a caller's file (the scraper's step in
+# the release job) is kept, and an unreadable caller's file fails loudly.
+if [ -z "${REGISTRY_AUTH_FILE:-}" ]; then
+  anon_auth="$(mktemp)"
+  trap 'rm -f "$anon_auth"' EXIT
+  printf '{"auths":{}}' > "$anon_auth"
+  export REGISTRY_AUTH_FILE="$anon_auth"
+fi
+
 raw="$(skopeo inspect --raw "docker://$ref")"
 list_hex="$(printf '%s' "$raw" | sha256sum | cut -d' ' -f1)"
 

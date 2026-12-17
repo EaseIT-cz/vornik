@@ -7,7 +7,7 @@ sources:
     - path: internal/executor/a2a_call.go
       sha256: 5343e2603af04b4108b5c0f352dd1a584c662d723a016f2f14464d946a424232
     - path: internal/registry/project.go
-      sha256: 2a0aba9dca658577e6a8f0fd2e811518cbc24e98cf11d88b7d64b37ae2044e40
+      sha256: 7e267ca6148c1647b62566c34247415dc1e992e91b035755c6521c1516465c1e
 ---
 # Cross-project orchestration & agent federation
 

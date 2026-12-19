@@ -217,6 +217,7 @@ func ProjectSchema() AssetSchema {
 					{Path: "forge.issues.max_label_writes_per_run", Label: "Label writes per run", Kind: KindInt, Help: "Label adds and moves one run may make. Needs a limit above 0 once removable labels are set."},
 					{Path: "forge.issues.max_comments_per_run", Label: "Comments per run", Kind: KindInt, Help: "Status comments one run may post. Needs a limit above 0 while comments are enabled."},
 					{Path: "forge.issues.max_close_proposals_per_run", Label: "Close proposals per run", Kind: KindInt, Help: "Issues one run may propose to close; each closes only when approved. Needs a limit above 0 while close batches are enabled."},
+					{Path: "forge.issues.max_customer_lines_per_run", Label: "Customer lines per run", Kind: KindInt, Help: "Issues one run may give a plain-words 'For the customer' line, where they have none. Needs a limit above 0 while customer lines are enabled."},
 				},
 			},
 		},
@@ -238,6 +239,7 @@ var ProjectDeferredPaths = []string{
 	"forge.issues.evidence_labels",
 	"forge.issues.comments_enabled",
 	"forge.issues.close_batches_enabled",
+	"forge.issues.customer_lines_enabled", // GitHub #1180
 	"forge.issues.dry_run",
 	// Part 24 §24.6 (#920): rendered by the agent admin verbs on an agent
 	// project and approved on the phone; never set in the operator form.

@@ -1,0 +1,31 @@
+{
+  "type": "function",
+  "function": {
+    "name": "forge_set_customer_line",
+    "description": "Add the plain-words 'For the customer' line at the top of an open issue that has none, for weekly grooming. One sentence saying what the people who use Vornik get from the work: the outcome, not the mechanism, with no code names, paths or jargon. The daemon writes it first with the AI-disclosure notice and keeps the rest of the issue unchanged; it refuses when the issue already has a line anywhere, when customer lines are off, at the run's cap, and a line over 200 characters, on more than one line, or with @, a backtick, a link or an issue reference. Calls the project forge gateway. Credentials remain daemon-side; never include tokens.",
+    "parameters": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "repo": {
+          "type": "string",
+          "description": "Repository owner/name. The daemon verifies project forge scope."
+        },
+        "number": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Issue number (pull requests are not accepted)."
+        },
+        "line": {
+          "type": "string",
+          "description": "The sentence after 'For the customer:', without that prefix. Plain words; at most 200 characters."
+        }
+      },
+      "required": [
+        "repo",
+        "number",
+        "line"
+      ]
+    }
+  }
+}

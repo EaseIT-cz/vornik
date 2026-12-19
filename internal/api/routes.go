@@ -1602,6 +1602,12 @@ func applyMiddleware(handler http.Handler, cfg *config.Config, server *Server) h
 	// 2. API key authentication
 	handler = AuthMiddleware(authConfig)(handler)
 
+	// 3. The bare origin as the companion endpoint for OAuth clients
+	// (GitHub #1181): outermost, so authentication sees the companion path.
+	if server != nil {
+		handler = companionRootAlias(server.companionOAuthState)(handler)
+	}
+
 	return handler
 }
 

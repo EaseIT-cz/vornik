@@ -190,6 +190,8 @@ A project file (`configs/projects/<id>.yaml`) declares one project: its swarm, w
 | `forge.issues.max_label_writes_per_run` | int | Caps label additions and moves in one run. Zero means no cap, as before this key existed; it must be set once removable_labels is configured. |
 | `forge.issues.close_batches_enabled` | bool | Lets the grooming run propose issue closes as approval rows, at most max_close_proposals_per_run per run; each issue closes only when approved. This is separate from close_enabled, which controls the agents' duplicate-only close. |
 | `forge.issues.max_close_proposals_per_run` | int | Most close proposals a grooming run submits, 1 to 500; required when close_batches_enabled is on. |
+| `forge.issues.customer_lines_enabled` | bool | Lets the grooming run add a plain-words 'For the customer' line at the top of an open issue that has none, at most max_customer_lines_per_run per run. It never replaces a line a person wrote. |
+| `forge.issues.max_customer_lines_per_run` | int | Most customer lines the grooming run adds in one run, 1 to 500; required when customer_lines_enabled is on. |
 | `forge.issues.max_reads_per_run` | int | Raises one task's forge read budget above the default 100 calls. Zero keeps the default of 100; the byte ceiling is unchanged. |
 | `forge.issues.dry_run` | bool | Makes every issue-write tool report what it would do without writing anything, and submits no close proposal. |
 | `forge.canary.floor_detections` | int | Minimum number of planted findings a canary run must detect; a run detecting fewer fails. |

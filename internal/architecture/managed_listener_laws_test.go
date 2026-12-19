@@ -143,12 +143,13 @@ func TestManagedListener560_ResolverCensus(t *testing.T) {
 // a credential query value. A new form the listener gate does not read would
 // let an admin key around it.
 var credentialReaders = map[string]int{
-	"internal/api/middleware.go":          3, // extractAPIKey's per-form readers (the gate uses the same)
-	"internal/api/listener_gate.go":       2, // the gate: every value of both headers
-	"internal/api/cost_attribution.go":    2, // presence only, for a metric; reads no key
-	"internal/approval/approval.go":       2, // presence only, the CSRF decision; reads no key
-	"internal/api/companion_artifacts.go": 1, // a signed artifact capability, not admin-class (SaaS design 2.2)
-	"internal/broker/mcpserver.go":        1, // the separate broker daemon's own key, not this daemon's listener
+	"internal/api/middleware.go":                3, // extractAPIKey's per-form readers (the gate uses the same)
+	"internal/api/listener_gate.go":             2, // the gate: every value of both headers
+	"internal/api/cost_attribution.go":          2, // presence only, for a metric; reads no key
+	"internal/approval/approval.go":             2, // presence only, the CSRF decision; reads no key
+	"internal/api/companion_artifacts.go":       1, // a signed artifact capability, not admin-class (SaaS design 2.2)
+	"internal/api/companion_root_alias_1181.go": 2, // routing only (#1181): a vo_at_ bearer or no credential picks the companion path; AuthMiddleware checks the credential there, and an admin key is never aliased
+	"internal/broker/mcpserver.go":              1, // the separate broker daemon's own key, not this daemon's listener
 }
 
 var credentialReaderRe = regexp.MustCompile(`Header\.(Get|Values)\("(Authorization|X-API-Key|X-Api-Key)"\)|\.BasicAuth\(\)|Query\(\)\.Get\("(api_key|token|key|access_token)"\)`)

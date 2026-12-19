@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"io"
@@ -46,9 +47,11 @@ type forgeIssueRequest struct {
 	From string `json:"from"`
 	To   string `json:"to"`
 	Sha  string `json:"sha"`
+	// Line is the customer line forge_set_customer_line writes (#1180).
+	Line string `json:"line"`
 }
 
-var forgeIssueOperations = map[string]bool{"list_issues": false, "get_issue": false, "list_labels": false, "add_labels": true, "set_labels": true, "close_issue": true, "add_comment": true, "move_label": true, forgeRunCountsOp: false}
+var forgeIssueOperations = map[string]bool{"list_issues": false, "get_issue": false, "list_labels": false, "add_labels": true, "set_labels": true, "close_issue": true, "add_comment": true, "move_label": true, "set_customer_line": true, forgeRunCountsOp: false}
 
 type forgeIssueAudit struct {
 	Operation       string   `json:"operation"`
@@ -93,6 +96,9 @@ func (s *Server) AgentForgeIssues(w http.ResponseWriter, r *http.Request) {
 	if req.Body != "" {
 		audit.BodyHash = fmt.Sprintf("%x", sha256.Sum256([]byte(req.Body)))
 	}
+	if req.Line != "" {
+		audit.BodyHash = fmt.Sprintf("%x", sha256.Sum256([]byte(req.Line)))
+	}
 	refuse := func(reason string) {
 		_ = s.logForgeIssueAudit(r.Context(), project, actx, tool, audit, "refused")
 		if isGroomingOp(req.Operation) {
@@ -101,9 +107,10 @@ func (s *Server) AgentForgeIssues(w http.ResponseWriter, r *http.Request) {
 		respondJSON(w, 200, AgentQueryResponse{Refusal: reason})
 	}
 	p, reason := s.forgeIssuePolicy(project, req, isWrite)
-	// A close and a grooming comment both post agent-written text publicly
-	// (audit 2026-10-12 finding C; #965), so both need a one-repo history.
-	if reason == "" && (req.Operation == "close_issue" || req.Operation == "add_comment") {
+	// A close, a grooming comment and a customer line all post agent-written
+	// text publicly (audit 2026-10-12 finding C; #965; #1180), so each needs a
+	// one-repo history.
+	if reason == "" && (req.Operation == "close_issue" || req.Operation == "add_comment" || req.Operation == "set_customer_line") {
 		reason = s.forgeIssueCrossRepoRefusal(r.Context(), actx.taskID, req.Repo, req.Operation, p.Forge.Issues)
 	}
 	if reason != "" {
@@ -166,6 +173,12 @@ func (s *Server) AgentForgeIssues(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	result, err := applyForgeIssue(r.Context(), provider, reader, p.Forge.Issues, req, s.forgePublicationNotice())
+	if errors.Is(err, forge.ErrCustomerLinePresent) {
+		// Nothing was written: the issue has a line, which the run never
+		// replaces (#1180). A refusal, not an unknown outcome.
+		refuse("the issue already has a customer line; the grooming run adds one only where there is none")
+		return
+	}
 	if isWrite && isGroomingOp(req.Operation) {
 		kind := groomingKind(req.Operation)
 		if err != nil {
@@ -454,11 +467,13 @@ func groomingCapped(iss registry.ProjectForgeIssues, op string) bool {
 		return iss.MaxLabelWritesPerRun > 0
 	case "add_comment":
 		return iss.MaxCommentsPerRun > 0
+	case "set_customer_line":
+		return iss.MaxCustomerLinesPerRun > 0
 	}
 	return false
 }
 
-var forgeIssueToolNames = []string{"forge_list_issues", "forge_get_issue", "forge_list_labels", "forge_add_labels", "forge_set_labels", "forge_close_issue", "forge_add_comment", "forge_move_label"}
+var forgeIssueToolNames = []string{"forge_list_issues", "forge_get_issue", "forge_list_labels", "forge_add_labels", "forge_set_labels", "forge_close_issue", "forge_add_comment", "forge_move_label", "forge_set_customer_line"}
 
 // forgeIssueCrossRepoRefusal keeps a close inside one repo for the whole
 // task: a close posts agent-written text publicly, and reads can span private
@@ -469,8 +484,11 @@ var forgeIssueToolNames = []string{"forge_list_issues", "forge_get_issue", "forg
 // input does not decode.
 func (s *Server) forgeIssueCrossRepoRefusal(ctx context.Context, taskID, repo, op string, iss registry.ProjectForgeIssues) string {
 	what := "duplicate close"
-	if op == "add_comment" {
+	switch op {
+	case "add_comment":
 		what = "comment"
+	case "set_customer_line":
+		what = "customer line"
 	}
 	unchecked := what + " refused: this task's forge history could not be checked for another repo"
 	if s.toolAuditRepo == nil || taskID == "" {
@@ -551,6 +569,20 @@ func applyForgeIssue(ctx context.Context, provider forge.ForgeProvider, reader f
 			} else {
 				err = g.MoveLabel(ctx, req.Repo, req.Number, req.From, req.To)
 			}
+		case "set_customer_line":
+			c, ok := provider.(forge.CustomerLiner)
+			if !ok {
+				err = fmt.Errorf("customer lines unsupported")
+				break
+			}
+			// The line is AI-drafted and published on the issue: it carries
+			// the publication notice inline (Art 50; #1180), as a grooming
+			// comment carries it as a footer.
+			n := notice
+			if n.Text == "" {
+				n = (*aidisclosure.Service)(nil).PublicationNotice()
+			}
+			err = c.PrependCustomerLine(ctx, req.Repo, req.Number, req.Line, n.Text)
 		}
 		result = map[string]bool{"applied": err == nil}
 	}

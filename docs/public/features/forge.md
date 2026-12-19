@@ -9,9 +9,9 @@ sources:
     - path: internal/forge/github/issues.go
       sha256: de0e2d4a4c6af6903b95b32ade48f709cfca0789d6390f89a308f68c7f3ad285
     - path: internal/api/forge_issues.go
-      sha256: ef375714642f013eb692ed3601c0ddde345dd9e04f13ef3add304aad1e0b9a12
+      sha256: e270f475424b5edef864d5af7419a6e73300a56319c7603b0fa29807f4ad8346
     - path: internal/registry/project_forge_issues.go
-      sha256: 5a5f5ed8c75a76c6b18eabc4294df112c2067e3bb6d59493a9a548971c60d2b4
+      sha256: d23156f71318b5ccd2205d69e58ef877c27dffe02a433035cdadd68d25242232
 ---
 # Forge — GitHub automation
 
@@ -619,6 +619,8 @@ forge:
     max_label_writes_per_run: 60
     comments_enabled: true
     max_comments_per_run: 40
+    customer_lines_enabled: true
+    max_customer_lines_per_run: 40
     close_batches_enabled: true
     max_close_proposals_per_run: 20
     dry_run: true                   # write nothing until you have read a run
@@ -637,7 +639,17 @@ forge:
   notifies no one, ends with the AI-disclosure notice, and passes the same
   safety scan as a close explanation. A task that has read another
   repository through the forge tools may not comment.
-- **Caps.** Each run stops at its label-write and comment caps. Those writes
+- **What the customer gets.** Every issue opens with one plain-words line,
+  `**For the customer:** <what the people who use the product get>`, so people
+  who are not engineers can help groom. With `customer_lines_enabled`,
+  `forge_set_customer_line` adds that line at the top of an open issue that has
+  none, with the AI-disclosure notice in italics at its end, and leaves the
+  rest of the issue unchanged. It never replaces a line a person wrote: an
+  issue with a line anywhere in it is refused. The line is one sentence of at
+  most 200 characters, with no `@`, backtick, link or issue reference, and
+  passes the same safety scan. The report lists issues whose line uses jargon
+  or is not at the top, for a person to fix. GitHub only, for now.
+- **Caps.** Each run stops at its label-write, comment and customer-line caps. Those writes
   count against their caps, not against the task's budget of 100 forge reads,
   so a run on a large tracker can finish its comments. A run that cannot read
   its own write history refuses rather than guess.

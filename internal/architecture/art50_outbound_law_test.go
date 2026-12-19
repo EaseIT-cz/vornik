@@ -116,6 +116,7 @@ var outboundSites = map[string]outboundRow{
 	// --- GitHub #342 rows 4, 9, 10, 17 and the inventory extras (§11.4.1) ---
 	"internal/forge/github Provider.commentOnceAndClose":             {classTransport, 1, "", "the duplicate and grooming closes' shared comment (#965): CloseIssue adds the publication notice before calling it, and the close executor adds it to the evidence comment"},
 	"internal/forge/github Provider.AddComment":                      {classTransport, 1, "", "the grooming status comment (#965): the gate's groomingCommentBody adds the publication notice before calling it"},
+	"internal/forge/github Provider.PrependCustomerLine":             {classTransport, 1, "", "the grooming run's customer line (#1180): the gate's applyForgeIssue passes the publication notice, which CustomerLineText writes inline after the line"},
 	"internal/forge/github Provider.OpenChangeRequest":               {classTransport, 1, "", whyForgeBody},
 	"internal/forge/github Provider.PostReview":                      {classTransport, 2, "", whyForgeBody},
 	"internal/forge/github Provider.PostComment":                     {classTransport, 1, "", whyForgeBody},

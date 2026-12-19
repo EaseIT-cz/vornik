@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"regexp"
@@ -322,7 +323,7 @@ func companionToolDefs() []mcpToolDef {
 		},
 		{
 			Name:        "status",
-			Description: "Return current task status (QUEUED/LEASED/RUNNING/COMPLETED/FAILED/CANCELLED). For a broker workflow the raw error is never returned; error_class is one of failed, timeout, budget, egress_no_output, egress_oversize, egress_schema, egress_secret. While the task runs, progress gives the running step_id, its step_index of step_count, attempt, step_started_at and last_event_at; tell the user where it is from progress instead of calling task_logs. A QUEUED task whose project is held by an interrupted config change carries paused: the journal_id, since, a drift class and resolve, which says who decides (the operator; you cannot resolve it).",
+			Description: "Return current task status (QUEUED/LEASED/RUNNING/COMPLETED/FAILED/CANCELLED). For a broker workflow the raw error is never returned; error_class is one of failed, timeout, budget, egress_no_output, egress_oversize, egress_schema, egress_secret. While the task runs, progress gives the running step_id, its step_index of step_count, attempt, step_started_at and last_event_at; tell the user where it is from progress instead of calling task_logs. For a task this key started, spent_usd is the recorded cost of its own steps. A QUEUED task whose project is held by an interrupted config change carries paused: the journal_id, since, a drift class and resolve, which says who decides (the operator; you cannot resolve it).",
 			InputSchema: map[string]any{
 				"type":       "object",
 				"properties": map[string]any{"task_id": map[string]any{"type": "string"}},
@@ -1570,6 +1571,9 @@ func (s *Server) companionToolStatus(ctx context.Context, key *persistence.APIKe
 		"created_at": task.CreatedAt.UTC().Format(time.RFC3339),
 		"attempt":    task.Attempt,
 	}
+	if spent, ok := s.companionTaskSpend(ctx, key, task); ok {
+		out["spent_usd"] = spent
+	}
 	wf := s.brokerWorkflowOf(derefString(task.WorkflowID))
 	broker := s.brokerViewFor(key, task) // live design Change 2026-10-08 C2: one rule for every agent read path
 	if la := s.companionLastAttempt(ctx, task, broker); la != nil {
@@ -2627,4 +2631,25 @@ func negotiateMCPProtocolVersion(params json.RawMessage) string {
 		return "2025-06-18"
 	}
 	return companionMCPLatestProtocolVersion
+}
+
+// companionTaskSpend is the recorded cost of a task's own steps, for the key
+// that started it (GitHub #1179, issue datapoints design §4). status is
+// project-scoped, so another key of the project may read the task; the
+// spend is that key's own only when it created the task. Tasks the task
+// starts in turn are not included. False when the ledger is not wired or
+// unreadable: the field is then absent, never zero.
+func (s *Server) companionTaskSpend(ctx context.Context, key *persistence.APIKey, task *persistence.Task) (float64, bool) {
+	if s.llmUsageRepo == nil || key == nil || task.CreatedByAPIKeyID == nil || *task.CreatedByAPIKeyID != key.ID {
+		return 0, false
+	}
+	steps, err := s.llmUsageRepo.TaskCostBreakdown(ctx, task.ID)
+	if err != nil {
+		return 0, false
+	}
+	var sum float64
+	for _, st := range steps {
+		sum += st.CostUSD
+	}
+	return math.Round(sum*1e4) / 1e4, true
 }

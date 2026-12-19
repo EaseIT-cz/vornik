@@ -1918,7 +1918,8 @@ var stepTypesGrantingOnlyDeclaredRoles = map[string]struct{}{
 // running one of these does not make a workflow network-capable. Only add a
 // handler together with that test (GitHub #633: text.readability).
 var networkFreeSystemHandlers = map[string]struct{}{
-	"text.readability": {},
+	"text.readability":      {},
+	"grooming.check_ledger": {}, // GitHub #1113: reads only the run's own artifacts
 }
 
 // WorkflowIsNetworkIncapable reports whether wf, run by swarm, provably

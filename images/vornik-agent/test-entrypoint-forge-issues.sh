@@ -9,7 +9,7 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 export WORKSPACE="$tmp" INPUT_FILE="$tmp/task.json" OUTPUT_FILE="$tmp/result.json"
 export VORNIK_API_URL=http://api.local VORNIK_API_KEY=test-key VORNIK_EXECUTION_ID=env-exec
-names='["forge_list_issues","forge_get_issue","forge_list_labels","forge_add_labels","forge_set_labels","forge_close_issue","forge_add_comment","forge_move_label","forge_run_counts"]'
+names='["forge_list_issues","forge_get_issue","forge_list_labels","forge_add_labels","forge_set_labels","forge_close_issue","forge_add_comment","forge_move_label","forge_set_customer_line","forge_run_counts"]'
 jq -n --argjson names "$names" '{projectId:"proj",workflow:{executionId:"exec"},config:{permissions:{allowedTools:$names}}}' > "$INPUT_FILE"
 # shellcheck source=images/vornik-agent/entrypoint.sh
 source "$here/entrypoint.sh"

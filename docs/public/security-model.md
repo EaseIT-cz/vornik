@@ -199,7 +199,12 @@ flowchart TB
   their own page (same origin and the double-submit token). A sign-in in
   progress lasts 30 minutes and is held in memory, so a restart ends it;
   the code it produces lasts 60 seconds and is used once. A finished
-  sign-in asked again says it finished and issues nothing. A connected app
+  sign-in asked again says it finished and issues nothing. An app's access
+  token works only at the companion endpoint; a request to the bare origin
+  (`/`) carrying one, or a `POST /` with no credential, is served as the
+  companion endpoint before authentication, so every check runs as there
+  (an app connected with the instance's bare address). A
+  connected app
   is revoked in the console from a person's own account page, for apps on
   connector keys only they hold (any other key gets the same "not found",
   and the attempt is audited), or from the project's keys page behind that
@@ -1073,4 +1078,4 @@ flowchart TB
 See [Security policy](security.md) for how to report a vulnerability and
 which versions are supported.
 
-<!-- summary-reviewed-through: 2026.12.5 -->
+<!-- summary-reviewed-through: 2026.12.6 -->

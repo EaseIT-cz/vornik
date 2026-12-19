@@ -67,7 +67,11 @@ grant.
 
 Restart the daemon. The connector address apps ask for is the public URL
 followed by `/api/v1/mcp/companion`, for example
-`https://vornik.example.com/api/v1/mcp/companion`.
+`https://vornik.example.com/api/v1/mcp/companion`. An app added with the
+bare address (`https://vornik.example.com`) also works: an app that has
+signed in is served the same endpoint there. Before 2027.1.0 it signed in
+and then got `403` on every request; on an older install, add it again with
+the full address.
 
 ## Which apps work, and what each needs
 

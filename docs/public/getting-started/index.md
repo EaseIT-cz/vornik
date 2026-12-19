@@ -1,9 +1,9 @@
 ---
 sources:
     - path: README.md
-      sha256: d4215edd1fa9563cab255d8585cd3b6da75daae94e620e85ffea6938c9245b44
+      sha256: 39e53d519545c53b66be9463386e12989769f543967276d0c4afb85c037da719
     - path: deployments/macos/install.sh
-      sha256: ab235ed290efb61927faafa9afa47132e484c02501490b4d1188a5b1f2b26b0b
+      sha256: 4c055447ad0edbba3db6b125fcbdcea6308ce811707c74234d6337c1350070ed
 ---
 # Getting Started
 

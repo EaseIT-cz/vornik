@@ -69,6 +69,7 @@ var markRows = map[string]markRow{
 	"internal/forge/github Provider.PostComment":         {true, "row 4: comment"},
 	"internal/forge/github Provider.commentOnceAndClose": {true, "row 4: the duplicate-close and grooming-close comments (the shared helper CloseIssue and CloseIssueWithEvidence call, #965)"},
 	"internal/forge/github Provider.AddComment":          {true, "row 4: the weekly grooming status comment (#965)"},
+	"internal/forge/github Provider.PrependCustomerLine": {true, "row 4: the weekly grooming run's customer line (#1180); the mark signs the line and its notice, not the issue body below"},
 	"internal/github Channel.sendIssueComment":           {true, "row 7: conversation channel reply"},
 	"internal/slack Channel.sendChatPostMessage":         {true, "row 15: message metadata"},
 	"internal/telegram Bot.doSendMessage":                {true, "rows 11, 13: ledger row"},

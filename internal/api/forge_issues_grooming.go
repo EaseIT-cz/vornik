@@ -24,7 +24,7 @@ import (
 
 var forgeGroomingWrites = promauto.NewCounterVec(prometheus.CounterOpts{
 	Namespace: "vornik", Name: "forge_grooming_writes_total",
-	Help: "Grooming writes through the forge issue gate, by project and kind (GitHub #965): label_added, label_moved, comment, close_proposed, refused, dry_run, error (the provider call failed; the write may or may not have landed).",
+	Help: "Grooming writes through the forge issue gate, by project and kind (GitHub #965, #1180): label_added, label_moved, comment, customer_line, close_proposed, refused, dry_run, error (the provider call failed; the write may or may not have landed).",
 }, []string{"project", "kind"})
 
 // groomingCommentReserve is the room the daemon's marker line and the Art 50
@@ -45,6 +45,16 @@ func groomingPolicyRefusal(iss registry.ProjectForgeIssues, req forgeIssueReques
 		}
 		if outputguard.ScanWithProvenance(req.Body, outputguard.ProvenanceThirdParty).HasFinding() {
 			return "comment body failed the output safety scan"
+		}
+	case "set_customer_line":
+		if !iss.CustomerLinesEnabled {
+			return "customer lines are disabled for this project (forge.issues.customer_lines_enabled)"
+		}
+		if err := forge.ValidateCustomerLine(req.Line); err != nil {
+			return err.Error()
+		}
+		if outputguard.ScanWithProvenance(req.Line, outputguard.ProvenanceThirdParty).HasFinding() {
+			return "the customer line failed the output safety scan"
 		}
 	case "move_label":
 		if !iss.LabelsEnabled {
@@ -111,8 +121,9 @@ func groomingEvidenceRefusal(ctx context.Context, provider forge.ForgeProvider, 
 
 // groomingCapTools are the audit identities each cap counts.
 var (
-	groomingCommentTools = []string{"forge_add_comment"}
-	groomingLabelTools   = []string{"forge_add_labels", "forge_set_labels", "forge_move_label"}
+	groomingCommentTools      = []string{"forge_add_comment"}
+	groomingCustomerLineTools = []string{"forge_set_customer_line"}
+	groomingLabelTools        = []string{"forge_add_labels", "forge_set_labels", "forge_move_label"}
 )
 
 // groomingCapRefusal counts this task's applied and dry-run writes of the
@@ -123,6 +134,8 @@ func (s *Server) groomingCapRefusal(ctx context.Context, taskID string, iss regi
 	switch op {
 	case "add_comment":
 		tools, limit, key = groomingCommentTools, iss.MaxCommentsPerRun, "max_comments_per_run"
+	case "set_customer_line":
+		tools, limit, key = groomingCustomerLineTools, iss.MaxCustomerLinesPerRun, "max_customer_lines_per_run"
 	case "add_labels", "set_labels", "move_label":
 	default:
 		return ""
@@ -185,6 +198,8 @@ func groomingKind(op string) string {
 		return "label_moved"
 	case "add_labels", "set_labels":
 		return "label_added"
+	case "set_customer_line":
+		return "customer_line"
 	}
 	return ""
 }

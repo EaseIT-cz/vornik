@@ -10,6 +10,21 @@ body:
         logs tell us more than prose descriptions. Redact secrets (API keys,
         tokens, personal data) from any logs or config you paste.
 
+  # GitHub #1180 (operator, 2026-12-19; ENGINEERING-TENETS §9.8): every
+  # issue opens with one plain-words line saying what the customer gets, so
+  # people who are not engineers can help groom the backlog.
+  - type: input
+    id: for_the_customer
+    attributes:
+      label: For the customer
+      description: |
+        One sentence, in plain words: what do the people who use Vornik get
+        when this is done? Describe the outcome, not the mechanism. Leave
+        out code names, file paths and jargon.
+      placeholder: "e.g. Your assistant answers on your phone even when the laptop is asleep."
+    validations:
+      required: true
+
   - type: input
     id: version
     attributes:

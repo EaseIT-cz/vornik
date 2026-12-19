@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	vruntime "vornik.io/vornik/internal/runtime"
 )
@@ -210,5 +211,59 @@ func TestMemoryPreflight_OverrideDoesNotLiftAnUnreadableMeminfo(t *testing.T) {
 	v := decideMemory("before llama", hostMemory{}, errors.New("open /proc/meminfo: permission denied"), gateStage, true, nil, nil)
 	if v.OK || v.Overridden || !strings.Contains(v.Message, "/proc/meminfo") {
 		t.Fatalf("an unreadable meminfo must fail even with the override: %+v", v)
+	}
+}
+
+// GitHub #1097 (found at production: CI runs 48906607388 and 48959280563,
+// 2026-12-12): the Podman lane's preflight refused at 6.1 GiB available
+// against 6.2 GiB needed while the other runner on the same VM held memory,
+// and a re-run passed. With a wait set, the preflight re-reads until the
+// shortfall clears, and refuses only when it does not.
+func TestAwaitMemory_1097(t *testing.T) {
+	const need = 6 * gib
+	decide := func(h hostMemory, err error) memVerdict {
+		if err != nil {
+			return memVerdict{Message: "read error"}
+		}
+		if h.Available < need {
+			return memVerdict{Message: "short"}
+		}
+		return memVerdict{OK: true}
+	}
+	clock := func() (func() time.Time, func(time.Duration)) {
+		now := time.Unix(0, 0)
+		return func() time.Time { return now }, func(d time.Duration) { now = now.Add(d) }
+	}
+	readSeq := func(avail ...int64) func() (hostMemory, error) {
+		i := 0
+		return func() (hostMemory, error) {
+			a := avail[min(i, len(avail)-1)]
+			i++
+			return hostMemory{Total: 32 * gib, Available: a}, nil
+		}
+	}
+
+	// The incident: 6.1 GiB short of 6.2, freed a minute later. Waiting passes.
+	now, sleep := clock()
+	v, reads := awaitMemory(readSeq(5*gib, 5*gib, 5*gib, 5*gib, 7*gib), decide, 10*time.Minute, now, sleep)
+	if !v.OK || reads != 5 {
+		t.Fatalf("a shortfall that clears within the wait must pass: %+v after %d reads", v, reads)
+	}
+	// No wait (local runs): refuse at the first read, as before.
+	now, sleep = clock()
+	if v, reads := awaitMemory(readSeq(5*gib, 7*gib), decide, 0, now, sleep); v.OK || reads != 1 {
+		t.Fatalf("without a wait the first shortfall refuses: %+v after %d reads", v, reads)
+	}
+	// A shortfall that never clears refuses once the wait has run out:
+	// 1 minute at 15 s a read is 5 reads (0, 15, 30, 45, 60 s).
+	now, sleep = clock()
+	if v, reads := awaitMemory(readSeq(5*gib), decide, time.Minute, now, sleep); v.OK || reads != 5 {
+		t.Fatalf("a lasting shortfall must refuse after the wait: %+v after %d reads", v, reads)
+	}
+	// A read error is not a shortfall: it refuses at once, wait or not.
+	now, sleep = clock()
+	fail := func() (hostMemory, error) { return hostMemory{}, errors.New("no meminfo") }
+	if v, reads := awaitMemory(fail, decide, 10*time.Minute, now, sleep); v.OK || reads != 1 {
+		t.Fatalf("a read error must refuse at once: %+v after %d reads", v, reads)
 	}
 }

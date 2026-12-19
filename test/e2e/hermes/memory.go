@@ -16,6 +16,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"time"
 
 	vruntime "vornik.io/vornik/internal/runtime"
 )
@@ -186,4 +187,26 @@ func decideMemory(stage string, h hostMemory, readErr error, items []memItem, ov
 		return memVerdict{OK: true, Overridden: true, Message: "WARNING: " + dedicatedHostEnv + "=1 overrides a failing check: " + problem}
 	}
 	return memVerdict{Message: problem + advice}
+}
+
+// memoryWaitEvery is how often a waiting preflight reads /proc/meminfo again
+// (GitHub #1097).
+const memoryWaitEvery = 15 * time.Second
+
+// awaitMemory re-reads the host's memory and decides again until the
+// decision passes or wait has run out, and returns the last decision and how
+// many reads it took. It waits only on a shortfall: a read error, or a
+// decision that passes or is overridden, returns at once.
+func awaitMemory(read func() (hostMemory, error), decide func(hostMemory, error) memVerdict, wait time.Duration, now func() time.Time, sleep func(time.Duration)) (memVerdict, int) {
+	deadline := now().Add(wait)
+	reads := 0
+	for {
+		h, err := read()
+		reads++
+		v := decide(h, err)
+		if v.OK || err != nil || wait <= 0 || !now().Before(deadline) {
+			return v, reads
+		}
+		sleep(memoryWaitEvery)
+	}
 }

@@ -1,7 +1,7 @@
 ---
 sources:
     - path: docs/release-notes
-      sha256: 3b8b21b48f375c2854368b785af4f5c55e78915fc32eac929a3056d8d6a3868c
+      sha256: bfe08730b865055dab4bc0c970c0f2bf3f50545ed244904bfd84c7db86f5855a
 ---
 # Release Notes
 
@@ -16,6 +16,30 @@ behavior changes, and notable fixes. Internal-only changes are omitted.
     new behavior; those are called out below.
 
 ---
+
+## 2026.12.6 — Cifa
+
+A bug-fix release. Claude and ChatGPT connectors added with the instance's bare address now work after sign-in, instead of failing every request. The weekly grooming run writes nothing when its checks fail. Every issue opens with what the customer gets.
+
+**Before upgrading:** with app sign-in on, an unauthenticated `POST /` now answers with the sign-in challenge instead of asking for a password; requests that carry a credential answer as before.
+
+### Upgrade requirements
+
+- **With `companion.oauth` on, an unauthenticated `POST /` answers with the Bearer sign-in challenge,** where it answered Basic. Every request that carries a credential answers as before.
+
+### The name
+
+**Cifa,** a seventh release under the name, a bug-fix release before the 2027 line begins. CIFA is *Calculatorul Institutului de Fizică Atomică*, the computer of the Institute of Atomic Physics at Măgurele, near Bucharest; CIFA-1, commissioned in April 1957, was Romania's first electronic computer. It had about 1,500 vacuum tubes, a 512-word magnetic-drum memory and 16 instructions. Its builders kept a small machine answering whoever came to use it; this release keeps the door open for an app that knocks at the instance's front door instead of the side entrance.
+
+### New features
+
+- **Every issue says what the customer gets.** The issue templates ask first for one plain-words line saying what the people who use the product get from the work. The weekly grooming run adds that line, with the AI-disclosure notice, to an open issue that has none, and never replaces a line a person wrote. Turn it on with `forge.issues.customer_lines_enabled` and a per-run cap; GitHub only for now.
+- **A delegated task's cost.** The companion `status` tool now returns `spent_usd`, what the task's own steps cost, to the key that started it.
+
+### Fixes
+
+- **An app connected with the instance's bare address works.** Claude or ChatGPT added as `https://<instance>` signed in, then failed every request. The bare address now serves the connector to an app that signed in; the documented full address keeps working.
+- **The weekly grooming run writes nothing when its checks failed.** A run whose checking step stopped early still posted status comments from unchecked lines, some saying a fix had not shipped when it had. A deterministic step now sits between the check and every write and fails the run when the check did not complete. Status comments say a fix shipped only when the check confirmed it.
 
 ## 2026.12.5 — Cifa
 

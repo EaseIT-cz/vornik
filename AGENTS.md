@@ -650,6 +650,15 @@ The same holds for the operator-facing tooling: prefer the shipped skills and
   assigned to your own account, are open to you, except an `operator-only`
   issue, which only the operator works. Canonical text:
   `https://docs.vornik.io` §9.7.
+- **Clock the issue you work on** (operator, 2026-12-19):
+  `scripts/issue-clock.sh start N` when you begin, `switch N` when you move,
+  `stop` when idle; at close, `scripts/issue-datapoints.sh N --post`. Canonical
+  text: `https://docs.vornik.io` §12.
+- **Every issue opens with what the customer gets** (operator,
+  2026-12-19): `**For the customer:** <one plain sentence>`, the outcome, not
+  the mechanism, with no code names, paths or jargon. Write it when you file
+  an issue; add it when you touch one without it. Canonical text:
+  `https://docs.vornik.io` §9.8.
 - **Recall the design every time you touch one**, at minimum, not once per
   session.
 
@@ -734,4 +743,4 @@ or under about 300 lines; otherwise the sections you touched, plus an issue
 (label `docs-style`) for the rest. The review checks that the rewrite kept
 every fact. Canonical text: `https://docs.vornik.io` §11.
 
-<!-- summary-reviewed-through: 2026.12.5 -->
+<!-- summary-reviewed-through: 2026.12.6 -->

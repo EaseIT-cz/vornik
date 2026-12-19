@@ -25,16 +25,17 @@ var FileWritingTools = map[string]struct{}{
 // tables to the catalogue both ways: a new Acts tool fails the build until
 // it is filed in one of them.
 var NotFileWritingTools = map[string]string{
-	"test_run":          "runs a fixed test command; not how a role writes its output",
-	"lint_run":          "runs a fixed lint command; not how a role writes its output",
-	"typecheck_run":     "runs a fixed type-check command; not how a role writes its output",
-	"backlog_deposit":   "acts outside the workspace (the project backlog)",
-	"query_api":         "acts outside the workspace (a declared API)",
-	"forge_add_labels":  "acts outside the workspace (the forge)",
-	"forge_set_labels":  "acts outside the workspace (the forge)",
-	"forge_close_issue": "acts outside the workspace (the forge)",
-	"forge_add_comment": "acts outside the workspace (the forge)",
-	"forge_move_label":  "acts outside the workspace (the forge)",
+	"test_run":                "runs a fixed test command; not how a role writes its output",
+	"lint_run":                "runs a fixed lint command; not how a role writes its output",
+	"typecheck_run":           "runs a fixed type-check command; not how a role writes its output",
+	"backlog_deposit":         "acts outside the workspace (the project backlog)",
+	"query_api":               "acts outside the workspace (a declared API)",
+	"forge_add_labels":        "acts outside the workspace (the forge)",
+	"forge_set_labels":        "acts outside the workspace (the forge)",
+	"forge_close_issue":       "acts outside the workspace (the forge)",
+	"forge_add_comment":       "acts outside the workspace (the forge)",
+	"forge_set_customer_line": "acts outside the workspace (the forge)",
+	"forge_move_label":        "acts outside the workspace (the forge)",
 }
 
 // roleCanWriteFiles reports whether a role could ever write a file: an

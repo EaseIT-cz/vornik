@@ -125,6 +125,8 @@ forge.issues.max_comments_per_run
 forge.issues.max_label_writes_per_run
 forge.issues.close_batches_enabled
 forge.issues.max_close_proposals_per_run
+forge.issues.customer_lines_enabled
+forge.issues.max_customer_lines_per_run
 forge.issues.max_reads_per_run
 forge.issues.dry_run
 forge.canary.floor_detections

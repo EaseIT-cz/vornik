@@ -188,13 +188,21 @@ func reapStaleContainers() {
 // guardrails", incident 2026-10-14): it fails the test, never skips, when the
 // host cannot hold what the stage adds plus the margin, unless
 // VORNIK_E2E_DEDICATED_HOST=1, which logs the finding as a warning.
+// memoryWaitEnv bounds how long a stage's preflight waits for memory to free
+// up before it refuses (GitHub #1097). Unset or 0 refuses at once, as before.
+// CI sets it: the two runners share one VM, so a stage can start while the
+// other runner's job holds the memory it needs for a few minutes.
+const memoryWaitEnv = "VORNIK_E2E_MEMORY_WAIT"
+
 func requireMemory(t *testing.T, stage string, items ...memItem) {
 	t.Helper()
-	f, err := os.Open("/proc/meminfo")
-	var h hostMemory
-	if err == nil {
-		h, err = readHostMemory(f)
-		_ = f.Close()
+	read := func() (hostMemory, error) {
+		f, err := os.Open("/proc/meminfo")
+		if err != nil {
+			return hostMemory{}, err
+		}
+		defer func() { _ = f.Close() }()
+		return readHostMemory(f)
 	}
 	override := os.Getenv(dedicatedHostEnv) == "1"
 	var foreign []string
@@ -214,7 +222,16 @@ func requireMemory(t *testing.T, stage string, items ...memItem) {
 			foreign = foreignContainers(cs, laneTaskOwner(directClient, registeredLaneDaemons()))
 		}
 	}
-	v := decideMemory(stage, h, err, items, override, foreign, foreignErr)
+	// GitHub #1097: with VORNIK_E2E_MEMORY_WAIT set (CI), a shortfall is
+	// re-read until it clears or the wait runs out, then refused as before.
+	wait, _ := time.ParseDuration(os.Getenv(memoryWaitEnv))
+	decide := func(h hostMemory, err error) memVerdict {
+		return decideMemory(stage, h, err, items, override, foreign, foreignErr)
+	}
+	v, reads := awaitMemory(read, decide, wait, time.Now, time.Sleep)
+	if reads > 1 {
+		t.Logf("memory preflight (%s): waited for memory, %d reads over up to %s", stage, reads, wait)
+	}
 	if !v.OK {
 		t.Fatal(v.Message)
 	}

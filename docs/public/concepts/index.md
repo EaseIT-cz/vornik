@@ -1,7 +1,7 @@
 ---
 sources:
     - path: https://docs.vornik.io
-      sha256: e8ea18722ce71b7f8ea4097f85b3d7746a3953e522aea38022ca65edbf040ade
+      sha256: f2a7b13d6e31b95b8439de775097220da9748b381830eb93f5a168eee9e5d33f
 ---
 # Concepts
 

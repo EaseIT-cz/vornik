@@ -26,6 +26,7 @@ import (
 	"vornik.io/vornik/internal/executor/agenthealth"
 	contexth "vornik.io/vornik/internal/executor/handlers/context"
 	forgeh "vornik.io/vornik/internal/executor/handlers/forge"
+	groomingh "vornik.io/vornik/internal/executor/handlers/grooming"
 	"vornik.io/vornik/internal/executor/handlers/rag"
 	texth "vornik.io/vornik/internal/executor/handlers/text"
 	"vornik.io/vornik/internal/hallucination"
@@ -768,6 +769,7 @@ func (c *Container) initScheduler() error {
 	// the stored text. Needs only the store and the artifact repository.
 	if c.artifactStore != nil && c.repos != nil && c.repos.Artifacts != nil {
 		sysHandlers.Register(texth.NewReadabilityHandler(c.repos.Artifacts, c.artifactStore))
+		sysHandlers.Register(groomingh.NewCheckLedgerHandler(c.repos.Artifacts, c.artifactStore)) // GitHub #1113
 	}
 	if forgeResolver := c.newForgeResolver(); forgeResolver != nil {
 		forgeSrc := &forgePublishSource{workspacePath: executorConfig.ProjectWorkspacePath}

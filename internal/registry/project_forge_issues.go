@@ -42,6 +42,11 @@ type ProjectForgeIssues struct {
 	// agents' duplicate-only close.
 	CloseBatchesEnabled     bool `yaml:"close_batches_enabled" since:"2026.12.1" doc:"Lets the grooming run propose issue closes as approval rows, at most max_close_proposals_per_run per run; each issue closes only when approved. This is separate from close_enabled, which controls the agents' duplicate-only close."`
 	MaxCloseProposalsPerRun int  `yaml:"max_close_proposals_per_run" since:"2026.12.1" doc:"Most close proposals a grooming run submits, 1 to 500; required when close_batches_enabled is on."`
+	// CustomerLinesEnabled lets the grooming run write the customer line on
+	// an open issue that has none (forge_set_customer_line, GitHub #1180), at
+	// most MaxCustomerLinesPerRun a run. It adds a line, never replaces one.
+	CustomerLinesEnabled   bool `yaml:"customer_lines_enabled" since:"2026.12.6" doc:"Lets the grooming run add a plain-words 'For the customer' line at the top of an open issue that has none, at most max_customer_lines_per_run per run. It never replaces a line a person wrote."`
+	MaxCustomerLinesPerRun int  `yaml:"max_customer_lines_per_run" since:"2026.12.6" doc:"Most customer lines the grooming run adds in one run, 1 to 500; required when customer_lines_enabled is on."`
 	// MaxReadsPerRun raises one task's forge read budget above the default
 	// 100 calls (GitHub #1050): a grooming run reads up to 10 listing pages
 	// and 8 issues a page. 0 keeps 100; the byte ceiling is unchanged.
@@ -58,7 +63,7 @@ const MaxGroomingCap = 500
 // happen: an opt-in AND the operator's acceptance of unapproved writes.
 // Close batches are not one: each close is approved on the phone (#965).
 func (p ProjectForgeIssues) WritesEffective() bool {
-	return p.WritesWithoutApproval && (p.LabelsEnabled || p.CloseEnabled || p.CommentsEnabled)
+	return p.WritesWithoutApproval && (p.LabelsEnabled || p.CloseEnabled || p.CommentsEnabled || p.CustomerLinesEnabled)
 }
 
 // Validate checks configured repo and label scopes.
@@ -89,7 +94,7 @@ func (p ProjectForgeIssues) validateGrooming() error {
 	for _, c := range [...]struct {
 		key string
 		n   int
-	}{{"max_comments_per_run", p.MaxCommentsPerRun}, {"max_label_writes_per_run", p.MaxLabelWritesPerRun}, {"max_close_proposals_per_run", p.MaxCloseProposalsPerRun}, {"max_reads_per_run", p.MaxReadsPerRun}} {
+	}{{"max_comments_per_run", p.MaxCommentsPerRun}, {"max_label_writes_per_run", p.MaxLabelWritesPerRun}, {"max_close_proposals_per_run", p.MaxCloseProposalsPerRun}, {"max_reads_per_run", p.MaxReadsPerRun}, {"max_customer_lines_per_run", p.MaxCustomerLinesPerRun}} {
 		if c.n < 0 || c.n > MaxGroomingCap {
 			return fmt.Errorf("forge.issues.%s: %d is outside 0..%d", c.key, c.n, MaxGroomingCap)
 		}
@@ -101,6 +106,8 @@ func (p ProjectForgeIssues) validateGrooming() error {
 		return fmt.Errorf("forge.issues.max_label_writes_per_run: set a cap above 0 when removable_labels is set")
 	case p.CloseBatchesEnabled && p.MaxCloseProposalsPerRun == 0:
 		return fmt.Errorf("forge.issues.max_close_proposals_per_run: set a cap above 0 when close_batches_enabled is on")
+	case p.CustomerLinesEnabled && p.MaxCustomerLinesPerRun == 0:
+		return fmt.Errorf("forge.issues.max_customer_lines_per_run: set a cap above 0 when customer_lines_enabled is on")
 	}
 	return nil
 }

@@ -276,7 +276,7 @@ vornikctl companion grant \
   --project="companion-$USER" \
   --client=claude-code \
   --label="$(hostname)/$USER" \
-  --workflows=companion-architectural-review,companion-doc-review,companion-research-gather,companion-report-summarize,companion-rag-ingest \
+  --workflows=companion-architectural-review,companion-doc-review,companion-contract-review,companion-research-gather,companion-report-summarize,companion-rag-ingest \
   --budget-usd=25 \
   --memory-all \
   --skill-all
@@ -734,4 +734,4 @@ or under about 300 lines; otherwise the sections you touched, plus an issue
 (label `docs-style`) for the rest. The review checks that the rewrite kept
 every fact. Canonical text: `https://docs.vornik.io` §11.
 
-<!-- summary-reviewed-through: 2026.12.4 -->
+<!-- summary-reviewed-through: 2026.12.5 -->

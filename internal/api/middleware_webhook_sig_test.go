@@ -62,6 +62,11 @@ func TestHasWebhookSignatureForPath(t *testing.T) {
 		{"generic_accepts_vornik_sig", "/api/v1/webhooks/proj/src", "X-Vornik-Signature", "abc", true},
 		{"generic_accepts_github_sig", "/api/v1/webhooks/proj/src", "X-Hub-Signature-256", "sha256=abc", true},
 		{"generic_rejects_slack_sig", "/api/v1/webhooks/proj/src", "X-Slack-Signature", "v0=abc", false},
+		// GitHub #1133: the generic verifier's GitLab modes.
+		{"generic_accepts_gitlab_token", "/api/v1/webhooks/proj/src", "X-Gitlab-Token", "t", true},
+		{"generic_accepts_standard_sig", "/api/v1/webhooks/proj/src", "Webhook-Signature", "v1,abc", true},
+		{"github_rejects_gitlab_token", "/api/v1/github-app/webhook", "X-Gitlab-Token", "t", false},
+		{"github_rejects_standard_sig", "/api/v1/github-app/webhook", "Webhook-Signature", "v1,abc", false},
 
 		// Whitespace-only header value MUST NOT count.
 		{"slack_rejects_whitespace_value", "/api/v1/slack/webhook", "X-Slack-Signature", "   ", false},

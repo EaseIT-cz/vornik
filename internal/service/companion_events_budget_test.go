@@ -8,6 +8,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"vornik.io/vornik/internal/budget"
+	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/persistence/sqlite"
 	"vornik.io/vornik/internal/persistence/sqlite/sqlitetest"
 )
@@ -54,5 +55,39 @@ func TestBudgetEventNotifier_OnePerProjectPerDay(t *testing.T) {
 func TestBudgetNotifier_NilWhenNothingWired(t *testing.T) {
 	if n := (&Container{}).budgetNotifier(); n != nil {
 		t.Fatalf("budgetNotifier = %#v, want nil", n)
+	}
+}
+
+// countingEvents counts Record calls: each one opens a write transaction.
+type countingEvents struct {
+	persistence.CompanionEventRepository
+	records int
+}
+
+func (c *countingEvents) Record(ctx context.Context, q persistence.DBTX, ev persistence.CompanionEvent) (int64, bool, error) {
+	c.records++
+	return c.CompanionEventRepository.Record(ctx, q, ev)
+}
+
+// GitHub #1150 C2b-F1 (found at review, the 2026.12.4 audit): every refused
+// call wrote the day's budget event again, a no-op insert but a transaction
+// each time, holding the event writer. The day's event is now written once
+// per process: repeats open no transaction.
+func TestBudgetEventNotifier_RepeatsOpenNoTransaction_1150(t *testing.T) {
+	db := sqlitetest.Memory(t)
+	ev := &countingEvents{CompanionEventRepository: sqlite.NewCompanionEventRepository(db.DB)}
+	at := time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+	n := &budgetEventNotifier{events: ev, now: func() time.Time { return at }, log: zerolog.Nop()}
+	for i := 0; i < 50; i++ {
+		n.NotifyBudgetBreach(context.Background(), "proj-a", "hard", "daily", budget.Decision{Blocked: true})
+	}
+	n.NotifyBudgetBreach(context.Background(), "proj-b", "hard", "daily", budget.Decision{Blocked: true})
+	if ev.records != 2 {
+		t.Fatalf("Record calls = %d, want 2 (one per project and day)", ev.records)
+	}
+	at = at.Add(24 * time.Hour)
+	n.NotifyBudgetBreach(context.Background(), "proj-a", "hard", "daily", budget.Decision{Blocked: true})
+	if ev.records != 3 {
+		t.Fatalf("a new UTC day writes again: Record calls = %d, want 3", ev.records)
 	}
 }

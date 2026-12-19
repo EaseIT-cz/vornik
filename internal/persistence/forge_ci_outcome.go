@@ -17,6 +17,11 @@ import (
 // Recording it once also gives the failure-triggered review a stable head SHA
 // to coalesce on, which a live fetch could not.
 type ForgeCIOutcome struct {
+	// RunURL is the provider's link to the run, carried in memory from
+	// Record to Comment and never stored (GitHub #1135). Empty: the comment
+	// builds GitHub's link.
+	RunURL string `json:"-"`
+
 	// ProjectID scopes the row, for the same reason ForgePRReviewState is
 	// project-scoped rather than installation-scoped: two projects may watch
 	// one repository under different config, and must not share state.

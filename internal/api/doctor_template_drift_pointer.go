@@ -114,6 +114,7 @@ var doctorCheckConfigPointer = map[string]string{
 	"checkProvenanceClone":         "", // project memory.provenance_clone; a daemon-only clone, not a deployed config file
 	"checkStuckBrokerActions":      "",
 	"checkCompanionSubscriptions":  "", // GitHub #1115: subscription rows, never config content
+	"checkCompanionPushAbandoned":  "", // GitHub #1149: push rows and a target's host, never config content
 	"checkBrokerAuditChannel":      "", // a running broker's /health, not deployed config content
 	"checkMCPProjectConnections":   "",
 	"checkMCPCallFailures":         "", // #1010: call outcomes, not deployed config

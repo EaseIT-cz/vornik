@@ -50,10 +50,10 @@ func (e *Executor) recordShadow(ctx context.Context, in *StepOutcome, calls []tr
 	}
 	now := evidenceNow().UTC()
 	ins := trading.ShadowInputs(calls, p.Trading.EntryPolicy.AllowedSymbols, now, 0.01)
-	pol := enginePolicy(p)
+	pol := p.Trading.EnginePolicy()
 	e.addOrderState(ctx, &ins, p.ID, now, pol)
 	ins.SPYReturn3 = engineSPYReturn3(ctx, e, p.ID, now)
-	d := rules.Decide(ins, pol, engineCaps(p))
+	d := rules.Decide(ins, pol, p.Trading.EngineCaps())
 	e.writeShadow(ctx, in, d.Funnel, in.ResultBytes)
 }
 
@@ -89,22 +89,6 @@ func (e *Executor) writeShadow(ctx context.Context, in *StepOutcome, engine []ru
 	}
 	incShadow("agree", agree)
 	incShadow("disagree", len(out)-agree)
-}
-
-// enginePolicy is the rule engine's policy for a project: v2.1's defaults
-// with the floor's own settings, so the floor is never stricter than the
-// engine: the regime threshold (GitHub #716), the minimum total and the
-// regime panel counts (GitHub #717).
-func enginePolicy(p *registry.Project) rules.Policy {
-	pol := rules.DefaultPolicy()
-	pol.BlockLongAtScore = p.Trading.Regime.LongBlockScore()
-	if n := p.Trading.Scorecard.MinEntryTotal; n > 0 {
-		pol.MinTotal = n
-	}
-	if len(p.Trading.Regime.MinComponentCount) > 0 {
-		pol.RegimePanel = p.Trading.Regime.MinComponentCount
-	}
-	return pol
 }
 
 // addOrderState fills the cooldown and today's entry count from the daemon's

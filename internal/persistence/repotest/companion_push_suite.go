@@ -37,6 +37,223 @@ func RunCompanionPushSuite(t *testing.T, h CompanionPushHarness) {
 	t.Run("Scheduled_task_with_a_target_is_pushed_1114p3", func(t *testing.T) { pushScheduledTask(t, h) })
 	t.Run("Scheduled_task_without_a_target_is_not_1114p3", func(t *testing.T) { pushScheduledWithoutTarget(t, h) })
 	t.Run("Scheduled_task_actions_are_pushed_1114p3", func(t *testing.T) { pushScheduledActions(t, h) })
+	t.Run("Abandoned_push_is_not_due_until_a_new_name_1149", func(t *testing.T) { pushAbandonedNotDue(t, h) })
+	t.Run("Abandoned_steering_push_clears_on_resume_1149", func(t *testing.T) { pushAbandonedSteeringClears(t, h) })
+	t.Run("Abandoned_action_push_is_not_due_1149", func(t *testing.T) { pushAbandonedActionNotDue(t, h) })
+	t.Run("Abandoned_pushes_are_listed_1149", func(t *testing.T) { pushAbandonedListed(t, h) })
+	t.Run("Abandoned_question_push_clears_on_resume_1149", func(t *testing.T) { pushAbandonedQuestionClears(t, h) })
+	t.Run("Abandoned_bare_input_push_clears_on_resume_1149", func(t *testing.T) { pushAbandonedBareInputClears(t, h) })
+	t.Run("A_re_park_clears_one_task_1150", func(t *testing.T) { pushReParkClearsOneTask(t, h) })
+}
+
+// The doctor's list (GitHub #1149): both kinds, with the total.
+func pushAbandonedListed(t *testing.T, h CompanionPushHarness) {
+	lister, ok := h.Outbox.(persistence.AbandonedPushLister)
+	if !ok {
+		t.Fatal("the outbox must list abandoned pushes for the doctor")
+	}
+	ctx := context.Background()
+	_, before, err := lister.AbandonedPushes(ctx, 1_000_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pushAbandonedNotDue(t, h)       // one abandoned task push (then re-due)
+	pushAbandonedActionNotDue(t, h) // one abandoned action push
+	rows, total, err := lister.AbandonedPushes(ctx, 1_000_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != before+2 || len(rows) != total {
+		t.Fatalf("total %d (before %d), rows %d; want two more", total, before, len(rows))
+	}
+	var actions int
+	for _, r := range rows {
+		if r.ActionID != "" {
+			actions++
+		}
+		if r.URL == "" || len(r.Name) <= len(persistence.PushAbandonedPrefix) {
+			t.Fatalf("row %+v lacks its target or name", r)
+		}
+	}
+	if actions == 0 {
+		t.Fatal("an abandoned action push is listed with its action id")
+	}
+	if few, _, err := lister.AbandonedPushes(ctx, 1); err != nil || len(few) != 1 {
+		t.Fatalf("limit 1 gives %d rows (%v)", len(few), err)
+	}
+}
+
+// GitHub #1149 (broker push design, amendment 2026-12-17): a push the
+// pusher abandoned (pushed_state = "abandoned:<name>") is not due again, so
+// a restart does not retry it; a new name of the same task is due.
+func pushAbandonedNotDue(t *testing.T, h CompanionPushHarness) {
+	ctx := context.Background()
+	id := uniqueID("pabandon")
+	h.SeedTask(t, id, "push-p", "COMPANION", "FAILED")
+	_ = h.Configs.Set(ctx, persistence.A2APushConfig{TaskID: id, URL: "https://hooks.example/dead"})
+	d := pushDueTask(t, h, id)
+	if d == nil {
+		t.Fatal("a failed companion task is due")
+	}
+	if ok, err := h.Outbox.MarkTaskPushed(ctx, id, d.PushedState, persistence.PushAbandonedPrefix+d.PushedName); err != nil || !ok {
+		t.Fatalf("mark abandoned: %v %v", ok, err)
+	}
+	if pushDueTask(t, h, id) != nil {
+		t.Fatal("an abandoned push must not be due again")
+	}
+	h.SetStatus(t, id, "COMPLETED")
+	if d := pushDueTask(t, h, id); d == nil || d.State != "COMPLETED" {
+		t.Fatalf("a new state of an abandoned task is due, got %+v", d)
+	}
+}
+
+// An abandoned approval-required push is cleared when the task resumes, so
+// its next park on the same name is pushed again.
+func pushAbandonedSteeringClears(t *testing.T, h CompanionPushHarness) {
+	ctx := context.Background()
+	id := uniqueID("pabsteer")
+	h.SeedTask(t, id, "push-p", "COMPANION", "AWAITING_APPROVAL")
+	_ = h.Configs.Set(ctx, persistence.A2APushConfig{TaskID: id, URL: "https://hooks.example/dead"})
+	d := pushDueTask(t, h, id)
+	if d == nil || d.PushedName != "approval-required" {
+		t.Fatalf("due = %+v", d)
+	}
+	if ok, err := h.Outbox.MarkTaskPushed(ctx, id, d.PushedState, persistence.PushAbandonedPrefix+d.PushedName); err != nil || !ok {
+		t.Fatalf("mark abandoned: %v %v", ok, err)
+	}
+	h.SetStatus(t, id, "RUNNING")
+	pushClearResumed(t, h)
+	h.SetStatus(t, id, "AWAITING_APPROVAL")
+	if d := pushDueTask(t, h, id); d == nil || d.PushedName != "approval-required" {
+		t.Fatalf("a new park after a resume is due again, got %+v", d)
+	}
+}
+
+// An abandoned question push (abandoned:input-required:<checkpoint>) is
+// cleared on resume like any steering name, and a new question is due.
+func pushAbandonedQuestionClears(t *testing.T, h CompanionPushHarness) {
+	ctx := context.Background()
+	id := uniqueID("pabq")
+	h.SeedTask(t, id, "push-p", "COMPANION", "AWAITING_INPUT")
+	h.SetCheckpoint(t, id, uniqueID("cp_a"))
+	_ = h.Configs.Set(ctx, persistence.A2APushConfig{TaskID: id, URL: "https://hooks.example/dead"})
+	d := pushDueTask(t, h, id)
+	if d == nil || len(d.PushedName) <= len("input-required:") {
+		t.Fatalf("due = %+v", d)
+	}
+	if ok, err := h.Outbox.MarkTaskPushed(ctx, id, d.PushedState, persistence.PushAbandonedPrefix+d.PushedName); err != nil || !ok {
+		t.Fatalf("mark abandoned: %v %v", ok, err)
+	}
+	if pushDueTask(t, h, id) != nil {
+		t.Fatal("an abandoned question is not due again")
+	}
+	h.SetStatus(t, id, "RUNNING")
+	pushClearResumed(t, h)
+	if got := pushDueTask(t, h, id); got != nil {
+		t.Fatalf("a running task is not due: %+v", got)
+	}
+	h.SetStatus(t, id, "AWAITING_INPUT")
+	if got := pushDueTask(t, h, id); got == nil || got.PushedState != nil {
+		t.Fatalf("after a resume the abandoned name is cleared and the park is due, got %+v", got)
+	}
+}
+
+// A park with no question is named plain input-required; abandoned, it is
+// cleared on resume too (review 65cd B1).
+func pushAbandonedBareInputClears(t *testing.T, h CompanionPushHarness) {
+	ctx := context.Background()
+	id := uniqueID("pabbare")
+	h.SeedTask(t, id, "push-p", "COMPANION", "AWAITING_INPUT")
+	_ = h.Configs.Set(ctx, persistence.A2APushConfig{TaskID: id, URL: "https://hooks.example/dead"})
+	d := pushDueTask(t, h, id)
+	if d == nil || d.PushedName != "input-required" {
+		t.Fatalf("due = %+v", d)
+	}
+	if ok, err := h.Outbox.MarkTaskPushed(ctx, id, d.PushedState, persistence.PushAbandonedPrefix+d.PushedName); err != nil || !ok {
+		t.Fatalf("mark abandoned: %v %v", ok, err)
+	}
+	h.SetStatus(t, id, "RUNNING")
+	pushClearResumed(t, h)
+	h.SetStatus(t, id, "AWAITING_INPUT")
+	if got := pushDueTask(t, h, id); got == nil || got.PushedState != nil {
+		t.Fatalf("after a resume the abandoned bare park is cleared and due, got %+v", got)
+	}
+}
+
+// GitHub #1150 B3-F4: a re-park clears that task's stored steering name,
+// pushed or abandoned, and no other task's; a terminal name stays.
+func pushReParkClearsOneTask(t *testing.T, h CompanionPushHarness) {
+	ctx := context.Background()
+	ids := map[string]string{} // id -> the pushed_state to store
+	for _, st := range []string{"approval-required", "abandoned:input-required:cp1", "COMPLETED"} {
+		id := uniqueID("prepark")
+		ids[id] = st
+		h.SeedTask(t, id, "push-p", "COMPANION", "AWAITING_APPROVAL")
+		_ = h.Configs.Set(ctx, persistence.A2APushConfig{TaskID: id, URL: "https://hooks.example/p"})
+		d := pushDueTask(t, h, id)
+		if d == nil {
+			t.Fatalf("seed %s not due", id)
+		}
+		if ok, err := h.Outbox.MarkTaskPushed(ctx, id, d.PushedState, st); err != nil || !ok {
+			t.Fatalf("mark %s: %v %v", st, ok, err)
+		}
+	}
+	other := uniqueID("prepark-other")
+	h.SeedTask(t, other, "push-p", "COMPANION", "AWAITING_APPROVAL")
+	_ = h.Configs.Set(ctx, persistence.A2APushConfig{TaskID: other, URL: "https://hooks.example/p"})
+	if d := pushDueTask(t, h, other); d != nil {
+		_, _ = h.Outbox.MarkTaskPushed(ctx, other, d.PushedState, d.PushedName)
+	}
+	for id, st := range ids {
+		if err := h.Outbox.ClearSteeringPush(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		d := pushDueTask(t, h, id)
+		switch st {
+		case "COMPLETED":
+			// A terminal name is not a steering name: the row still holds it,
+			// so the waiting task is due under its own name, not cleared.
+			if d == nil || d.PushedState == nil || *d.PushedState != "COMPLETED" {
+				t.Fatalf("%s: a terminal name must stay, got %+v", st, d)
+			}
+		default:
+			if d == nil || d.PushedState != nil {
+				t.Fatalf("%s: a steering name is cleared and the park is due, got %+v", st, d)
+			}
+		}
+	}
+	if pushDueTask(t, h, other) != nil {
+		t.Fatal("another task's pushed park is not touched")
+	}
+}
+
+func pushAbandonedActionNotDue(t *testing.T, h CompanionPushHarness) {
+	ctx := context.Background()
+	task := uniqueID("pabact")
+	h.SeedTask(t, task, "push-p", "COMPANION", "COMPLETED")
+	_ = h.Configs.Set(ctx, persistence.A2APushConfig{TaskID: task, URL: "https://hooks.example/dead"})
+	a := pushStageAction(t, h, task, "reply")
+	if _, err := h.Actions.PromoteStaged(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	d := pushDueAction(t, h, a.ActionID)
+	if d == nil {
+		t.Fatal("a pending action is due")
+	}
+	if ok, err := h.Outbox.MarkActionPushed(ctx, a.ActionID, d.PushedState, persistence.PushAbandonedPrefix+d.State); err != nil || !ok {
+		t.Fatalf("mark abandoned: %v %v", ok, err)
+	}
+	if pushDueAction(t, h, a.ActionID) != nil {
+		t.Fatal("an abandoned action push must not be due again")
+	}
+	// An action's front state changes as it is decided: a new name, due
+	// again (review 5873).
+	if err := h.Actions.Approve(ctx, a.ActionID, "h", "op", time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	if d := pushDueAction(t, h, a.ActionID); d == nil || d.State != "approved" {
+		t.Fatalf("the approved state of an abandoned action is due, got %+v", d)
+	}
 }
 
 // GitHub #1114 part 3 (push design, amendment 2026-12-15, change 4): a

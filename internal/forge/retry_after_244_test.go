@@ -33,3 +33,14 @@ func TestRetryAfter244(t *testing.T) {
 		}
 	}
 }
+
+// GitHub #1133 (forge-provider-design.md §10.2): GitLab names its reset
+// RateLimit-Reset (a Unix time), not X-RateLimit-Reset.
+func TestRetryAfter_GitLabRateLimitReset_1133(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	h := http.Header{}
+	h.Set("RateLimit-Reset", "1800000045")
+	if d, why := RetryAfter(h, now); d != 45*time.Second || why != "reset" {
+		t.Fatalf("RetryAfter = %v %q, want 45s reset", d, why)
+	}
+}

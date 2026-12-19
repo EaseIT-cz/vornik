@@ -117,6 +117,12 @@ func (cr *containerChannelResolver) ResolveChannel(name string) conversation.Cha
 // ResolveChannelForSession implements conversation.SessionChannelResolver: for
 // Slack it returns the app that owns the session (GitHub #1119), and nil when
 // none does; every other channel resolves by name.
+// The daemon's one resolver picks the channel owning a session (GitHub
+// #1119). conversation.ResolveForSession falls back to the by-name lookup
+// for a resolver without this method; this assertion keeps the daemon's own
+// resolver from silently losing it (GitHub #1150 B1-F7).
+var _ conversation.SessionChannelResolver = (*containerChannelResolver)(nil)
+
 func (cr *containerChannelResolver) ResolveChannelForSession(name, sessionID string) conversation.Channel {
 	if cr == nil || cr.c == nil {
 		return nil

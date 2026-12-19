@@ -1,6 +1,9 @@
 package registry
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestProjectGitHub_Enabled(t *testing.T) {
 	cases := []struct {
@@ -116,6 +119,18 @@ func TestProjectValidate_ForgeBlock(t *testing.T) {
 		p.Forge = ProjectForge{Provider: "bitbucket"}
 		if err := p.Validate("p.yaml"); err == nil {
 			t.Fatal("unknown forge provider must fail")
+		}
+	})
+	// GitHub #1133 (forge-provider-design.md §9.2, §10.1.4; found at review,
+	// the #1132 as-built record; a user observes it at production): a
+	// provider this source tree does not implement validated, and the
+	// project failed only at its first forge event.
+	t.Run("a provider not built into this binary fails", func(t *testing.T) {
+		p := base()
+		p.Forge = ProjectForge{Provider: "gitea"}
+		err := p.Validate("p.yaml")
+		if err == nil || !strings.Contains(err.Error(), "not built into this binary") {
+			t.Fatalf("gitea must be refused as not built, got %v", err)
 		}
 	})
 	t.Run("partial nested github fails", func(t *testing.T) {

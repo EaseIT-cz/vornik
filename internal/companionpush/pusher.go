@@ -48,6 +48,9 @@ type Pusher struct {
 
 	mu       sync.Mutex
 	failures map[string]int // "kind|id|state" -> failed passes (in memory)
+	// parked holds the tasks that parked since the last pass; the pass
+	// clears their stored steering name first (#1150 B3-F4).
+	parked map[string]struct{}
 }
 
 // New builds a pusher.
@@ -82,7 +85,20 @@ func (p *Pusher) NotifyTaskCompleted(context.Context, *persistence.Task, bool, s
 // a task that waits on its client is pushed within a pass. It only kicks.
 // The steering mux calls it inline on the executor's goroutine, so it must
 // return at once; Kick is a non-blocking send.
-func (p *Pusher) NotifySteeringRequired(context.Context, *persistence.Task, string) {
+func (p *Pusher) NotifySteeringRequired(_ context.Context, task *persistence.Task, _ string) {
+	// A nil pusher is a daemon wired before its pusher exists: Kick is a
+	// no-op there, and so is this (TestCombinedSteeringNotifier1114).
+	if p == nil {
+		return
+	}
+	if task != nil && task.ID != "" {
+		p.mu.Lock()
+		if p.parked == nil {
+			p.parked = map[string]struct{}{}
+		}
+		p.parked[task.ID] = struct{}{}
+		p.mu.Unlock()
+	}
 	p.Kick()
 }
 
@@ -126,6 +142,17 @@ func (p *Pusher) Pass(ctx context.Context) {
 	}
 	// Step 1b (#1114): a task that resumed loses its steering name, sending
 	// nothing, so its next park is pushed again.
+	// A park notified since the last pass is a new park even when no pass
+	// saw the task resume (#1150 B3-F4): clear its stored steering name.
+	p.mu.Lock()
+	parked := p.parked
+	p.parked = nil
+	p.mu.Unlock()
+	for id := range parked {
+		if err := p.cfg.Outbox.ClearSteeringPush(ctx, id); err != nil {
+			p.cfg.Logger.Warn().Err(err).Str("task_id", id).Msg("companion push: could not clear a re-parked task; its park may not be pushed")
+		}
+	}
 	if _, err := p.cfg.Outbox.ClearResumedSteeringPushes(ctx); err != nil {
 		p.cfg.Logger.Warn().Err(err).Msg("companion push: could not clear resumed tasks; a later park may not be pushed")
 	}
@@ -148,8 +175,8 @@ func (p *Pusher) Pass(ctx context.Context) {
 				fields["schedule"] = d.WorkflowID
 			}
 			body, _ := json.Marshal(fields)
-			p.deliver(ctx, "task", d.TaskID, d.ProjectID, name, d.URL, d.Token, body, func() (bool, error) {
-				return p.cfg.Outbox.MarkTaskPushed(ctx, d.TaskID, d.PushedState, name)
+			p.deliver(ctx, "task", d.TaskID, d.ProjectID, name, d.URL, d.Token, body, func(state string) (bool, error) {
+				return p.cfg.Outbox.MarkTaskPushed(ctx, d.TaskID, d.PushedState, state)
 			})
 		}
 	}
@@ -167,11 +194,13 @@ func (p *Pusher) actionPass(ctx context.Context) {
 		return
 	}
 	for _, d := range actions {
-		mark := func() (bool, error) { return p.cfg.Outbox.MarkActionPushed(ctx, d.ActionID, d.PushedState, d.State) }
+		mark := func(state string) (bool, error) {
+			return p.cfg.Outbox.MarkActionPushed(ctx, d.ActionID, d.PushedState, state)
+		}
 		if d.URL == "" {
 			// The task has no push config: record the state so it is not
 			// scanned again. A failed mark only means a re-scan next pass.
-			if _, merr := mark(); merr != nil {
+			if _, merr := mark(d.State); merr != nil {
 				p.cfg.Logger.Warn().Err(merr).Str("action_id", d.ActionID).Msg("companion push: could not mark an unconfigured action; it will be scanned again")
 			}
 			continue
@@ -181,14 +210,16 @@ func (p *Pusher) actionPass(ctx context.Context) {
 	}
 }
 
-// deliver sends one item and records the outcome.
-func (p *Pusher) deliver(ctx context.Context, kind, id, projectID, state, url, token string, body []byte, mark func() (bool, error)) {
+// deliver sends one item and records the outcome. mark sets the row's
+// pushed_state by compare-and-set on the value the pass read: to state when
+// delivered, to PushAbandonedPrefix+state when abandoned (GitHub #1149).
+func (p *Pusher) deliver(ctx context.Context, kind, id, projectID, state, url, token string, body []byte, mark func(string) (bool, error)) {
 	key := kind + "|" + id + "|" + state
 	p.mu.Lock()
 	failed := p.failures[key]
 	p.mu.Unlock()
 	if failed >= maxPasses {
-		return // abandoned until a restart
+		return // abandoned; the row says so unless its mark failed
 	}
 	allowed := p.cfg.Allowed(projectID)
 	var err error
@@ -198,7 +229,7 @@ func (p *Pusher) deliver(ctx context.Context, kind, id, projectID, state, url, t
 		}
 	}
 	if err == nil {
-		if _, merr := mark(); merr != nil {
+		if _, merr := mark(state); merr != nil {
 			p.cfg.Logger.Warn().Err(merr).Str(kind+"_id", id).Msg("companion push: delivered but not recorded; it may be pushed again")
 		}
 		p.mu.Lock()
@@ -218,11 +249,23 @@ func (p *Pusher) deliver(ctx context.Context, kind, id, projectID, state, url, t
 	p.mu.Unlock()
 	p.cfg.Logger.Warn().Err(err).Str(kind+"_id", id).Str("state", state).Int("pass", failed+1).
 		Msg("companion push: not delivered")
-	if abandoned {
-		p.result(kind, "abandoned")
-		p.cfg.Logger.Warn().Str(kind+"_id", id).Str("state", state).
-			Msg("companion push: giving up after 10 passes; the client reads the state with status")
+	if !abandoned {
+		return
 	}
+	// Written to the row so a restart does not retry it (#1149), and counted
+	// only by the node whose compare-and-set wins, so two nodes count it
+	// once. A lost compare-and-set means another node or a state change
+	// moved the row first; this node does nothing more.
+	won, merr := mark(persistence.PushAbandonedPrefix + state)
+	if merr != nil {
+		p.cfg.Logger.Warn().Err(merr).Str(kind+"_id", id).Msg("companion push: could not record the give-up; a restart will retry it")
+	}
+	if !won {
+		return
+	}
+	p.result(kind, "abandoned")
+	p.cfg.Logger.Warn().Str(kind+"_id", id).Str("state", state).
+		Msg("companion push: giving up after 10 passes; the client reads the state with status")
 }
 
 func (p *Pusher) result(kind, result string) {

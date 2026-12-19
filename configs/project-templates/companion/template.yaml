@@ -11,10 +11,11 @@
 displayName: "Companion (host-LLM async offload)"
 description: |
   Async-offload companion for host LLM clients (Claude Code today,
-  others tomorrow). Materialises a per-user project that exposes six
+  others tomorrow). Materialises a per-user project that exposes seven
   read-only-by-default workflows the client delegates work to:
   architectural-review, test-coverage-audit, doc-review,
-  data-validation, research-gather, report-summarize.
+  data-validation, research-gather, report-summarize,
+  contract-review.
 
   After materialisation: mint a per-session key with
   `vornikctl companion grant --user <name> --project <projectId>`

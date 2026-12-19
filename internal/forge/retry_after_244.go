@@ -12,7 +12,7 @@ const maxRateHold = 15 * time.Minute
 
 // RetryAfter is how long a rate-limited answer asks the caller to wait, and
 // where that came from: Retry-After (seconds or an HTTP date), else
-// X-RateLimit-Reset (a Unix time), else one minute. Capped at 15 minutes.
+// X-RateLimit-Reset or RateLimit-Reset (a Unix time), else one minute. Capped at 15 minutes.
 func RetryAfter(header http.Header, now time.Time) (time.Duration, string) {
 	d, why := time.Minute, "default"
 	if v := strings.TrimSpace(header.Get("Retry-After")); v != "" {
@@ -21,7 +21,7 @@ func RetryAfter(header http.Header, now time.Time) (time.Duration, string) {
 		} else if at, err := http.ParseTime(v); err == nil {
 			d, why = at.Sub(now), "retry_after"
 		}
-	} else if v := strings.TrimSpace(header.Get("X-RateLimit-Reset")); v != "" {
+	} else if v := rateLimitReset(header); v != "" {
 		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
 			d, why = time.Unix(n, 0).Sub(now), "reset"
 		}
@@ -33,6 +33,15 @@ func RetryAfter(header http.Header, now time.Time) (time.Duration, string) {
 		d = maxRateHold
 	}
 	return d, why
+}
+
+// rateLimitReset is the reset time a forge sent: GitHub's X-RateLimit-Reset,
+// else GitLab's RateLimit-Reset (GitHub #1133). Both are Unix times.
+func rateLimitReset(header http.Header) string {
+	if v := strings.TrimSpace(header.Get("X-RateLimit-Reset")); v != "" {
+		return v
+	}
+	return strings.TrimSpace(header.Get("RateLimit-Reset"))
 }
 
 // IsRateLimited reports whether a forge answer is a rate limit: a 429, or a

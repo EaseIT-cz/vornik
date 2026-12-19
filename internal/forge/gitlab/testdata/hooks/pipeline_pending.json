@@ -1,0 +1,112 @@
+{
+  "headers": {
+    "Content-Type": "application/json",
+    "User-Agent": "GitLab/19.7.0",
+    "Idempotency-Key": "a02c63c8-7b6c-4662-85d5-2ac3e65928d4",
+    "X-Gitlab-Event": "Pipeline Hook",
+    "X-Gitlab-Webhook-Uuid": "8aeb6fcd-6672-436f-8b6b-40499b4c1d8b",
+    "X-Gitlab-Instance": "http://127.0.0.1:8929",
+    "Webhook-Timestamp": "1797547254",
+    "Webhook-Id": "a02c63c8-7b6c-4662-85d5-2ac3e65928d4",
+    "X-Gitlab-Token": "fixture-secret",
+    "X-Gitlab-Event-Uuid": "8883d932-c78c-43a9-bca2-9aa389bc4d9e",
+    "Accept-Encoding": "gzip;q=1.0,deflate;q=0.6,identity;q=0.3",
+    "Accept": "*/*",
+    "Connection": "close",
+    "Host": "10.88.0.1:9999",
+    "Content-Length": "2006"
+  },
+  "body": {
+    "object_kind": "pipeline",
+    "object_attributes": {
+      "id": 1,
+      "iid": 1,
+      "name": null,
+      "ref": "main",
+      "ref_status_name": "unknown",
+      "tag": false,
+      "sha": "a606a53a2e6569626fb48725b9178cc413ad4fa3",
+      "before_sha": "cbaccce8578db1bdc6fa45bf6af36d32bab20e29",
+      "source": "push",
+      "status": "pending",
+      "detailed_status": "pending",
+      "stages": [
+        "test"
+      ],
+      "created_at": "2026-12-17T22:40:52.668Z",
+      "finished_at": null,
+      "duration": null,
+      "queued_duration": null,
+      "protected_ref": true,
+      "default_branch": true,
+      "variables": [],
+      "url": "http://127.0.0.1:8929/acme/team/app/-/pipelines/1",
+      "root_pipeline_id": 1
+    },
+    "merge_request": null,
+    "user": {
+      "id": 1,
+      "name": "Administrator",
+      "username": "root",
+      "avatar_url": "https://www.gravatar.com/avatar/85e1f1d5867cb2a4b0677651f31c219045149b466ca7fc941c17a4210b860e39?s=80&d=identicon",
+      "email": "[REDACTED]"
+    },
+    "project": {
+      "id": 1,
+      "name": "app",
+      "description": null,
+      "web_url": "http://127.0.0.1:8929/acme/team/app",
+      "avatar_url": null,
+      "git_ssh_url": "git@127.0.0.1:acme/team/app.git",
+      "git_http_url": "http://127.0.0.1:8929/acme/team/app.git",
+      "namespace": "team",
+      "visibility_level": 0,
+      "path_with_namespace": "acme/team/app",
+      "default_branch": "main",
+      "ci_config_path": null
+    },
+    "commit": {
+      "id": "a606a53a2e6569626fb48725b9178cc413ad4fa3",
+      "message": "ci",
+      "title": "ci",
+      "timestamp": "2026-12-17T22:40:51+00:00",
+      "url": "http://127.0.0.1:8929/acme/team/app/-/commit/a606a53a2e6569626fb48725b9178cc413ad4fa3",
+      "author": {
+        "name": "Administrator",
+        "email": "gitlab_admin_2718f6@example.com"
+      }
+    },
+    "builds": [
+      {
+        "id": 1,
+        "stage": "test",
+        "name": "test",
+        "status": "pending",
+        "created_at": "2026-12-17 22:40:52 UTC",
+        "started_at": null,
+        "finished_at": null,
+        "duration": null,
+        "queued_duration": 0.652155266,
+        "failure_reason": null,
+        "exit_code": null,
+        "when": "on_success",
+        "manual": false,
+        "allow_failure": false,
+        "user": {
+          "id": 1,
+          "name": "Administrator",
+          "username": "root",
+          "avatar_url": "https://www.gravatar.com/avatar/85e1f1d5867cb2a4b0677651f31c219045149b466ca7fc941c17a4210b860e39?s=80&d=identicon",
+          "email": "[REDACTED]"
+        },
+        "runner": null,
+        "artifacts_file": {
+          "filename": null,
+          "size": null
+        },
+        "environment": null
+      }
+    ],
+    "bridges": []
+  }
+}

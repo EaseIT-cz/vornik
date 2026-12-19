@@ -304,7 +304,16 @@ type ProviderSet struct {
 	// the tool-audit writer. Nil in Community, which ships no broker: a
 	// workflow naming the handler there gets the executor's unknown-handler
 	// outcome. Called once, when the system-handler registry is built.
-	TradingSystemHandlers func(caller OnceToolCaller, audit ToolAuditWriter) []executor.SystemHandler
+	//
+	// trading.hold_refresh (GitHub #1160) also reads the project's config
+	// and its stored orders, so the factory takes those two lookups.
+	TradingSystemHandlers func(caller OnceToolCaller, audit ToolAuditWriter, project func(id string) *registry.Project, orders TradingOrderLister) []executor.SystemHandler
+}
+
+// TradingOrderLister lists a project's stored orders
+// (persistence.TradingOrderRepository's List).
+type TradingOrderLister interface {
+	List(ctx context.Context, filter persistence.TradingOrderFilter) ([]*persistence.TradingOrder, error)
 }
 
 // OnceToolCaller makes one MCP tool call and never retries it

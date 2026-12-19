@@ -140,7 +140,7 @@ plugs in without any vornik-side change.
        --project=companion-$USER \
        --client=claude-code \
        --label=$(hostname)/$USER \
-       --workflows=companion-architectural-review,companion-test-coverage-audit,companion-doc-review,companion-data-validation,companion-research-gather,companion-report-summarize,companion-rag-ingest \
+       --workflows=companion-architectural-review,companion-test-coverage-audit,companion-doc-review,companion-contract-review,companion-data-validation,companion-research-gather,companion-report-summarize,companion-rag-ingest \
        --budget-usd=25 \
        --memory-all
    ```
@@ -323,6 +323,7 @@ this plugin, when you want to tune behaviour.
 | `companion-architectural-review` | Second-opinion on a diff or PR |
 | `companion-test-coverage-audit` | Gap analysis on touched files |
 | `companion-doc-review` | Freshness + clarity + link-rot |
+| `companion-contract-review` | A contract's legal substance, as the counterparty's lawyer would read it: the right instrument, each party's regulatory role, data flows, what they would refuse, where we over-commit. Attach the contract **and** the context (counterparty profile, proposal, your legal records). Not legal advice; it says when counsel must read it. |
 | `companion-data-validation` | Schema + anomaly checks on a dataset |
 | `companion-research-gather` | Sourced research on a topic |
 | `companion-report-summarize` | Distill long input into an exec brief |

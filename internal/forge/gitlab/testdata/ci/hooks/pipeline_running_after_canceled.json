@@ -1,0 +1,198 @@
+{
+  "headers": {
+    "Content-Type": "application/json",
+    "User-Agent": "GitLab/19.7.0",
+    "Idempotency-Key": "b38d7711-b95b-4057-ac31-be1bd50c290f",
+    "X-Gitlab-Event": "Pipeline Hook",
+    "X-Gitlab-Webhook-Uuid": "242f38fb-99a1-4a72-9700-08fbbabc6af2",
+    "X-Gitlab-Instance": "http://127.0.0.1:8929",
+    "Webhook-Timestamp": "1797623648",
+    "Webhook-Id": "b38d7711-b95b-4057-ac31-be1bd50c290f",
+    "X-Gitlab-Token": "fixture-secret",
+    "X-Gitlab-Event-Uuid": "abad65e7-31b2-4ebe-9110-3c33568282bc",
+    "Accept-Encoding": "gzip;q=1.0,deflate;q=0.6,identity;q=0.3",
+    "Accept": "*/*",
+    "Connection": "close",
+    "Host": "10.88.0.1:9999",
+    "Content-Length": "3579"
+  },
+  "raw": "{\"object_kind\":\"pipeline\",\"object_attributes\":{\"id\":3,\"iid\":3,\"name\":null,\"ref\":\"f\",\"ref_status_name\":\"fixed\",\"tag\":false,\"sha\":\"1d724a42566f9c62d95d48298871504aa0b18de3\",\"before_sha\":\"0000000000000000000000000000000000000000\",\"source\":\"api\",\"status\":\"running\",\"detailed_status\":\"running\",\"stages\":[\"test\",\"external\"],\"created_at\":\"2026-12-18T19:52:39.132Z\",\"finished_at\":\"2026-12-18T19:53:54.955Z\",\"duration\":67,\"queued_duration\":5,\"protected_ref\":false,\"default_branch\":false,\"variables\":[{\"key\":\"SLOW\",\"value\":\"1\"}],\"url\":\"http://127.0.0.1:8929/root/ci/-/pipelines/3\",\"root_pipeline_id\":3},\"merge_request\":null,\"user\":{\"id\":1,\"name\":\"Administrator\",\"username\":\"root\",\"avatar_url\":\"https://www.gravatar.com/avatar/d91077660c64d45a5549fbdcc0afc4b3f0382630c8c7d545ebe311ae6bc9b0d2?s=80&d=identicon\",\"email\":\"[REDACTED]\"},\"project\":{\"id\":1,\"name\":\"ci\",\"description\":null,\"web_url\":\"http://127.0.0.1:8929/root/ci\",\"avatar_url\":null,\"git_ssh_url\":\"git@127.0.0.1:root/ci.git\",\"git_http_url\":\"http://127.0.0.1:8929/root/ci.git\",\"namespace\":\"Administrator\",\"visibility_level\":0,\"path_with_namespace\":\"root/ci\",\"default_branch\":\"main\",\"ci_config_path\":null},\"commit\":{\"id\":\"1d724a42566f9c62d95d48298871504aa0b18de3\",\"message\":\"ci\",\"title\":\"ci\",\"timestamp\":\"2026-12-18T19:52:04+00:00\",\"url\":\"http://127.0.0.1:8929/root/ci/-/commit/1d724a42566f9c62d95d48298871504aa0b18de3\",\"author\":{\"name\":\"Administrator\",\"email\":\"gitlab_admin_20471a@example.com\"}},\"builds\":[{\"id\":6,\"stage\":\"test\",\"name\":\"pass\",\"status\":\"success\",\"created_at\":\"2026-12-18 19:52:39 UTC\",\"started_at\":\"2026-12-18 19:52:43 UTC\",\"finished_at\":\"2026-12-18 19:52:45 UTC\",\"duration\":1.487904,\"queued_duration\":3.92592,\"failure_reason\":null,\"exit_code\":null,\"when\":\"on_success\",\"manual\":false,\"allow_failure\":false,\"user\":{\"id\":1,\"name\":\"Administrator\",\"username\":\"root\",\"avatar_url\":\"https://www.gravatar.com/avatar/d91077660c64d45a5549fbdcc0afc4b3f0382630c8c7d545ebe311ae6bc9b0d2?s=80&d=identicon\",\"email\":\"[REDACTED]\"},\"runner\":{\"id\":1,\"description\":\"shell\",\"runner_type\":\"project_type\",\"active\":true,\"is_shared\":false,\"tags\":[]},\"artifacts_file\":{\"filename\":null,\"size\":null},\"environment\":null},{\"id\":7,\"stage\":\"test\",\"name\":\"sarif\",\"status\":\"success\",\"created_at\":\"2026-12-18 19:52:39 UTC\",\"started_at\":\"2026-12-18 19:52:46 UTC\",\"finished_at\":\"2026-12-18 19:52:49 UTC\",\"duration\":2.51822,\"queued_duration\":6.838021,\"failure_reason\":null,\"exit_code\":null,\"when\":\"on_success\",\"manual\":false,\"allow_failure\":false,\"user\":{\"id\":1,\"name\":\"Administrator\",\"username\":\"root\",\"avatar_url\":\"https://www.gravatar.com/avatar/d91077660c64d45a5549fbdcc0afc4b3f0382630c8c7d545ebe311ae6bc9b0d2?s=80&d=identicon\",\"email\":\"[REDACTED]\"},\"runner\":{\"id\":1,\"description\":\"shell\",\"runner_type\":\"project_type\",\"active\":true,\"is_shared\":false,\"tags\":[]},\"artifacts_file\":{\"filename\":\"sarif.zip\",\"size\":192},\"environment\":null},{\"id\":8,\"stage\":\"test\",\"name\":\"slow\",\"status\":\"canceled\",\"created_at\":\"2026-12-18 19:52:39 UTC\",\"started_at\":\"2026-12-18 19:52:49 UTC\",\"finished_at\":\"2026-12-18 19:53:53 UTC\",\"duration\":63.988194,\"queued_duration\":9.665621,\"failure_reason\":null,\"exit_code\":null,\"when\":\"on_success\",\"manual\":false,\"allow_failure\":false,\"user\":{\"id\":1,\"name\":\"Administrator\",\"username\":\"root\",\"avatar_url\":\"https://www.gravatar.com/avatar/d91077660c64d45a5549fbdcc0afc4b3f0382630c8c7d545ebe311ae6bc9b0d2?s=80&d=identicon\",\"email\":\"[REDACTED]\"},\"runner\":{\"id\":1,\"description\":\"shell\",\"runner_type\":\"project_type\",\"active\":true,\"is_shared\":false,\"tags\":[]},\"artifacts_file\":{\"filename\":null,\"size\":null},\"environment\":null}],\"bridges\":[]}",
+  "body": {
+    "object_kind": "pipeline",
+    "object_attributes": {
+      "id": 3,
+      "iid": 3,
+      "name": null,
+      "ref": "f",
+      "ref_status_name": "fixed",
+      "tag": false,
+      "sha": "1d724a42566f9c62d95d48298871504aa0b18de3",
+      "before_sha": "0000000000000000000000000000000000000000",
+      "source": "api",
+      "status": "running",
+      "detailed_status": "running",
+      "stages": [
+        "test",
+        "external"
+      ],
+      "created_at": "2026-12-18T19:52:39.132Z",
+      "finished_at": "2026-12-18T19:53:54.955Z",
+      "duration": 67,
+      "queued_duration": 5,
+      "protected_ref": false,
+      "default_branch": false,
+      "variables": [
+        {
+          "key": "SLOW",
+          "value": "1"
+        }
+      ],
+      "url": "http://127.0.0.1:8929/root/ci/-/pipelines/3",
+      "root_pipeline_id": 3
+    },
+    "merge_request": null,
+    "user": {
+      "id": 1,
+      "name": "Administrator",
+      "username": "root",
+      "avatar_url": "https://www.gravatar.com/avatar/d91077660c64d45a5549fbdcc0afc4b3f0382630c8c7d545ebe311ae6bc9b0d2?s=80&d=identicon",
+      "email": "[REDACTED]"
+    },
+    "project": {
+      "id": 1,
+      "name": "ci",
+      "description": null,
+      "web_url": "http://127.0.0.1:8929/root/ci",
+      "avatar_url": null,
+      "git_ssh_url": "git@127.0.0.1:root/ci.git",
+      "git_http_url": "http://127.0.0.1:8929/root/ci.git",
+      "namespace": "Administrator",
+      "visibility_level": 0,
+      "path_with_namespace": "root/ci",
+      "default_branch": "main",
+      "ci_config_path": null
+    },
+    "commit": {
+      "id": "1d724a42566f9c62d95d48298871504aa0b18de3",
+      "message": "ci",
+      "title": "ci",
+      "timestamp": "2026-12-18T19:52:04+00:00",
+      "url": "http://127.0.0.1:8929/root/ci/-/commit/1d724a42566f9c62d95d48298871504aa0b18de3",
+      "author": {
+        "name": "Administrator",
+        "email": "gitlab_admin_20471a@example.com"
+      }
+    },
+    "builds": [
+      {
+        "id": 6,
+        "stage": "test",
+        "name": "pass",
+        "status": "success",
+        "created_at": "2026-12-18 19:52:39 UTC",
+        "started_at": "2026-12-18 19:52:43 UTC",
+        "finished_at": "2026-12-18 19:52:45 UTC",
+        "duration": 1.487904,
+        "queued_duration": 3.92592,
+        "failure_reason": null,
+        "exit_code": null,
+        "when": "on_success",
+        "manual": false,
+        "allow_failure": false,
+        "user": {
+          "id": 1,
+          "name": "Administrator",
+          "username": "root",
+          "avatar_url": "https://www.gravatar.com/avatar/d91077660c64d45a5549fbdcc0afc4b3f0382630c8c7d545ebe311ae6bc9b0d2?s=80&d=identicon",
+          "email": "[REDACTED]"
+        },
+        "runner": {
+          "id": 1,
+          "description": "shell",
+          "runner_type": "project_type",
+          "active": true,
+          "is_shared": false,
+          "tags": []
+        },
+        "artifacts_file": {
+          "filename": null,
+          "size": null
+        },
+        "environment": null
+      },
+      {
+        "id": 7,
+        "stage": "test",
+        "name": "sarif",
+        "status": "success",
+        "created_at": "2026-12-18 19:52:39 UTC",
+        "started_at": "2026-12-18 19:52:46 UTC",
+        "finished_at": "2026-12-18 19:52:49 UTC",
+        "duration": 2.51822,
+        "queued_duration": 6.838021,
+        "failure_reason": null,
+        "exit_code": null,
+        "when": "on_success",
+        "manual": false,
+        "allow_failure": false,
+        "user": {
+          "id": 1,
+          "name": "Administrator",
+          "username": "root",
+          "avatar_url": "https://www.gravatar.com/avatar/d91077660c64d45a5549fbdcc0afc4b3f0382630c8c7d545ebe311ae6bc9b0d2?s=80&d=identicon",
+          "email": "[REDACTED]"
+        },
+        "runner": {
+          "id": 1,
+          "description": "shell",
+          "runner_type": "project_type",
+          "active": true,
+          "is_shared": false,
+          "tags": []
+        },
+        "artifacts_file": {
+          "filename": "sarif.zip",
+          "size": 192
+        },
+        "environment": null
+      },
+      {
+        "id": 8,
+        "stage": "test",
+        "name": "slow",
+        "status": "canceled",
+        "created_at": "2026-12-18 19:52:39 UTC",
+        "started_at": "2026-12-18 19:52:49 UTC",
+        "finished_at": "2026-12-18 19:53:53 UTC",
+        "duration": 63.988194,
+        "queued_duration": 9.665621,
+        "failure_reason": null,
+        "exit_code": null,
+        "when": "on_success",
+        "manual": false,
+        "allow_failure": false,
+        "user": {
+          "id": 1,
+          "name": "Administrator",
+          "username": "root",
+          "avatar_url": "https://www.gravatar.com/avatar/d91077660c64d45a5549fbdcc0afc4b3f0382630c8c7d545ebe311ae6bc9b0d2?s=80&d=identicon",
+          "email": "[REDACTED]"
+        },
+        "runner": {
+          "id": 1,
+          "description": "shell",
+          "runner_type": "project_type",
+          "active": true,
+          "is_shared": false,
+          "tags": []
+        },
+        "artifacts_file": {
+          "filename": null,
+          "size": null
+        },
+        "environment": null
+      }
+    ],
+    "bridges": []
+  }
+}

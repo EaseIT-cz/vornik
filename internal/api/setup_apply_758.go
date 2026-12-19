@@ -10,9 +10,9 @@ package api
 import (
 	"errors"
 	"net/http"
-	"os"
 
 	"vornik.io/vornik/internal/configlock"
+	"vornik.io/vornik/internal/svcunit"
 )
 
 // WithRestartRequester wires the container's restart request: it cancels the
@@ -27,11 +27,7 @@ func WithRestartRequester(fn func()) ServerOption {
 // declaration that it restarts (VORNIK_RESTART_ON_EXIT=1, beside
 // Restart=on-failure in deployments/podman/systemd/vornik.service).
 func (s *Server) supervisedRestart() bool {
-	env := s.setupEnv
-	if env == nil {
-		env = os.Getenv
-	}
-	return env("INVOCATION_ID") != "" && env("VORNIK_RESTART_ON_EXIT") == "1"
+	return svcunit.Supervised(s.setupEnv)
 }
 
 // SetupApply handles POST /api/v1/setup/apply. The checks run in the order
@@ -54,7 +50,9 @@ func (s *Server) SetupApply(w http.ResponseWriter, r *http.Request) {
 		respondError(w, code, errCode, msg)
 	}
 	if !s.supervisedRestart() {
-		refuse(http.StatusConflict, "NO_SUPERVISOR", "this daemon does not run under a supervisor that restarts it; restart it from a shell: systemctl --user restart vornik")
+		// The unit this daemon runs under, not the Community default
+		// (GitHub #1162).
+		refuse(http.StatusConflict, "NO_SUPERVISOR", "this daemon does not run under a supervisor that restarts it; restart it from a shell: "+svcunit.Detect().Restart)
 		return
 	}
 	// A daemon built without a task repository (tools, some tests) has no

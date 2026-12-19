@@ -1072,11 +1072,17 @@ func hasWebhookSignatureForPath(path string, r *http.Request) bool {
 	case path == "/api/v1/github-app/webhook":
 		return strings.TrimSpace(r.Header.Get("X-Hub-Signature-256")) != ""
 	case strings.HasPrefix(path, "/api/v1/webhooks/"):
-		// Generic ingest path accepts the daemon's own
-		// X-Vornik-Signature plus the GitHub-compat
-		// X-Hub-Signature-256 (the generic verifier handles both).
-		return strings.TrimSpace(r.Header.Get("X-Vornik-Signature")) != "" ||
-			strings.TrimSpace(r.Header.Get("X-Hub-Signature-256")) != ""
+		// Generic ingest path: every header a source's verify mode reads
+		// (the daemon's X-Vornik-Signature, GitHub's X-Hub-Signature-256,
+		// and since GitHub #1133 GitLab's Webhook-Signature and
+		// X-Gitlab-Token). The handler verifies the one its source names;
+		// a header of another mode is refused there.
+		for _, h := range []string{"X-Vornik-Signature", "X-Hub-Signature-256", "Webhook-Signature", "X-Gitlab-Token"} {
+			if strings.TrimSpace(r.Header.Get(h)) != "" {
+				return true
+			}
+		}
+		return false
 	default:
 		return false
 	}

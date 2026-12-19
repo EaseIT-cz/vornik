@@ -118,6 +118,13 @@ func (r *Renderer) planInstall(st *State, in InstallRecipeInput, rec *Recipe, va
 	if why != "" {
 		return nil, why
 	}
+	// The schedule's notify meets define_workflow's checks: push on, the
+	// project's reach, the credential name (GitHub #1150 B2a-F3).
+	if sched != nil {
+		if why := checkScheduleNotify(st, p, sched.Notify); why != "" {
+			return nil, why
+		}
+	}
 	plan.schedule = sched
 	// Classify each need against the project plus the install's earlier new
 	// entries, so the per-project checks that read the project's servers (C2

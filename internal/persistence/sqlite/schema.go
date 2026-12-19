@@ -70,7 +70,9 @@ CREATE TABLE IF NOT EXISTS executions (
     -- only set on executions that are forks of an earlier run.
     parent_execution_id    TEXT,
     forked_from_step_id    TEXT,
-    forked_prompt_override TEXT
+    forked_prompt_override TEXT,
+    -- Migration 283 (#1069; written as 276): the commit the execution's worktree started at.
+    base_commit            TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_executions_task    ON executions(task_id);
 CREATE INDEX IF NOT EXISTS idx_executions_project ON executions(project_id);
@@ -2033,6 +2035,22 @@ CREATE TABLE IF NOT EXISTS instinct_tool_error_steps (
 );
 CREATE INDEX IF NOT EXISTS idx_instinct_tool_error_steps_window
     ON instinct_tool_error_steps (project_id, role, step_id, recorded_at);
+
+-- Replay-verified lessons (#1069; Postgres migrations 283 and 284).
+CREATE TABLE IF NOT EXISTS instinct_replays (
+    instinct_id         TEXT PRIMARY KEY,
+    project_id          TEXT NOT NULL,
+    source_execution_id TEXT NOT NULL DEFAULT '',
+    source_step_id      TEXT NOT NULL DEFAULT '',
+    base_commit         TEXT NOT NULL DEFAULT '',
+    runs                TEXT NOT NULL DEFAULT '[]',
+    decision            TEXT NOT NULL CHECK (decision IN ('pending', 'admitted', 'rejected')),
+    decided_at          TEXT,
+    claimed_at          TEXT,
+    source_task_id      TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_instinct_replays_project
+    ON instinct_replays (project_id, decision);
 CREATE INDEX IF NOT EXISTS idx_instinct_applications_instinct ON instinct_applications(instinct_id, applied_at DESC);
 CREATE INDEX IF NOT EXISTS idx_instinct_applications_pending ON instinct_applications(execution_id, step_id) WHERE surface IN ('lead_recovery', 'step_retry') AND result IN ('ignored', 'auto_applied', 'withheld');
 

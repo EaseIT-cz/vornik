@@ -167,6 +167,7 @@ var knownReadOnlyMCPPrefixes = []string{"mcp__scraper__"}
 // side effect (posting to an external system).
 var outwardSystemHandlers = map[string]bool{
 	"forge.post_review":         true,
+	"forge.post_reply":          true, // GitHub #1134: answers a mention
 	"forge.open_change_request": true,
 }
 

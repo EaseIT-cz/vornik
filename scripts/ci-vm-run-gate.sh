@@ -23,12 +23,17 @@ gate() {
   git fetch -q --tags origin main gate || { echo "run-gate: git fetch failed" >> "$G/gate-$SHA.log"; return 2; }   # main: lint-strict diffs against origin/main; tags: the EULA pins
   git checkout -q -f --detach "$SHA" || { echo "run-gate: checkout of $SHA failed" >> "$G/gate-$SHA.log"; return 2; }
   [ -z "$(git status --porcelain)" ] || { echo "run-gate: dirty worktree" | tee -a "$G/gate-$SHA.log"; return 2; }
+  # The password is read by the child shell, never put on an argument list:
+  # argv is readable in /proc by every process on the host (GitHub #1150
+  # F2-F1). XDG_RUNTIME_DIR is the running user's (F2-F3).
+  # shellcheck disable=SC2016 # the child shell expands $1, not this one
   env -i HOME=/home/e2e USER=e2e LOGNAME=e2e LANG=C.UTF-8 \
     PATH=/home/e2e/go/bin:/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin \
-    XDG_RUNTIME_DIR=/run/user/1001 GOTOOLCHAIN=go1.26.11 \
+    XDG_RUNTIME_DIR="/run/user/$(id -u)" GOTOOLCHAIN=go1.26.11 \
     TMPDIR="$G/tmp" GOTMPDIR="$G/tmp" GATE_STAMP_DIR="$G/stamps" \
-    POSTGRES_HOST=127.0.0.1 POSTGRES_PORT=55432 POSTGRES_USER=vornik_it POSTGRES_PASSWORD="$(cat "$G/pg-password")" \
-    CE_PARITY_SKIP=1 bash scripts/gate-stamp.sh run > "$G/gate-$SHA.log" 2>&1
+    POSTGRES_HOST=127.0.0.1 POSTGRES_PORT=55432 POSTGRES_USER=vornik_it \
+    CE_PARITY_SKIP=1 bash -c 'POSTGRES_PASSWORD="$(cat "$1")" && export POSTGRES_PASSWORD && exec bash scripts/gate-stamp.sh run' _ "$G/pg-password" \
+    > "$G/gate-$SHA.log" 2>&1
 }
 gate 9>&-
 rc=$?

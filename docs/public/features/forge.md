@@ -1,11 +1,11 @@
 ---
 sources:
     - path: internal/forge/forge.go
-      sha256: db90c7afc4e5000556cc76d4a729a029b3199f03b9e7f2049cee7a95cc15a5bd
+      sha256: 1b23ca17aa7f0355b9616381c569163420d16310cd5ac9f41ddd31e41640e683
     - path: internal/forge/github/github.go
-      sha256: 466960e1c2eaeb34a2f9460c6b215fbae8cf095e5571099f751d78742c9088b8
+      sha256: c00e1e6dad37687ff9fa16e7f6967d6517a54d2b08758f29d63335101d2aa9ba
     - path: internal/forge/issues.go
-      sha256: cb9a50b1c7b0df556123367346b328a07faa8d898561b6c5e7a3cb308a5b4239
+      sha256: c9634997299ab29eed07e04aeed825f7a955b0ded855b5306249368a8ced0a05
     - path: internal/forge/github/issues.go
       sha256: de0e2d4a4c6af6903b95b32ade48f709cfca0789d6390f89a308f68c7f3ad285
     - path: internal/api/forge_issues.go
@@ -477,10 +477,11 @@ not *start* a review on its own.
 - Automated PRs are always **drafts** — promotion to ready is a human action.
 - Re-running a flow is idempotent: it matches the deterministic branch name and
   only short-circuits on an *open* PR (a closed or merged one yields a fresh PR).
-- Provider support is GitHub today; the provider interface is built to be
-  provider-neutral. Per-installation rate-limit buckets and PR inline
-  (per-line) review comments are not yet implemented — reviews are posted at the
-  PR level.
+- Providers: GitHub, and GitLab with the gaps [Forge on GitLab](gitlab.md)
+  lists. On GitHub, calls are paced per installation (a rate-limited answer
+  holds every call until the wait GitHub asked for, and writes are spaced a
+  second apart), and a review's line comments are posted on the diff lines,
+  falling back to the review body when GitHub refuses them.
 
 ## Issue triage through the App
 

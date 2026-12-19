@@ -43,14 +43,14 @@ func verifyTradingSeries(ctx context.Context, d Deps) PrereqResult {
 			Remediation: "check the trading snapshot repository / DB connectivity",
 		}
 	}
-	ledger := ledgerSummary(rep)
+	ledger := ledgerSummary(rep) + sleeveSummary(rep)
 	if len(findings) == 0 {
 		return PrereqResult{OK: true, Detail: "trading series healthy (no anomalies); " + ledger}
 	}
 	return PrereqResult{
 		OK:          false,
 		Detail:      summarizeFindings(findings) + "; " + ledger,
-		Remediation: "inspect the equity sampler (5-min cadence, leader-gated) and the broker connection; a stale or gappy series usually means the sampler or IB Gateway was down. out_of_bounds / non_monotonic indicate a data-integrity bug worth a closer look. ledger_divergence: the fill ledger disagrees with the broker's holdings; historical gaps are repaired by https://docs.vornik.io (operator-gated).",
+		Remediation: "inspect the equity sampler (5-min cadence, leader-gated) and the broker connection; a stale or gappy series usually means the sampler or IB Gateway was down. out_of_bounds / non_monotonic indicate a data-integrity bug worth a closer look. ledger_divergence: the fill ledger disagrees with the broker's holdings; historical gaps are repaired by https://docs.vornik.io (operator-gated). sleeve_orphan: the account holds a symbol no sleeve's allowed_symbols lists, so no project can trade it; put it back in a list (https://docs.vornik.io §3).",
 	}
 }
 
@@ -63,6 +63,19 @@ func ledgerSummary(rep TradingSeriesReport) string {
 	s := fmt.Sprintf("ledger compared %d symbols in %d projects", rep.LedgerSymbols, rep.LedgerProjects)
 	if len(rep.LedgerSkipped) > 0 {
 		s += "; not compared: " + strings.Join(rep.LedgerSkipped, ", ")
+	}
+	return s
+}
+
+// sleeveSummary states what the sleeve orphan pass examined (#1160), or
+// nothing when no account has a sleeve.
+func sleeveSummary(rep TradingSeriesReport) string {
+	if rep.SleeveAccounts == 0 && len(rep.SleeveSkipped) == 0 {
+		return ""
+	}
+	s := fmt.Sprintf("; sleeves: %d held symbols checked in %d accounts", rep.SleeveSymbols, rep.SleeveAccounts)
+	if len(rep.SleeveSkipped) > 0 {
+		s += "; not checked: " + strings.Join(rep.SleeveSkipped, ", ")
 	}
 	return s
 }

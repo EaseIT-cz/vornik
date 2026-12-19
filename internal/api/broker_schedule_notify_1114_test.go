@@ -165,3 +165,23 @@ func TestFireScheduledBroker1114_NeverLogsTheTokenValue(t *testing.T) {
 		}
 	}
 }
+
+// GitHub #1150 B1-F3 (found at review, the 2026.12.4 audit): every refusal
+// branch logged the notify URL, so a secret in its query or path reached the
+// daemon log. It logs the host only.
+func TestFireScheduledBroker1150_RefusalLogsTheHostOnly(t *testing.T) {
+	var buf bytes.Buffer
+	reg := scheduledNotifyRegistry(t, "http://10.1.2.3/hook/PATHSECRET?token=QUERYSECRET", true)
+	srv, keys, _ := newScheduleServer(t, reg)
+	srv.logger = zerolog.New(&buf)
+	srv.companionPushConfigs = &memPushConfigs1114{}
+	srv.scheduleSecrets = func() mcpauth.SecretSource { return mapSecrets1114{} }
+	require.NoError(t, keys.Create(context.Background(), &persistence.APIKey{ID: "akey-h", ProjectID: "hermes--home", Name: "hermes",
+		KeyHash: "h", KeyPrefix: "sk-vornik-hermes", ClientKind: "hermes", CreatedAt: time.Now(), AgentAdmin: true, AgentNamespace: "hermes"}))
+	_, err := srv.FireScheduledBroker(context.Background(), "hermes--fin--digest", "sched:refused")
+	require.NoError(t, err)
+	require.Contains(t, buf.String(), "url_refused", "the refusal is logged")
+	require.Contains(t, buf.String(), "10.1.2.3", "the host is named")
+	require.NotContains(t, buf.String(), "QUERYSECRET")
+	require.NotContains(t, buf.String(), "PATHSECRET")
+}

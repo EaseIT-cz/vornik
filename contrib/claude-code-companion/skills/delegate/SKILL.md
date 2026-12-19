@@ -66,6 +66,12 @@ them and follow the rest.
    `max_age_seconds` (up to 900) to `delegate` to reuse that answer; omit it
    when the user wants a fresh read or just changed a connection or
    credential.
+9. **Send a contract to `companion-contract-review`, not a doc review.**
+   When the user wants a contract, agreement, NDA, DPA or terms checked and
+   `catalog` lists `companion-contract-review`, attach the contract and its
+   context (the counterparty's profile, the proposal, the user's own legal
+   records) and delegate it there. A doc review checks wording only. Pass
+   on what the review says about human counsel: it is not legal advice.
 <!-- vornik-guidance:end -->
 
 # When to reach for vornik
@@ -221,7 +227,8 @@ before delegating. Do not infer a capability from a workflow's name.
 |---|---|
 | `companion-architectural-review` | A diff/PR (paste it **inline** in the prompt) or a **document/file** (attach via `/upload` — see the files rule below). v1.1.0+ reviews the staged input as its source of truth and will NOT review project memory, so a doc review with no attached file returns "no reviewable content". |
 | `companion-test-coverage-audit` | Find untested symbols in touched files |
-| `companion-doc-review` | Freshness, clarity, link rot, doc/code drift |
+| `companion-doc-review` | Freshness, clarity, link rot, doc/code drift. Not for contracts: use `companion-contract-review` |
+| `companion-contract-review` | A contract's legal substance, as the counterparty's lawyer would read it: the right instrument, each party's regulatory role, data flows, what they would refuse, where we over-commit. Attach the contract **and** the context (counterparty profile, proposal, your legal records). Not legal advice; it says when counsel must read it. |
 | `companion-data-validation` | Schema + anomaly checks on a dataset |
 | `companion-research-gather` | Sourced research on a topic |
 | `companion-report-summarize` | Distill long input into an exec brief |

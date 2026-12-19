@@ -199,6 +199,15 @@ func matchLearned(in *persistence.Instinct, class, role, workflow string) (learn
 // matches the failure, carries fix text (distilled), is not a retry-resolved
 // lesson, and is candidate, active or promoted. Nil when none qualifies.
 func ExplorationLessonForWorkflow(ctx context.Context, repo LearnedRemediationLister, class, project, role, workflow string) (*persistence.Instinct, error) {
+	return ExplorationLessonAmong(ctx, repo, class, project, role, workflow, nil)
+}
+
+// ExplorationLessonAmong is ExplorationLessonForWorkflow restricted to the
+// lessons allow accepts (nil accepts all). With replay-verified lessons on,
+// allow is the project's admitted set, applied before the highest-confidence
+// lesson is chosen, so an unadmitted lesson cannot hide an admitted one
+// (#1069 §2.3).
+func ExplorationLessonAmong(ctx context.Context, repo LearnedRemediationLister, class, project, role, workflow string, allow func(id string) bool) (*persistence.Instinct, error) {
 	if repo == nil || class == "" || project == "" {
 		return nil, nil
 	}
@@ -212,10 +221,13 @@ func ExplorationLessonForWorkflow(ctx context.Context, repo LearnedRemediationLi
 			return nil, err
 		}
 		for _, in := range rows {
-			if in == nil || in.DistillModel == "" || persistence.IsRetryResolvedAction(in.Action) {
+			if !explorationEligible(in) {
 				continue
 			}
 			if _, ok := matchLearned(in, class, role, workflow); !ok {
+				continue
+			}
+			if allow != nil && !allow(in.ID) {
 				continue
 			}
 			if best == nil || in.Confidence > best.Confidence || (in.Confidence == best.Confidence && in.ID < best.ID) {
@@ -224,4 +236,58 @@ func ExplorationLessonForWorkflow(ctx context.Context, repo LearnedRemediationLi
 		}
 	}
 	return best, nil
+}
+
+// explorationEligible is the one definition of a lesson retry exploration
+// may show and replay verification may judge: a distilled recovery lesson
+// with fix text that is not a retry-resolved lesson.
+func explorationEligible(in *persistence.Instinct) bool {
+	return in != nil && in.DistillModel != "" && !persistence.IsRetryResolvedAction(in.Action)
+}
+
+// ExplorationCandidate is an eligible lesson with its trigger's error class
+// and role, for replay verification (#1069 §2.2 step 1).
+type ExplorationCandidate struct {
+	Instinct   *persistence.Instinct
+	ErrorClass string
+	Role       string
+}
+
+// ExplorationCandidates lists a project's eligible lessons (candidate,
+// active or promoted), oldest first, each with its trigger's class and role.
+// A lesson whose trigger names no error class is skipped.
+func ExplorationCandidates(ctx context.Context, repo LearnedRemediationLister, project string) ([]ExplorationCandidate, error) {
+	if repo == nil || project == "" {
+		return nil, nil
+	}
+	domain := persistence.InstinctDomainRecovery
+	pid := project
+	var out []ExplorationCandidate
+	for _, status := range []string{persistence.InstinctStatusCandidate, persistence.InstinctStatusActive, persistence.InstinctStatusPromoted} {
+		st := status
+		rows, err := repo.List(ctx, persistence.InstinctFilter{ProjectID: &pid, Domain: &domain, Status: &st, PageSize: 200})
+		if err != nil {
+			return nil, err
+		}
+		for _, in := range rows {
+			if !explorationEligible(in) {
+				continue
+			}
+			tr := learnedTrigger{}
+			if len(in.Trigger) > 0 {
+				_ = json.Unmarshal(in.Trigger, &tr)
+			}
+			if tr.ErrorClass == "" {
+				continue
+			}
+			out = append(out, ExplorationCandidate{Instinct: in, ErrorClass: tr.ErrorClass, Role: tr.Role})
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if !out[i].Instinct.CreatedAt.Equal(out[j].Instinct.CreatedAt) {
+			return out[i].Instinct.CreatedAt.Before(out[j].Instinct.CreatedAt)
+		}
+		return out[i].Instinct.ID < out[j].Instinct.ID
+	})
+	return out, nil
 }

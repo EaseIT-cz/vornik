@@ -119,6 +119,7 @@ var TableCensus = map[string]TableCensusEntry{
 	"instinct_applications":            {OwnerData, ""},
 	"instinct_tool_error_steps":        {OwnerData, ""}, // GitHub #1062 B item 2
 	"instinct_evidence":                {OwnerData, ""},
+	"instinct_replays":                 {OwnerData, ""}, // GitHub #1069: one judgment per lesson; no secret
 	"instinct_lift":                    {OwnerData, ""},
 	"instincts":                        {OwnerData, ""},
 	"intent_verdicts":                  {OwnerData, ""},

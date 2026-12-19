@@ -742,6 +742,21 @@ webhooks:
       secret: topsecret
       event_id_path: id
       task_type_template: "GitHub issue: ${issue.title}"
+    - name: gitlab
+      secret: glsecret
+      verify: gitlab_token
+      event_id_path: id
+    - name: gl-replies
+      secret: glsecret
+      verify: gitlab_token
+      reply_workflow_id: wf-1
+    - name: gitlab-scoped
+      secret: glsecret
+      verify: gitlab_token
+      repos: [other/group/project]
+    - name: gitlab-signed
+      secret: whsec_SZqR7b7yW9s08C7d2IHbYHGaakkf2zpzFSw1T8Aq4xI=
+      verify: standard_webhooks
 `), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(root, "swarms", "swarm.md"), []byte(`---
 swarmId: swarm-1

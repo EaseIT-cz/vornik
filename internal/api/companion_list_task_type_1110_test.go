@@ -147,3 +147,25 @@ func TestCompanionList1110_UnfilteredRowsCarryTaskType(t *testing.T) {
 		assert.Nil(t, r.TaskType, "%s: no string taskType renders null", r.TaskID)
 	}
 }
+
+// GitHub #1150 A1a-F1a (found at review, the 2026.12.4 audit): the schema's
+// maxLength counts characters, the handler counted bytes, so a 200-character
+// task_type of two-byte letters was refused though the schema admits it.
+// The schema also says limit is ignored with task_type (A1a-F9).
+func TestCompanionList1150_TaskTypeLengthIsCharacters(t *testing.T) {
+	srv, keyRepo, taskRepo := newCompanionMCPServer(t)
+	raw, _ := seedCompanionKey(t, keyRepo, "alpha", nil)
+	taskRepo.ListFunc = func(context.Context, persistence.TaskFilter) ([]*persistence.Task, error) { return nil, nil }
+	text, isErr := cmcpCallTool(t, srv, raw, "list", map[string]any{"task_type": strings.Repeat("é", 200)})
+	require.False(t, isErr, "200 characters (400 bytes) are within the schema's maxLength: %s", text)
+	text, isErr = cmcpCallTool(t, srv, raw, "list", map[string]any{"task_type": strings.Repeat("é", 201)})
+	require.True(t, isErr)
+	assert.Contains(t, text, "longer than 200 characters")
+
+	for _, tool := range companionToolDefs() {
+		if tool.Name == "list" {
+			limit := tool.InputSchema["properties"].(map[string]any)["limit"].(map[string]any)
+			assert.Contains(t, limit["description"], "ignored with task_type")
+		}
+	}
+}

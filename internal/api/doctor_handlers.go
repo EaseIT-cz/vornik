@@ -348,6 +348,8 @@ type DoctorHandlers struct {
 	brokerActions persistence.BrokerActionRepository
 	// companionSubs and companionSubRequests back companion_subscriptions
 	// (GitHub #1115 stage 3).
+	// abandonedPushes backs companion_push_abandoned (GitHub #1149).
+	abandonedPushes      persistence.AbandonedPushLister
 	companionSubs        persistence.CompanionSubscriptionRepository
 	companionSubRequests persistence.ApproverDeviceRepository
 	// brokerTargets backs broker_audit_channel (trading-broker-design.md,
@@ -792,6 +794,7 @@ func (h *DoctorHandlers) RunReportReadOnly(ctx context.Context) DoctorReport {
 	report.Checks = append(report.Checks, h.checkProvenanceClone())
 	report.Checks = append(report.Checks, h.checkStuckBrokerActions(ctx))
 	report.Checks = append(report.Checks, h.checkCompanionSubscriptions(ctx))
+	report.Checks = append(report.Checks, h.checkCompanionPushAbandoned(ctx))
 	report.Checks = append(report.Checks, h.checkBrokerAuditChannel(ctx))
 	report.Checks = append(report.Checks, h.checkMCPProjectConnections())
 	report.Checks = append(report.Checks, h.checkMCPCallFailures(time.Now()))
@@ -925,6 +928,7 @@ func (h *DoctorHandlers) RunDoctor(w http.ResponseWriter, r *http.Request) {
 	report.Checks = append(report.Checks, h.checkProvenanceClone())
 	report.Checks = append(report.Checks, h.checkStuckBrokerActions(ctx))
 	report.Checks = append(report.Checks, h.checkCompanionSubscriptions(ctx))
+	report.Checks = append(report.Checks, h.checkCompanionPushAbandoned(ctx))
 	report.Checks = append(report.Checks, h.checkBrokerAuditChannel(ctx))
 	report.Checks = append(report.Checks, h.checkMCPProjectConnections())
 	report.Checks = append(report.Checks, h.checkMCPCallFailures(time.Now()))

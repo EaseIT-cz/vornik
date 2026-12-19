@@ -1,7 +1,7 @@
 ---
 sources:
     - path: docs/release-notes
-      sha256: 27ebbe9b8f1b211e86e02e2e746d58204d00d72ff5879a853e1a386c918d353d
+      sha256: 3b8b21b48f375c2854368b785af4f5c55e78915fc32eac929a3056d8d6a3868c
 ---
 # Release Notes
 
@@ -16,6 +16,43 @@ behavior changes, and notable fixes. Internal-only changes are omitted.
     new behavior; those are called out below.
 
 ---
+
+## 2026.12.5 — Cifa
+
+A hosted install can now be finished from a browser alone: the admin console is on by default, and setup restarts Vornik itself instead of asking for a shell command. The ChatGPT connector signs in again. Vornik reviews GitLab merge requests and records their pipelines. Your companion can review a contract for its legal substance.
+
+**Before upgrading:** the admin console turns on unless your config says `admin.enabled: false`. One migration backfills a column on the memory table: run the upgrade in a quiet window. A companion key minted with a `--workflows` list cannot use the new contract review until you mint one that lists it.
+
+### Upgrade requirements
+
+- **The admin console is on by default.** An install whose config never set `admin.enabled` serves `/ui/admin/` to administrators after the upgrade; before, it answered 404. To keep it off, set `admin.enabled: false` before restarting.
+- **The packaged systemd units set `VORNIK_RESTART_ON_EXIT=1`,** so setup can restart Vornik itself. An install running a copied or edited unit keeps its copy: add the line, or a drop-in that sets it, or setup keeps asking for a manual restart.
+- **Migration 282 backfills `project_memory_chunks.author_key_id` in one pass.** On one production database that touched 34,488 of 322,892 chunks in a 493 MB table. Migrations 283 and 284 are additive.
+- **Contract review needs a key that lists it.** A companion key minted with a `--workflows` list cannot use `companion-contract-review` until you mint a key that lists it, or one without `--workflows`. Existing companion projects need the workflow and its `contract-reviewer` role added; projects created from the companion template after the upgrade have both.
+
+### The name
+
+**Cifa,** a sixth release under the name, added after 2026.12.4 was announced as the last of 2026. CIFA is *Calculatorul Institutului de Fizică Atomică*, the computer of the Institute of Atomic Physics at Măgurele, near Bucharest; CIFA-1, commissioned in April 1957, was Romania's first electronic computer. It had about 1,500 vacuum tubes, a 512-word magnetic-drum memory and 16 instructions. Its builders kept a small machine running for real work; this release keeps a hosted install working for an administrator who has only a browser.
+
+### New features
+
+- **GitLab merge requests and pipelines.** Vornik reviews GitLab merge requests (findings as discussions on the diff lines, approvals, comment commands, replies in the thread), turns labelled issues into merge requests, and records pipeline outcomes. A finished pipeline is read back from GitLab before it is recorded, so a retried one never leaves a stale result, and Vornik's verdict appears as a commit status. Works with gitlab.com and self-managed GitLab; measured against GitLab CE 19.7.0. See [Forge on GitLab](../features/gitlab.md).
+- **Setup restarts Vornik itself.** Under the Enterprise system unit, applying setup restarts the daemon instead of telling you to run `systemctl --user restart vornik`, a command that was wrong for a system service and impossible without a shell. The console's restart banner offers a restart button where the daemon is supervised, and otherwise names the command for the unit it actually runs under.
+- **Who wrote a memory.** Every memory records the key that saved it, or the key whose workflow wrote it, and the memory tools show that key's current name and filter by it. Only the key's id is stored, so renaming or deleting a key changes or removes the name everywhere; `companion.author_attribution: false` turns it off. Contributed by @veaceslav-mindru.
+- **Lessons proved by replay (Enterprise).** Turn on `instinct.admission.replay_verified` and an instinct lesson reaches agents only after replays prove it: the failed task runs twice with the lesson and twice with a placebo, from the code it started on, and the lesson is admitted when both runs with it pass the tests and neither run without it does. It is off by default.
+- **Contract review for companions.** `companion-contract-review` reads a contract the way the counterparty's lawyer would: is it the right instrument; each party's regulatory role (GDPR controller, processor or sub-processor, sector secrecy); whether the data flows, places of processing and sub-processors match what it promises; what the other side would refuse; where you over-commit; and where it contradicts your own legal records. Attach the contract and its context. It has no network access, the contract goes to the model of your `complex` tier, and the review is not stored in project memory. It is not legal advice, and it says when a lawyer must read the contract. Every connected agent is told to send a contract here rather than to a document review. On a non-disclosure agreement that five document reviews had passed, it found six of the seven problems the counterparty's lawyer raised, and the seventh in part.
+
+### Fixes
+
+- **The ChatGPT connector signs in again.** ChatGPT now describes itself as preferring `private_key_jwt` while still supporting `none`, and Vornik refused it as a confidential client. A client that supports `none` is now accepted and signs in as a public client with PKCE, as before; one that supports only confidential methods is still refused. Checked by hand with the ChatGPT website on 2026-12-18.
+- **The admin console is reachable on a fresh install.** `/ui/admin/`, the control plane and the agents page answered 404 until `admin.enabled` was set by hand, so a hosted administrator could not connect an agent.
+- **A failed database migration stops the daemon from starting.** On PostgreSQL a migration that failed, or a database newer than the binary, was logged as a warning and the daemon served on the old schema. It now exits with the error, as on SQLite, and the service manager restarts it, so a passing problem heals and a lasting one is in the journal.
+- **Cleanups that need no setting run on every install.** With `retention.enabled` off (the default) nothing was pruned, including stored push targets with their bearer tokens and companion events. Expired sessions and keys, used pairing and sign-in codes, settled push targets and companion events older than 7 days are now removed whatever that setting says; it still governs everything else.
+- **A push given up stays given up.** A webhook that failed 10 times was tried 10 more times after every restart, for up to 7 days. The give-up is now recorded; the task's next state is still pushed, and `vornikctl doctor` names what was given up.
+- **`vornikctl migrate-ce` takes an inventory first,** carries everything Community runs on, and refuses on a gap instead of stopping part-way.
+- **Stored errors are quoted, and owner links containing `/` or `\` are refused** (Community code-scanning alerts 213 and 217 to 219).
+
+**Known issues.** Two crossing push deliveries for one merge request can leave the review that is running reading the older head. A task that resumes and waits again within 30 seconds, without a new question, does not get the second push. Rotating an agent admin key while its event subscription waits for approval leaves the subscription pending; unsubscribe and subscribe again.
 
 ## 2026.12.4 — Cifa
 
@@ -38,7 +75,7 @@ Your assistant now hears from Vornik when something needs it: a task that asks a
 
 ### The name
 
-**Cifa,** the fifth and last release under the name, closing 2026. CIFA is *Calculatorul Institutului de Fizică Atomică*, the computer of the Institute of Atomic Physics at Măgurele, near Bucharest; CIFA-1, commissioned in April 1957, was Romania's first electronic computer. It had about 1,500 vacuum tubes, a 512-word magnetic-drum memory, 31-bit words and 16 instructions, and it managed about 50 operations a second. It ran about two hours a day for some two years, then was scrapped; nothing of it survives. Its builders made a small machine do real work, which is what this release's benchmark asks of a small model on one graphics card.
+**Cifa,** the fifth release under the name. CIFA is *Calculatorul Institutului de Fizică Atomică*, the computer of the Institute of Atomic Physics at Măgurele, near Bucharest; CIFA-1, commissioned in April 1957, was Romania's first electronic computer. It had about 1,500 vacuum tubes, a 512-word magnetic-drum memory, 31-bit words and 16 instructions, and it managed about 50 operations a second. It ran about two hours a day for some two years, then was scrapped; nothing of it survives. Its builders made a small machine do real work, which is what this release's benchmark asks of a small model on one graphics card.
 
 ### New features
 

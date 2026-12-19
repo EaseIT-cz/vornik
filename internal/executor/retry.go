@@ -331,6 +331,13 @@ func (e *Executor) executeAgentStepWithFallback(
 	opts *agentInputOpts,
 	roleConfig *registry.SwarmRole,
 ) (string, []byte, error) {
+	// A lesson replay's lesson, when its step starts, appended to the step
+	// prompt as the rerun surface below appends its lesson (#1069 §2.2).
+	if lesson := replayLesson(task, stepID); lesson != "" && opts != nil {
+		withLesson := *opts
+		withLesson.StepPrompt += lesson
+		opts = &withLesson
+	}
 	// Retry exploration's rerun surface (GitHub #1062 A): on a task's later
 	// attempt, a step whose newest outcome in the previous execution failed
 	// gets the lesson for that failure. Recorded before the step runs.

@@ -33,8 +33,22 @@ type Config struct {
 	MentionHandle string
 
 	GitHub GitHubConfig
-	// GitLab GitLabConfig // future sibling
-	// Gitea  GiteaConfig  // future sibling
+	GitLab GitLabConfig
+}
+
+// GitLabConfig is a GitLab project's connection (forge-provider-design.md
+// §10.2). The token is read by name from the daemon's secrets at each call,
+// so a rotated token applies without a restart.
+type GitLabConfig struct {
+	// BaseURL is the instance, without a trailing slash; the API is at
+	// BaseURL + "/api/v4".
+	BaseURL string
+	// TokenEnv names the variable holding a project or group access token
+	// (scopes api, write_repository).
+	TokenEnv string
+	// AllowedCIDRs lets the client reach a self-managed instance on a
+	// private address; every other private address stays refused.
+	AllowedCIDRs []string
 }
 
 // GitHubConfig carries the GitHub App credentials. The private key is read from
@@ -83,6 +97,34 @@ func New(cfg Config) (ForgeProvider, error) {
 	}
 	return c(cfg)
 }
+
+// builtProviders are the providers this source tree implements (GitHub
+// #1133, forge-provider-design.md §10.1.4). Project validation reads this
+// list rather than the registry, because the registry is filled by the
+// provider packages' init() and vornikctl validates projects without
+// importing them; TestBuiltProvidersAreRegistered (internal/service) holds
+// the two equal in the daemon.
+var builtProviders = []string{ProviderGitHub, ProviderGitLab}
+
+// Built reports whether name is a provider this binary implements.
+func Built(name string) bool {
+	for _, p := range builtProviders {
+		if p == strings.TrimSpace(name) {
+			return true
+		}
+	}
+	return false
+}
+
+// BuiltProviders returns the implemented provider names, sorted.
+func BuiltProviders() []string {
+	out := append([]string(nil), builtProviders...)
+	sort.Strings(out)
+	return out
+}
+
+// Known returns the registered provider names, sorted.
+func Known() []string { return known() }
 
 // known returns the registered provider names, sorted, for error messages.
 func known() []string {

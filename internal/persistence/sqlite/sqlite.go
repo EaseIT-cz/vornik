@@ -307,6 +307,12 @@ var sqliteAdditiveColumns = []additiveColumn{
 	// its workflow. Nullable; SQLite cannot add a CHECK with ALTER, so an
 	// upgraded database relies on the writer, which writes only the two values.
 	{"execution_step_outcomes", "test_verdict", `TEXT`},
+	{"executions", "base_commit", `TEXT`},
+	// Migration 284 (#1069; written as 277): a SQLite database created before it gains the
+	// claim columns. Its decision CHECK cannot be widened in place, but no
+	// such database was released: the table exists on an unmerged branch.
+	{"instinct_replays", "claimed_at", `TEXT`},
+	{"instinct_replays", "source_task_id", `TEXT NOT NULL DEFAULT ''`},
 	{"execution_step_outcomes", "workflow_id", `TEXT`},
 	// Postgres migration 180 — which BODY of a skill an execution ran with
 	// (LLD 2026-09-08-execution-ratings-approval-paths-design §4). NULLABLE on
@@ -399,7 +405,7 @@ var sqliteAdditiveColumns = []additiveColumn{
 	{"api_keys", "agent_admin", `INTEGER NOT NULL DEFAULT 0`},
 	{"api_keys", "agent_namespace", `TEXT NOT NULL DEFAULT ''`},
 	{"api_keys", "allowed_tools", `TEXT`},                // migration 277, #1112
-	{"api_keys", "remember_default_ttl_days", `INTEGER`}, // migration 278, #1109
+	{"api_keys", "remember_default_ttl_days", `INTEGER`}, // migration 280, #1109
 	// Postgres migration 209 — a permanently failed approved change.
 	{"agent_approval_requests", "apply_error", `TEXT`},
 	// Postgres migration 255 (GitHub #806): a dismissed or retried failed apply.

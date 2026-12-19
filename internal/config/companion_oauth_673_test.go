@@ -129,3 +129,20 @@ func TestCompanionOAuthRedirectPresets_HomeAssistant_1111(t *testing.T) {
 		t.Fatalf("home-assistant must be a known preset: %v", err)
 	}
 }
+
+func TestCompanionAuthorAttributionDefaultsOn(t *testing.T) {
+	var c CompanionConfig
+	if !c.AuthorAttributionEnabled() {
+		t.Fatal("unset must mean on")
+	}
+	off := false
+	c.AuthorAttribution = &off
+	if c.AuthorAttributionEnabled() {
+		t.Fatal("false must mean off")
+	}
+	on := true
+	c.AuthorAttribution = &on
+	if !c.AuthorAttributionEnabled() {
+		t.Fatal("true must mean on")
+	}
+}

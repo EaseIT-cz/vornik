@@ -156,7 +156,7 @@ func TestMemoryCompanionAdapter_NilGuardsReturnEmpty(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, recall)
 
-	recent, err := a.RecentMemory(ctx, "proj", 10, "", false, false, "", "")
+	recent, err := a.RecentMemory(ctx, "proj", 10, "", false, false, "", "", "")
 	require.NoError(t, err)
 	assert.Nil(t, recent)
 
@@ -189,3 +189,34 @@ func (statslessEmbedCache) EvictAll(_ context.Context, _ string) error { return 
 
 func (*stubEmbedCache) Evict(_ context.Context, _, _ string) error { return nil }
 func (*stubEmbedCache) EvictAll(_ context.Context, _ string) error { return nil }
+
+type fakeAuthorReader struct {
+	authors map[string]memory.ChunkAuthor
+	err     error
+}
+
+func (f fakeAuthorReader) ChunkAuthors(_ context.Context, _ string, _ []string) (map[string]memory.ChunkAuthor, error) {
+	return f.authors, f.err
+}
+
+// Author attribution (migration 282; #1081): hits carry their authorship,
+// a workflow chunk as requested_by; a failed lookup leaves them unattributed
+// rather than failing the search.
+func TestLabelHitsAuthor_1081(t *testing.T) {
+	hits := []api.MemorySearchResult{{ChunkID: "c1"}, {ChunkID: "c2"}, {ChunkID: "c3"}}
+	labelHitsAuthor(context.Background(), fakeAuthorReader{authors: map[string]memory.ChunkAuthor{
+		"c1": {KeyID: "akey_a", Name: "alice"},
+		"c2": {KeyID: "akey_b", Name: "bob", Requested: true},
+	}}, "p", hits)
+	if hits[0].Authorship != (api.Authorship{Author: "alice", AuthorID: "akey_a"}) ||
+		hits[1].Authorship != (api.Authorship{RequestedBy: "bob", RequestedByID: "akey_b"}) ||
+		hits[2].Authorship != (api.Authorship{}) {
+		t.Fatalf("hits: %+v", hits)
+	}
+	failing := []api.MemorySearchResult{{ChunkID: "c1"}}
+	labelHitsAuthor(context.Background(), fakeAuthorReader{err: errors.New("db down")}, "p", failing)
+	if failing[0].Authorship != (api.Authorship{}) {
+		t.Fatalf("a lookup failure must leave the hit unattributed: %+v", failing)
+	}
+	labelHitsAuthor(context.Background(), nil, "p", hits) // nil reader is a no-op
+}

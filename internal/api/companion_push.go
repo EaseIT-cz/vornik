@@ -6,6 +6,8 @@ import (
 	"net/netip"
 	"strings"
 
+	"vornik.io/vornik/internal/httpx/urlhost"
+
 	"vornik.io/vornik/internal/companionpush"
 	"vornik.io/vornik/internal/mcpauth"
 	"vornik.io/vornik/internal/persistence"
@@ -79,7 +81,9 @@ func (s *Server) registerSchedulePush(ctx context.Context, taskID string, projec
 	if n == nil {
 		return
 	}
-	log := s.logger.Warn().Str("task_id", taskID).Str("url", n.URL)
+	// The host only: a notify URL can carry a secret in its path or query
+	// (GitHub #1150 B1-F3).
+	log := s.logger.Warn().Str("task_id", taskID).Str("host", urlhost.Of(n.URL))
 	if s.companionPushConfigs == nil {
 		log.Str("class", "push_off").Msg("schedule push: this daemon does not push; the run is not pushed")
 		return

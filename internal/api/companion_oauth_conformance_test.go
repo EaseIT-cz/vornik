@@ -45,15 +45,25 @@ type conformanceProfile struct {
 	preset   string   // the redirect_presets entry the app needs (LLD 25 F11)
 	byHand   bool     // the operator registers its client once, by hand (GitHub #1111)
 	secret   bool     // sends a client_secret at the token step, which Vornik ignores (GitHub #1111)
-	protocol string   // the MCP protocol version it asks for
-	want     string   // the version Vornik answers (F5.5)
+	// docAuth is the auth-method part of the app's metadata document, as
+	// recorded; nil is token_endpoint_auth_method none (GitHub #1172).
+	docAuth map[string]any
+	// assertion sends a private_key_jwt client assertion at the token step,
+	// which a public-client server ignores (GitHub #1172).
+	assertion bool
+	protocol  string // the MCP protocol version it asks for
+	want      string // the version Vornik answers (F5.5)
 }
 
 var conformanceProfiles = []conformanceProfile{
 	{name: "Claude", evidence: "documented", register: []string{cb673}, redirect: cb673,
 		protocol: "2025-06-18", want: "2025-06-18"},
+	// ChatGPT's document, recorded 2026-12-18 (testdata/chatgpt_client_metadata_2026-12-18.json):
+	// private_key_jwt preferred, none supported (GitHub #1172).
 	{name: "ChatGPT", evidence: "documented", cimd: true, register: []string{"https://chatgpt.com/connector_platform_oauth_redirect"},
-		redirect: "https://chatgpt.com/connector_platform_oauth_redirect", protocol: "2025-06-18", want: "2025-06-18"},
+		redirect: "https://chatgpt.com/connector_platform_oauth_redirect", protocol: "2025-06-18", want: "2025-06-18",
+		docAuth:   map[string]any{"token_endpoint_auth_method": "private_key_jwt", "token_endpoint_auth_methods_supported": []string{"none", "private_key_jwt"}},
+		assertion: true},
 	{name: "Codex CLI", evidence: "documented", cimd: true, register: []string{"http://127.0.0.1:1455/callback"},
 		redirect: "http://127.0.0.1:53682/callback", loopback: true, protocol: "2025-06-18", want: "2025-06-18"},
 	{name: "Gemini CLI", evidence: "reported", probes: []string{oauthServerMetadataPath,
@@ -124,8 +134,12 @@ func (c *conformanceEnv) signIn(t *testing.T, p conformanceProfile) (string, map
 	if p.cimd {
 		doc := newCIMDServer(t, c.oauthEnv673)
 		doc.doc.Store(func(id string) (int, string) {
-			b, _ := json.Marshal(map[string]any{"client_id": id, "client_name": p.name, "redirect_uris": p.register,
-				"token_endpoint_auth_method": "none"})
+			d := map[string]any{"client_id": id, "client_name": p.name, "redirect_uris": p.register,
+				"token_endpoint_auth_method": "none"}
+			for k, v := range p.docAuth {
+				d[k] = v
+			}
+			b, _ := json.Marshal(d)
 			return http.StatusOK, string(b)
 		})
 		clientID = doc.id()
@@ -159,6 +173,10 @@ func (c *conformanceEnv) signIn(t *testing.T, p conformanceProfile) (string, map
 	}
 	form := url.Values{"grant_type": {"authorization_code"}, "code": {q.Query().Get("code")},
 		"code_verifier": {verifier673}, "redirect_uri": {p.redirect}, "client_id": {clientID}, "resource": {resource673}}
+	if p.assertion {
+		form.Set("client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer")
+		form.Set("client_assertion", "eyJhbGciOiJSUzI1NiJ9.e30.c2ln")
+	}
 	if p.secret {
 		form.Set("client_secret", "placeholder")
 	}

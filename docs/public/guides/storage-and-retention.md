@@ -171,6 +171,13 @@ vornikctl retention upgrade-dumps --apply    # delete the dumps past the policy
     project summaries keep their copies indefinitely. Upgrade dumps are still
     pruned, but only when an upgrade runs.
 
+    The fixed-grace cleanups run either way: expired sign-in sessions,
+    expired or revoked API keys, used pairing codes, the companion sign-in
+    codes and tokens, push targets of finished tasks (with their bearer
+    tokens) and companion events. Each goes 7 days after it falls due, except
+    companion sign-in codes (1 day) and companion clients unused for 30 days. They have
+    no setting: they bound stored credentials and dead rows, not your data.
+
 ### Per-project overrides
 
 Any of these thresholds can be set on an individual project's config to

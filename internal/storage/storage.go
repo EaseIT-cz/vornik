@@ -182,6 +182,8 @@ type Repositories struct {
 	// worker (internal/instinct) is gated behind instinct.enabled
 	// (default off), so the repo sits idle until an operator opts in.
 	Instincts persistence.InstinctRepository
+	// InstinctReplays stores replay-verified lesson judgments (#1069).
+	InstinctReplays persistence.InstinctReplayRepository
 	// InstinctLift backs the true-lift measurement layer (migration
 	// 128): the latest snapshot store plus (in later tasks) the
 	// per-domain treatment/complement outcome queries. Wired on both
@@ -525,6 +527,7 @@ func buildSQLiteRepositories(db *sql.DB) *Repositories {
 		JudgeVerdicts:                  sqlite.NewTaskJudgeVerdictRepository(db),
 		PostMortems:                    sqlite.NewTaskPostMortemRepository(db),
 		Instincts:                      sqlite.NewInstinctRepository(db),
+		InstinctReplays:                sqlite.NewInstinctReplayRepository(db),
 		InstinctLift:                   sqlite.NewInstinctLiftRepository(db),
 		ProjectWizardSessions:          sqlite.NewProjectWizardSessionRepository(db),
 		InstallationOnboardingSessions: sqlite.NewInstallationOnboardingSessionRepository(db),
@@ -734,6 +737,7 @@ func Build(dbtx persistence.DBTX) *Repositories {
 		JudgeVerdicts:                  postgres.NewTaskJudgeVerdictRepository(dbtx),
 		PostMortems:                    postgres.NewTaskPostMortemRepository(dbtx),
 		Instincts:                      postgres.NewInstinctRepository(dbtx),
+		InstinctReplays:                postgres.NewInstinctReplayRepository(dbtx),
 		InstinctLift:                   postgres.NewInstinctLiftRepository(dbtx),
 		ProjectWizardSessions:          postgres.NewProjectWizardSessionRepository(dbtx),
 		InstallationOnboardingSessions: postgres.NewInstallationOnboardingSessionRepository(dbtx),

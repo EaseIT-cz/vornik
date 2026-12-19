@@ -3,6 +3,7 @@ package ui
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -129,5 +130,24 @@ func TestNavOwner625_RenderedMarkup(t *testing.T) {
 	}
 	if !strings.Contains(body, "vornik_session_ui=(1|admin|owner)") {
 		t.Error("the marker script does not accept the owner marker")
+	}
+}
+
+// CE code scanning #213 (js/xss-through-dom; found at review, 2026-12-17):
+// the owner-link guard refused "//host" but not "/\host", which browsers
+// read as "//host". Every OwnerHref is a constant path (the test above), so
+// this is defence in depth: the guard refuses both.
+func TestNavOwner625_LinkGuardRefusesABackslashAuthority_213(t *testing.T) {
+	b, err := os.ReadFile("templates/_partials.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `ownerHref.charAt(1) !== '/' && ownerHref.charAt(1) !== '\\'`) {
+		t.Fatal("the owner-link guard must refuse a second character of / and of \\")
+	}
+	for k, href := range ownerEntries {
+		if safeSameOriginPath(href, "") != href {
+			t.Errorf("OwnerHref[%s] = %q is not a same-origin path", k, href)
+		}
 	}
 }

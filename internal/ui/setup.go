@@ -8,6 +8,7 @@ import (
 	"vornik.io/vornik/internal/api"
 	"vornik.io/vornik/internal/auth"
 	"vornik.io/vornik/internal/onboarding"
+	"vornik.io/vornik/internal/svcunit"
 )
 
 // SetupPageData is the server-rendered payload for /ui/setup.
@@ -28,6 +29,10 @@ type SetupPageData struct {
 	MemoryPrefill onboarding.MemoryConfigProposal
 	// UseCases backs step 2, "Choose what it is for" (#758 W2).
 	UseCases []SetupUseCase
+	// RestartCommand and LogsCommand name the unit this daemon runs
+	// under, for the page's shell fallback (GitHub #1162).
+	RestartCommand string
+	LogsCommand    string
 }
 
 type SetupProjectOption struct {
@@ -63,10 +68,18 @@ func (s *Server) Setup(w http.ResponseWriter, r *http.Request) {
 	if cfg := s.onboardingDetector.Config; cfg != nil {
 		data.DispatcherProjectID = s.sayHelloProjectID(strings.TrimSpace(cfg.Telegram.DispatcherProjectID))
 	}
+	cmds := detectUnit() // GitHub #1162: the unit this daemon runs under
+	data.RestartCommand, data.LogsCommand = cmds.Restart, cmds.Logs
 	data.ProjectOptions = s.setupProjectOptions()
 	data.UseCases = s.setupUseCases(data.DispatcherProjectID)
 	s.render(w, "setup.html", data)
 }
+
+// detectUnit reads the systemd unit this process runs under (GitHub #1162).
+// A package variable so tests pin it: the unit a test process runs under is
+// the host's (a user session here, a CI runner's service there), and a page
+// test must not depend on it (main_test.go).
+var detectUnit = svcunit.Detect
 
 // setupStatus resolves the installation's onboarding state. When the
 // detector's Sessions repo is nil or returns an error, Detect falls back

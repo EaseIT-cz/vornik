@@ -5,9 +5,9 @@ sources:
     - path: internal/executor/handlers/forge/post_review.go
       sha256: a9b61a47e6298f9cbd73d49f8bf739bde8b28f61a9241a8b0a098e77076dd312
     - path: internal/forge/github/github.go
-      sha256: 466960e1c2eaeb34a2f9460c6b215fbae8cf095e5571099f751d78742c9088b8
+      sha256: c00e1e6dad37687ff9fa16e7f6967d6517a54d2b08758f29d63335101d2aa9ba
     - path: internal/api/middleware.go
-      sha256: 1db25e4b769b828772d9f1e432fe038873fc2de9ed33c8b4c674717b8bef04e4
+      sha256: 4450ef0f564e6339b752f6b7b2d3f04644989e2a715f9e9e5963fdeadc2cf24e
     - path: internal/api/admin_class_auth.go
       sha256: 36e173ba9a7493648425f87fd474154343694f8f0ab5e2c772ad81dfa3b5f455
     - path: internal/spawn/spawn.go
@@ -681,6 +681,45 @@ flowchart TB
   matches known shapes, so a credential in a shape it does not know can still
   be published.
 
+### The admin console
+
+- **On by default since 2026-12-18, behind the same checks.** Every
+  `/ui/admin/` page needs an admin key, an admin session or, on a managed
+  instance, the owner's read-only access. `admin.enabled: false` hides the
+  console: every page then answers 404, so a probe cannot tell it exists.
+  With the default, a probe sees 401 or 403 instead.
+
+### Generic webhook sources
+
+- **Every delivery is verified before its content is parsed,** by the mode its source
+  names. `hmac` (the default) checks an HMAC-SHA256 of the body.
+  `standard_webhooks` checks the Standard Webhooks signature GitLab sends
+  when its hook has a signing token: an HMAC-SHA256 over the delivery id,
+  timestamp and body, then a timestamp within 5 minutes of the daemon's
+  clock; the HMAC is checked first, so a stale answer tells a sender
+  without the key nothing. `gitlab_token` compares GitLab's shared secret
+  header. All three compare in constant time.
+- **`gitlab_token` is the weaker mode.** It proves the sender knows the
+  secret, not that the body is unaltered, and has no replay window; TLS
+  protects the body in transit. It exists for GitLab instances that cannot
+  sign, and its refusals are recorded under their own code so an operator
+  can see which sources use it.
+- **A source acts only on its own repositories** when it names `repos`
+  (GitHub's `repository.full_name`, or GitLab's project path). A delivery
+  for another repository is acknowledged and recorded as filtered.
+- **Comment commands and mention answers need standing.** On GitLab the
+  daemon asks for the author's role on each one: Developer or higher, or
+  it is dropped; a failed check drops it too. Notes by bots and by the
+  token's own user are dropped before any task. A mention's text reaches
+  the answering agent fenced as untrusted data; the answer is scanned for
+  secrets before it is posted, and the bot's handle is removed from it, so
+  an answer cannot trigger another.
+- **The GitLab client reaches public addresses only,** unless the
+  project's `forge.gitlab.allowed_cidrs` names private ranges; then only
+  the instance's own host may resolve into them, never loopback,
+  link-local or a metadata address. It follows no redirect, so its token
+  is never sent to another host.
+
 ### The registered GitHub Apps
 
 - **Each App's key and webhook secret stay in the daemon.** A project gets
@@ -1034,4 +1073,4 @@ flowchart TB
 See [Security policy](security.md) for how to report a vulnerability and
 which versions are supported.
 
-<!-- summary-reviewed-through: 2026.12.4 -->
+<!-- summary-reviewed-through: 2026.12.5 -->

@@ -10437,8 +10437,8 @@ ALTER TABLE api_keys DROP COLUMN IF EXISTS allowed_tools;
 		// by recorded_at alone, so on a tie the highest id is kept); no
 		// table references task_judge_verdicts.id. Production 2026-12-11:
 		// 3,060 rows on 3,060 tasks, so the delete removes none. The
-		// version may be renumbered at merge: the unmerged replay branch
-		// (#1069, wreplay) also claims 276 and 277.
+		// version may be renumbered at merge; the replay branch (#1069)
+		// landed as 283 and 284.
 		Up: `
 DELETE FROM task_judge_verdicts d
  USING task_judge_verdicts k
@@ -10574,6 +10574,119 @@ CREATE TABLE IF NOT EXISTS companion_subscriptions (
 DROP TABLE IF EXISTS companion_subscriptions;
 DROP TABLE IF EXISTS companion_events_floor;
 DROP TABLE IF EXISTS companion_events;
+`,
+	},
+	{
+		Version: 282,
+		Name:    "memory_chunk_author",
+		// Written as 278 (#1142, PR 25 port), renumbered 282 at the port
+		// (2026-12-17). Who wrote a chunk (memory design, amendment
+		// 2026-12-17; #1081): the id of the key that deposited it, or of the
+		// key that created the task that wrote it. No copy of the key's name:
+		// readers resolve it from api_keys on id and project, so a deleted or
+		// foreign key reads as unknown and erasing or renaming the key is the
+		// whole erasure. Every join here matches the chunk's project, so a key
+		// of another project stamps nothing.
+		//
+		// Backfill, unambiguous only: a companion chunk (no task_id) whose
+		// admitted deposit one key made (memory_ingest_audit hashes the whole
+		// deposit, so only single-chunk deposits match); a workflow chunk
+		// takes its task creator. Production 2026-12-17 (read-only count):
+		// 418 and 34,070 of 322,892 chunks, one scan of a 493 MB heap.
+		Up: `
+ALTER TABLE project_memory_chunks ADD COLUMN IF NOT EXISTS author_key_id TEXT;
+CREATE INDEX IF NOT EXISTS idx_memory_chunks_author
+    ON project_memory_chunks (project_id, author_key_id)
+    WHERE author_key_id IS NOT NULL;
+
+UPDATE project_memory_chunks c
+   SET author_key_id = k.id
+  FROM (
+        SELECT project_id, content_hash, MIN(actor_id) AS actor_id
+          FROM memory_ingest_audit
+         WHERE actor_kind LIKE 'companion%'
+           AND decision = 'admitted'
+           AND actor_id IS NOT NULL
+         GROUP BY project_id, content_hash
+        HAVING COUNT(DISTINCT actor_id) = 1
+       ) a
+  JOIN api_keys k ON k.id = a.actor_id
+ WHERE c.project_id = a.project_id
+   AND c.content_hash = a.content_hash
+   AND k.project_id = c.project_id
+   AND c.task_id IS NULL
+   AND c.author_key_id IS NULL;
+
+UPDATE project_memory_chunks c
+   SET author_key_id = k.id
+  FROM tasks t
+  JOIN api_keys k ON k.id = t.created_by_api_key_id
+ WHERE c.task_id = t.id
+   AND k.project_id = c.project_id
+   AND c.author_key_id IS NULL;
+`,
+		Down: `
+DROP INDEX IF EXISTS idx_memory_chunks_author;
+ALTER TABLE project_memory_chunks DROP COLUMN IF EXISTS author_key_id;
+`,
+	},
+	{
+		Version: 283,
+		Name:    "executions_base_commit_instinct_replays",
+		// Written as 276 (#1069, wreplay), renumbered 283 at the port
+		// (2026-12-17; #1141) after 276 to 282 landed.
+		// Replay-verified lessons (#1069 §2.1, §2.2 step 6): the commit an
+		// execution's worktree started at, so a replay can start from the
+		// same tree; and one judgment per lesson. SQLite: the same in
+		// schemaSQL and the additive column list.
+		Up: `
+ALTER TABLE executions ADD COLUMN IF NOT EXISTS base_commit TEXT;
+CREATE TABLE IF NOT EXISTS instinct_replays (
+    instinct_id         TEXT PRIMARY KEY,
+    project_id          TEXT NOT NULL,
+    source_execution_id TEXT NOT NULL DEFAULT '',
+    source_step_id      TEXT NOT NULL DEFAULT '',
+    base_commit         TEXT NOT NULL DEFAULT '',
+    runs                JSONB NOT NULL DEFAULT '[]',
+    decision            TEXT NOT NULL CHECK (decision IN ('admitted', 'rejected')),
+    decided_at          TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_instinct_replays_project
+    ON instinct_replays (project_id, decision);
+`,
+		Down: `
+DROP TABLE IF EXISTS instinct_replays;
+ALTER TABLE executions DROP COLUMN IF EXISTS base_commit;
+`,
+	},
+	{
+		Version: 284,
+		// Written as 277 (#1069, wreplay), renumbered 284 at the port
+		// (2026-12-17; #1141).
+		Name: "instinct_replays_pending",
+		// Replay-verified lessons, review eba3 (#1069): a judgment is claimed
+		// as pending before its first replay starts, so a crash or a second
+		// daemon never starts a lesson's replays twice. SQLite: schemaSQL.
+		Up: `
+ALTER TABLE instinct_replays DROP CONSTRAINT IF EXISTS instinct_replays_decision_check;
+ALTER TABLE instinct_replays ADD CONSTRAINT instinct_replays_decision_check
+    CHECK (decision IN ('pending', 'admitted', 'rejected'));
+ALTER TABLE instinct_replays ALTER COLUMN decided_at DROP NOT NULL;
+ALTER TABLE instinct_replays ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMPTZ;
+ALTER TABLE instinct_replays ADD COLUMN IF NOT EXISTS source_task_id TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_instinct_replays_pending
+    ON instinct_replays (project_id, claimed_at) WHERE decision = 'pending';
+`,
+		// Down discards in-flight (pending) judgments: the schema it restores
+		// cannot hold them; their lessons are judged again after an upgrade.
+		Down: `
+DELETE FROM instinct_replays WHERE decision = 'pending';
+ALTER TABLE instinct_replays ALTER COLUMN decided_at SET NOT NULL;
+ALTER TABLE instinct_replays DROP COLUMN IF EXISTS source_task_id;
+ALTER TABLE instinct_replays DROP COLUMN IF EXISTS claimed_at;
+ALTER TABLE instinct_replays DROP CONSTRAINT IF EXISTS instinct_replays_decision_check;
+ALTER TABLE instinct_replays ADD CONSTRAINT instinct_replays_decision_check
+    CHECK (decision IN ('admitted', 'rejected'));
 `,
 	},
 }

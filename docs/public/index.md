@@ -47,7 +47,7 @@ How each check works: [Security model](security-model.md).
 
 Work arrives from chat ([Telegram, Slack, email](guides/conversation-channels.md)), the web console, the CLI,
 [your coding agent](features/companion.md), a schedule, a webhook or
-[GitHub](features/forge.md). A project can also pursue a standing goal on a
+[GitHub](features/forge.md) or [GitLab](features/gitlab.md). A project can also pursue a standing goal on a
 schedule, within budgets, rate limits and approval gates:
 [autonomy](guides/autonomy.md).
 
@@ -112,4 +112,4 @@ support: [editions](editions.md).
 - **[Troubleshooting](troubleshooting/index.md)**: when something will not
   start or a task gets stuck.
 
-<!-- summary-reviewed-through: 2026.12.4 -->
+<!-- summary-reviewed-through: 2026.12.5 -->

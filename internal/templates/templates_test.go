@@ -479,6 +479,7 @@ func TestShippedTemplatesParse(t *testing.T) {
 			"companion-data-validation",
 			"companion-research-gather",
 			"companion-report-summarize",
+			"companion-contract-review",
 		} {
 			assert.Containsf(t, body, wfID,
 				"companion project.yaml.tmpl must list %s as a candidate workflow", wfID)

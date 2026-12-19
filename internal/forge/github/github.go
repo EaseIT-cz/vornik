@@ -19,8 +19,6 @@ import (
 	"sync"
 	"time"
 
-	"vornik.io/vornik/internal/aimark"
-
 	"vornik.io/vornik/internal/forge"
 	"vornik.io/vornik/internal/forgereview"
 	ghapp "vornik.io/vornik/internal/github"
@@ -60,10 +58,9 @@ type Provider struct {
 	apiBaseURL     string
 	httpClient     *http.Client
 	mention        string // bot handle for comment commands; empty = package default
-	// aiMarker signs Art 50(2) marks on posted bodies (aimark.go). Its own
+	// AIMarking signs Art 50(2) marks on posted bodies (aimark.go). Its own
 	// lock: mu is held across a token mint.
-	aiMarkerMu sync.Mutex
-	aiMarker   *aimark.Marker
+	forge.AIMarking
 
 	issueMu     sync.Mutex
 	mu          sync.Mutex
@@ -555,51 +552,8 @@ func (p *Provider) newReq(ctx context.Context, method, url string, body []byte, 
 func (p *Provider) do(req *http.Request) (*http.Response, []byte, error) {
 	// GitHub #244: the installation's gate holds every call while GitHub
 	// says to wait, and spaces content-creating calls a second apart.
-	gate := gateFor(p.apiBaseURL, p.installationID)
-	write := req.Method != http.MethodGet && req.Method != http.MethodHead
-	wait, err := gate.admit(write, time.Now())
-	if err != nil {
-		forgeRateHeld.WithLabelValues("refused").Inc()
-		return nil, nil, err
-	}
-	if wait > 0 {
-		forgePacedSeconds.Observe(wait.Seconds())
-		t := time.NewTimer(wait)
-		select {
-		case <-req.Context().Done():
-			t.Stop()
-			return nil, nil, req.Context().Err()
-		case <-t.C:
-		}
-		// A hold set by another call during the wait still stops this one.
-		if err := gate.held(time.Now()); err != nil {
-			forgeRateHeld.WithLabelValues("refused").Inc()
-			return nil, nil, err
-		}
-	}
-	resp, err := p.httpClient.Do(req)
-	if err != nil {
-		return nil, nil, fmt.Errorf("forge/github: %s %s: %w", req.Method, req.URL.Path, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	// #838: read one byte past the cap, so a cut response is an error, not a
-	// diff reviewed as if it were whole; and a read error is returned.
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
-	if err != nil {
-		return nil, nil, fmt.Errorf("forge/github: read %s %s response: %w", req.Method, req.URL.Path, err)
-	}
-	if len(body) > maxResponseBytes {
-		return nil, nil, fmt.Errorf("forge/github: %s %s response exceeds the %d-byte size cap; not reviewed rather than reviewed in part",
-			req.Method, req.URL.Path, maxResponseBytes)
-	}
-	if forge.IsRateLimited(resp.StatusCode, resp.Header) {
-		now := time.Now()
-		if d, why := forge.RetryAfter(resp.Header, now); d > 0 {
-			gate.hold(now, d)
-			forgeRateHeld.WithLabelValues(why).Inc()
-		}
-	}
-	return resp, body, nil
+	gate := forge.GateFor(fmt.Sprintf("%s#%d", p.apiBaseURL, p.installationID))
+	return forge.DoPaced(p.httpClient, gate, req, "forge/github", maxResponseBytes)
 }
 
 type prResponse struct {

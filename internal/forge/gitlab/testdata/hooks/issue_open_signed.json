@@ -1,0 +1,126 @@
+{
+  "path": "/signed",
+  "headers": {
+    "Content-Type": "application/json",
+    "User-Agent": "GitLab/19.7.0",
+    "Idempotency-Key": "8d501f7a-6853-447a-a157-0a0c59b52c8a",
+    "X-Gitlab-Event": "Issue Hook",
+    "X-Gitlab-Webhook-Uuid": "377c932e-fc37-4765-a729-84a43324d344",
+    "X-Gitlab-Instance": "http://127.0.0.1:8929",
+    "Webhook-Timestamp": "1797547361",
+    "Webhook-Id": "8d501f7a-6853-447a-a157-0a0c59b52c8a",
+    "X-Gitlab-Token": "fixture-secret",
+    "Webhook-Signature": "v1,jgDwBahuoYpyaZEsQLB43rKrhgPiYcdVaJjzcifmo0o=",
+    "X-Gitlab-Event-Uuid": "28f29e52-2f39-49d9-85e6-328b745f4cb7",
+    "Accept-Encoding": "gzip;q=1.0,deflate;q=0.6,identity;q=0.3",
+    "Accept": "*/*",
+    "Connection": "close",
+    "Host": "10.88.0.1:9999",
+    "Content-Length": "2097"
+  },
+  "raw": "{\"object_kind\":\"issue\",\"event_type\":\"issue\",\"user\":{\"id\":1,\"name\":\"Administrator\",\"username\":\"root\",\"avatar_url\":\"https://www.gravatar.com/avatar/85e1f1d5867cb2a4b0677651f31c219045149b466ca7fc941c17a4210b860e39?s=80&d=identicon\",\"email\":\"[REDACTED]\"},\"project\":{\"id\":1,\"name\":\"app\",\"description\":null,\"web_url\":\"http://127.0.0.1:8929/acme/team/app\",\"avatar_url\":null,\"git_ssh_url\":\"git@127.0.0.1:acme/team/app.git\",\"git_http_url\":\"http://127.0.0.1:8929/acme/team/app.git\",\"namespace\":\"team\",\"visibility_level\":0,\"path_with_namespace\":\"acme/team/app\",\"default_branch\":\"main\",\"ci_config_path\":null,\"homepage\":\"http://127.0.0.1:8929/acme/team/app\",\"url\":\"git@127.0.0.1:acme/team/app.git\",\"ssh_url\":\"git@127.0.0.1:acme/team/app.git\",\"http_url\":\"http://127.0.0.1:8929/acme/team/app.git\"},\"object_attributes\":{\"author_id\":1,\"closed_at\":null,\"confidential\":false,\"created_at\":\"2026-12-17T22:42:41.154Z\",\"description\":null,\"discussion_locked\":null,\"due_date\":null,\"start_date\":null,\"id\":3,\"iid\":3,\"last_edited_at\":null,\"last_edited_by_id\":null,\"milestone_id\":null,\"moved_to_id\":null,\"duplicated_to_id\":null,\"project_id\":1,\"relative_position\":null,\"state_id\":1,\"time_estimate\":0,\"title\":\"signed delivery 2\",\"updated_at\":\"2026-12-17T22:42:41.154Z\",\"updated_by_id\":null,\"type\":\"Issue\",\"url\":\"http://127.0.0.1:8929/acme/team/app/-/work_items/3\",\"total_time_spent\":0,\"time_change\":0,\"human_total_time_spent\":null,\"human_time_change\":null,\"human_time_estimate\":null,\"assignee_ids\":[],\"assignee_id\":null,\"labels\":[],\"state\":\"opened\",\"severity\":\"unknown\",\"customer_relations_contacts\":[],\"action\":\"open\"},\"labels\":[],\"changes\":{\"author_id\":{\"previous\":null,\"current\":1},\"created_at\":{\"previous\":null,\"current\":\"2026-12-17T22:42:41.154Z\"},\"id\":{\"previous\":null,\"current\":3},\"iid\":{\"previous\":null,\"current\":3},\"project_id\":{\"previous\":null,\"current\":1},\"title\":{\"previous\":null,\"current\":\"signed delivery 2\"},\"updated_at\":{\"previous\":null,\"current\":\"2026-12-17T22:42:41.154Z\"}},\"repository\":{\"name\":\"app\",\"url\":\"git@127.0.0.1:acme/team/app.git\",\"description\":null,\"homepage\":\"http://127.0.0.1:8929/acme/team/app\"}}",
+  "body": {
+    "object_kind": "issue",
+    "event_type": "issue",
+    "user": {
+      "id": 1,
+      "name": "Administrator",
+      "username": "root",
+      "avatar_url": "https://www.gravatar.com/avatar/85e1f1d5867cb2a4b0677651f31c219045149b466ca7fc941c17a4210b860e39?s=80&d=identicon",
+      "email": "[REDACTED]"
+    },
+    "project": {
+      "id": 1,
+      "name": "app",
+      "description": null,
+      "web_url": "http://127.0.0.1:8929/acme/team/app",
+      "avatar_url": null,
+      "git_ssh_url": "git@127.0.0.1:acme/team/app.git",
+      "git_http_url": "http://127.0.0.1:8929/acme/team/app.git",
+      "namespace": "team",
+      "visibility_level": 0,
+      "path_with_namespace": "acme/team/app",
+      "default_branch": "main",
+      "ci_config_path": null,
+      "homepage": "http://127.0.0.1:8929/acme/team/app",
+      "url": "git@127.0.0.1:acme/team/app.git",
+      "ssh_url": "git@127.0.0.1:acme/team/app.git",
+      "http_url": "http://127.0.0.1:8929/acme/team/app.git"
+    },
+    "object_attributes": {
+      "author_id": 1,
+      "closed_at": null,
+      "confidential": false,
+      "created_at": "2026-12-17T22:42:41.154Z",
+      "description": null,
+      "discussion_locked": null,
+      "due_date": null,
+      "start_date": null,
+      "id": 3,
+      "iid": 3,
+      "last_edited_at": null,
+      "last_edited_by_id": null,
+      "milestone_id": null,
+      "moved_to_id": null,
+      "duplicated_to_id": null,
+      "project_id": 1,
+      "relative_position": null,
+      "state_id": 1,
+      "time_estimate": 0,
+      "title": "signed delivery 2",
+      "updated_at": "2026-12-17T22:42:41.154Z",
+      "updated_by_id": null,
+      "type": "Issue",
+      "url": "http://127.0.0.1:8929/acme/team/app/-/work_items/3",
+      "total_time_spent": 0,
+      "time_change": 0,
+      "human_total_time_spent": null,
+      "human_time_change": null,
+      "human_time_estimate": null,
+      "assignee_ids": [],
+      "assignee_id": null,
+      "labels": [],
+      "state": "opened",
+      "severity": "unknown",
+      "customer_relations_contacts": [],
+      "action": "open"
+    },
+    "labels": [],
+    "changes": {
+      "author_id": {
+        "previous": null,
+        "current": 1
+      },
+      "created_at": {
+        "previous": null,
+        "current": "2026-12-17T22:42:41.154Z"
+      },
+      "id": {
+        "previous": null,
+        "current": 3
+      },
+      "iid": {
+        "previous": null,
+        "current": 3
+      },
+      "project_id": {
+        "previous": null,
+        "current": 1
+      },
+      "title": {
+        "previous": null,
+        "current": "signed delivery 2"
+      },
+      "updated_at": {
+        "previous": null,
+        "current": "2026-12-17T22:42:41.154Z"
+      }
+    },
+    "repository": {
+      "name": "app",
+      "url": "git@127.0.0.1:acme/team/app.git",
+      "description": null,
+      "homepage": "http://127.0.0.1:8929/acme/team/app"
+    }
+  }
+}

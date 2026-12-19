@@ -45,8 +45,9 @@ func (m *Metrics) Attach(registerer prometheus.Registerer) {
 		Name:      "subscription_push_total",
 		Help: "Companion event-subscription pushes (GitHub #1115) by event kind (approval|action|run|inbox|" +
 			"credential|connection, or none for a gap) and result: delivered, failed (non-2xx or no connection; " +
-			"retried next pass, the subscription stalls), refused (the reach guard), and gap (events lost to " +
-			"retention were named to the subscriber).",
+			"retried next pass, the subscription stalls), refused (the reach guard), gap (events lost to " +
+			"retention were named to the subscriber), and store_failed (delivered, but the cursor write failed; " +
+			"the event is sent again next pass).",
 	}, []string{"kind", "result"})
 }
 

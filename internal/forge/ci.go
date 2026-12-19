@@ -38,6 +38,11 @@ type CIRef struct {
 
 // CIRun is one completed CI run.
 type CIRun struct {
+	// URL is the run's page, constructed by the provider from its
+	// configured host, the repository and the numeric id, never echoed
+	// from a payload (forge CI outcomes design §13.2). Empty: the ingest
+	// builds GitHub's (GitHub #1135).
+	URL          string
 	RunID        int64
 	HeadSHA      string
 	Number       int // pull request, or 0 — see ForgeCIOutcome.Number
@@ -73,6 +78,13 @@ type CIArtifact struct {
 // never grow CI support — to carry three stubs, and a stub that returns nil is
 // how "not supported" becomes indistinguishable from "nothing ran". A caller
 // type-asserts, and an assertion that fails is an honest, explicit absence.
+// ErrCIRunNotFinished is FetchCIRun's answer for a run that is not in a
+// terminal state when read: a GitLab pipeline retried after the hook that
+// reported its first outcome (GitHub #1135, forge-provider-design.md
+// §10.4a). The ingest records nothing; the retry's own terminal hook brings
+// its outcome.
+var ErrCIRunNotFinished = errors.New("forge: the CI run is not finished")
+
 type CIReader interface {
 	// FetchCIRun returns the run's conclusion and its per-job breakdown.
 	FetchCIRun(ctx context.Context, repo string, runID int64) (CIRun, error)

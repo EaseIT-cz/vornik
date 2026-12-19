@@ -456,6 +456,8 @@ instinct.lift.min_baseline
 instinct.lift.margin
 instinct.lift.reeval_cooldown_hours
 instinct.lift.window_hours
+instinct.admission.replay_verified
+instinct.admission.max_replays
 intentjudge.refiner_model
 mcp.servers[].name
 mcp.servers[].transport
@@ -598,6 +600,7 @@ companion.oauth.refresh_token_ttl
 companion.oauth.redirect_presets
 companion.oauth.allow_loopback_redirects
 companion.oauth.client_metadata_documents
+companion.author_attribution
 integrations.allowed_hosts
 narrator.enabled
 narrator.model

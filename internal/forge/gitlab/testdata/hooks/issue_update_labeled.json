@@ -1,0 +1,146 @@
+{
+  "headers": {
+    "Content-Type": "application/json",
+    "User-Agent": "GitLab/19.7.0",
+    "Idempotency-Key": "33dc72ac-852c-4276-be32-b08a203ebf9e",
+    "X-Gitlab-Event": "Issue Hook",
+    "X-Gitlab-Webhook-Uuid": "6b54645d-e056-4f63-9e55-801066bebe87",
+    "X-Gitlab-Instance": "http://127.0.0.1:8929",
+    "Webhook-Timestamp": "1797547237",
+    "Webhook-Id": "33dc72ac-852c-4276-be32-b08a203ebf9e",
+    "X-Gitlab-Token": "fixture-secret",
+    "X-Gitlab-Event-Uuid": "9df66c5e-4357-487a-8f90-6324901f3cb5",
+    "Accept-Encoding": "gzip;q=1.0,deflate;q=0.6,identity;q=0.3",
+    "Accept": "*/*",
+    "Connection": "close",
+    "Host": "10.88.0.1:9999",
+    "Content-Length": "2551"
+  },
+  "body": {
+    "object_kind": "issue",
+    "event_type": "issue",
+    "user": {
+      "id": 1,
+      "name": "Administrator",
+      "username": "root",
+      "avatar_url": "https://www.gravatar.com/avatar/85e1f1d5867cb2a4b0677651f31c219045149b466ca7fc941c17a4210b860e39?s=80&d=identicon",
+      "email": "[REDACTED]"
+    },
+    "project": {
+      "id": 1,
+      "name": "app",
+      "description": null,
+      "web_url": "http://127.0.0.1:8929/acme/team/app",
+      "avatar_url": null,
+      "git_ssh_url": "git@127.0.0.1:acme/team/app.git",
+      "git_http_url": "http://127.0.0.1:8929/acme/team/app.git",
+      "namespace": "team",
+      "visibility_level": 0,
+      "path_with_namespace": "acme/team/app",
+      "default_branch": "main",
+      "ci_config_path": null,
+      "homepage": "http://127.0.0.1:8929/acme/team/app",
+      "url": "git@127.0.0.1:acme/team/app.git",
+      "ssh_url": "git@127.0.0.1:acme/team/app.git",
+      "http_url": "http://127.0.0.1:8929/acme/team/app.git"
+    },
+    "object_attributes": {
+      "author_id": 1,
+      "closed_at": null,
+      "confidential": false,
+      "created_at": "2026-12-17T22:40:32.137Z",
+      "description": "steps",
+      "discussion_locked": null,
+      "due_date": null,
+      "start_date": null,
+      "id": 1,
+      "iid": 1,
+      "last_edited_at": null,
+      "last_edited_by_id": null,
+      "milestone_id": null,
+      "moved_to_id": null,
+      "duplicated_to_id": null,
+      "project_id": 1,
+      "relative_position": 257,
+      "state_id": 1,
+      "time_estimate": 0,
+      "title": "Bug in a",
+      "updated_at": "2026-12-17T22:40:36.771Z",
+      "updated_by_id": 1,
+      "type": "Issue",
+      "url": "http://127.0.0.1:8929/acme/team/app/-/work_items/1",
+      "total_time_spent": 0,
+      "time_change": 0,
+      "human_total_time_spent": null,
+      "human_time_change": null,
+      "human_time_estimate": null,
+      "assignee_ids": [],
+      "assignee_id": null,
+      "labels": [
+        {
+          "id": 1,
+          "title": "vornik",
+          "color": "#6699cc",
+          "project_id": 1,
+          "created_at": "2026-12-17T22:40:36.703Z",
+          "updated_at": "2026-12-17T22:40:36.703Z",
+          "template": false,
+          "description": null,
+          "type": "ProjectLabel",
+          "group_id": null
+        }
+      ],
+      "state": "opened",
+      "severity": "unknown",
+      "customer_relations_contacts": [],
+      "action": "update"
+    },
+    "labels": [
+      {
+        "id": 1,
+        "title": "vornik",
+        "color": "#6699cc",
+        "project_id": 1,
+        "created_at": "2026-12-17T22:40:36.703Z",
+        "updated_at": "2026-12-17T22:40:36.703Z",
+        "template": false,
+        "description": null,
+        "type": "ProjectLabel",
+        "group_id": null
+      }
+    ],
+    "changes": {
+      "updated_at": {
+        "previous": "2026-12-17T22:40:32.137Z",
+        "current": "2026-12-17T22:40:36.771Z"
+      },
+      "updated_by_id": {
+        "previous": null,
+        "current": 1
+      },
+      "labels": {
+        "previous": [],
+        "current": [
+          {
+            "id": 1,
+            "title": "vornik",
+            "color": "#6699cc",
+            "project_id": 1,
+            "created_at": "2026-12-17T22:40:36.703Z",
+            "updated_at": "2026-12-17T22:40:36.703Z",
+            "template": false,
+            "description": null,
+            "type": "ProjectLabel",
+            "group_id": null
+          }
+        ]
+      }
+    },
+    "repository": {
+      "name": "app",
+      "url": "git@127.0.0.1:acme/team/app.git",
+      "description": null,
+      "homepage": "http://127.0.0.1:8929/acme/team/app"
+    }
+  }
+}

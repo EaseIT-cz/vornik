@@ -10,6 +10,8 @@ package service
 
 import (
 	"vornik.io/vornik/internal/contracts"
+	"vornik.io/vornik/internal/persistence"
+	"vornik.io/vornik/internal/taskcreate"
 )
 
 // instinctBudgetResolver returns the active contracts.InstinctBudgetResolver for
@@ -31,4 +33,25 @@ func (c *Container) instinctBudgetResolver() contracts.InstinctBudgetResolver {
 	// Upgrade the EE placeholder with a real DB-backed resolver for this container.
 	c.providers.InstinctBudget = c.providers.InstinctBudgetFactory(c.repos.Instincts)
 	return c.providers.InstinctBudget
+}
+
+// lessonAdmissionRepo is the replay-judgment store when replay-verified
+// lessons are on (instinct.enabled and instinct.admission.replay_verified,
+// #1069 §2.3), else nil, which leaves retry exploration unrestricted.
+func (c *Container) lessonAdmissionRepo() persistence.InstinctReplayRepository {
+	if c == nil || c.Config == nil || !c.Config.Instinct.Enabled || !c.Config.Instinct.Admission.ReplayVerified ||
+		c.repos == nil || c.repos.InstinctReplays == nil {
+		return nil
+	}
+	return c.repos.InstinctReplays
+}
+
+// TaskCreator returns the shared task-creation core, or nil before the HTTP
+// layer builds it. Enterprise subsystems that create tasks (the replay
+// admission loop, #1069) read it at Start.
+func (c *Container) TaskCreator() *taskcreate.Creator {
+	if c == nil {
+		return nil
+	}
+	return c.taskCreator
 }

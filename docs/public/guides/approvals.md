@@ -3,7 +3,7 @@ sources:
     - path: internal/ui/task_conversation.go
       sha256: 488afa2532a76043acbea701e980c1260404b37231fc50944adb2796e55cd21d
     - path: internal/registry/project.go
-      sha256: 7e267ca6148c1647b62566c34247415dc1e992e91b035755c6521c1516465c1e
+      sha256: 4fd3038e970e12172e4786c6007d405a5b0f798dadb9d9f7425537412ef1f859
 ---
 # Approvals & human-in-the-loop
 

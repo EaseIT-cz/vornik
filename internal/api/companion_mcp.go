@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"vornik.io/vornik/internal/agentadmin"
 	"vornik.io/vornik/internal/agentns"
@@ -380,7 +381,7 @@ func companionToolDefs() []mcpToolDef {
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"limit":     map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "default": 20},
+					"limit":     map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "default": 20, "description": "Rows to return; ignored with task_type, which returns up to 1000."},
 					"status":    map[string]any{"type": "string", "description": "Optional filter: QUEUED, RUNNING, COMPLETED, FAILED, CANCELLED."},
 					"task_type": map[string]any{"type": "string", "maxLength": companionListTaskTypeMaxLen, "description": "Optional, when the daemon advertises companion-list-task-type: list only THIS key's tasks with exactly this task_type, in any project, with no date window (limit is ignored; at most 1000, the newest, with truncated: true when there are more). An empty answer means no such task. Give each run its own task_type to find it again. Not with project."},
 					"project": map[string]any{"type": "string", "description": "Optional. An agent-admin key: " +
@@ -474,6 +475,10 @@ func companionToolDefs() []mcpToolDef {
 						"type":        "boolean",
 						"description": "When true AND repo_scope is non-empty, drops the NULL-scope fallthrough. Use this to spot NULL-scoped leaks or to verify a scope is actually populated.",
 					},
+					"author_id": map[string]any{
+						"type":        "string",
+						"description": "Optional: keep only hits that this key wrote or requested (an `akey_...` id; each hit carries `author_id` or `requested_by_id`). It never matches a name. Applied to the top 50 hits of the search; `author_withheld` counts the fetched hits it dropped. Use memory_list or recent_memory with author_id to enumerate one key's chunks.",
+					},
 				},
 				"required": []string{"query"},
 			},
@@ -544,6 +549,10 @@ func companionToolDefs() []mcpToolDef {
 						"type":        "boolean",
 						"description": "When true AND repo_scope is non-empty, drops the NULL-scope fallthrough so only properly-tagged chunks appear.",
 					},
+					"author_id": map[string]any{
+						"type":        "string",
+						"description": "Optional: keep only chunks that this key wrote or requested (an `akey_...` id; each row carries `author_id` or `requested_by_id`). It never matches a name. list_scopes shows who is writing.",
+					},
 					"only_untagged": map[string]any{
 						"type":        "boolean",
 						"description": "When true, return ONLY untagged (NULL repo_scope) chunks, ignoring repo_scope/strict_scope. The retag-triage selector: list_scopes shows the untagged count, this enumerates its contents/sources so you know what `vornikctl memory scope retag` should touch.",
@@ -564,9 +573,10 @@ func companionToolDefs() []mcpToolDef {
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"cursor": map[string]any{"type": "string", "description": "next_cursor from the previous page, unchanged."},
-					"limit":  map[string]any{"type": "integer", "minimum": 1, "maximum": memoryListMaxLimit, "default": memoryListDefaultLimit},
-					"query":  map[string]any{"type": "string", "description": "Optional: search instead of listing (the recall path)."},
+					"cursor":    map[string]any{"type": "string", "description": "next_cursor from the previous page, unchanged."},
+					"limit":     map[string]any{"type": "integer", "minimum": 1, "maximum": memoryListMaxLimit, "default": memoryListDefaultLimit},
+					"query":     map[string]any{"type": "string", "description": "Optional: search instead of listing (the recall path)."},
+					"author_id": map[string]any{"type": "string", "description": "Optional: keep only items that this key wrote or requested (an `akey_...` id); it never matches a name. With query, applied to the top 50 hits."},
 				},
 				"additionalProperties": false,
 			},
@@ -2012,7 +2022,8 @@ func (s *Server) companionToolList(ctx context.Context, key *persistence.APIKey,
 // taskType is exactly tt, in any project, with no date window. limit is
 // ignored; the answer keeps the newest companionListTaskTypeMax rows.
 func (s *Server) companionListByTaskType(ctx context.Context, key *persistence.APIKey, tt string, args listArgs) (string, error) {
-	if len(tt) > companionListTaskTypeMaxLen {
+	// Characters, as the schema's maxLength counts (GitHub #1150 A1a-F1a).
+	if utf8.RuneCountInString(tt) > companionListTaskTypeMaxLen {
 		return "", fmt.Errorf("list: task_type is longer than %d characters", companionListTaskTypeMaxLen)
 	}
 	if strings.TrimSpace(args.Project) != "" {

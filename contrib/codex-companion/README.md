@@ -139,7 +139,7 @@ Codex starts from, since Codex replays that environment into its hooks.
        --project=companion-$USER \
        --client=codex \
        --label=$(hostname)/$USER \
-       --workflows=companion-architectural-review,companion-test-coverage-audit,companion-doc-review,companion-data-validation,companion-research-gather,companion-report-summarize,companion-rag-ingest \
+       --workflows=companion-architectural-review,companion-test-coverage-audit,companion-doc-review,companion-contract-review,companion-data-validation,companion-research-gather,companion-report-summarize,companion-rag-ingest \
        --budget-usd=25 \
        --memory-all \
        --repo-scope=github.com/EaseIT-cz/vornik

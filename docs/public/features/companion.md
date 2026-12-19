@@ -3,11 +3,11 @@ sources:
     - path: internal/api/companion_artifacts.go
       sha256: 3ad6022ea09f444eace44d417596dd259bd5a603307401b1309161255aa2110f
     - path: internal/api/companion_mcp.go
-      sha256: 91b0a7bf5fa606b424f7a0bccaba37c756f9a49b90461db4f0e0d3b219593294
+      sha256: ca5f7c50bd4f1bc4c4a8d51af038a7d1b4b5000f111f6318f5550de3bfed0a4b
     - path: contrib/claude-code-companion/.claude-plugin/plugin.json
-      sha256: f399796612c3380759c94d8e8bd72959bc9a9d7ab47a5c31214b5f4b501191c3
+      sha256: 555e09c4de9d553ac10f607bfa56f33c41ab55e365f2e7cf930cd330939f63b8
     - path: contrib/codex-companion/.codex-plugin/plugin.json
-      sha256: f7f7b5f96605b021f8d3701affd590301a14dcfbb7da3392af309ac875666a04
+      sha256: 90f0d55b2ffd5d08e8ade046916e21bb9a1dff646c5befd72e75bc014936d05f
 ---
 # Companion plugin
 
@@ -36,12 +36,12 @@ The companion exposes these MCP tools. Each refuses an argument it does not decl
 
 | Tool | Purpose |
 |------|---------|
-| `recall` | semantic search over the project's memory (ranked snippets + provenance) |
+| `recall` | semantic search over the project's memory (ranked snippets + provenance; each hit carries its author, below; optional `author_id` filter) |
 | `remember` | deposit a note into the project's memory |
-| `recent_memory` | the most recently learned chunks, newest first |
-| `list_scopes` | list the repo scopes the project's memory is partitioned into |
+| `recent_memory` | the most recently learned chunks, newest first (each carries its author; optional `author_id` filter) |
+| `list_scopes` | list the repo scopes the project's memory is partitioned into, and the live chunk count per author key |
 | `memory_correct` | soft-refute a wrong or stale memory chunk, optionally storing the correction |
-| `memory_list` | what the key's project memory holds, newest first, a page at a time (short id, age, source, origin, snippet), or a search; carries `export_url`, the link to the memory page on the paired approver device |
+| `memory_list` | what the key's project memory holds, newest first, a page at a time (short id, age, source, origin, author, snippet), or a search; optional `author_id` filter; carries `export_url`, the link to the memory page on the paired approver device |
 | `whoami` | show this key's project, the repo scope your calls resolve to right now, the database this daemon writes (so a destructive tool can verify its target instead of trusting a name you typed), the instance's role (`instance_role`: `production`, `test` or `dev` as the operator set it in config, or `unspecified`; models are told to trust it over the database, project or host name, and not to infer a role from those names when it is `unspecified`), and this project's embedding readiness — how much of its memory is semantically searchable, plus the embed-queue depth, so a caller can wait for ingest to finish instead of querying a half-indexed corpus. Also reports the daemon's build revision and its resolved embedding model, which a benchmark needs to attribute a run to a release and to an embedding space. And the key's spend: `budget_spent_usd` (lifetime, the figure the key's budget cap is checked against) and, for a capped key, `budget_remaining_usd`. A missing `budget_spent_usd` means the spend could not be read, never zero. |
 | `report_problem` | build an anonymized problem report + prefilled issue URL for you to review and submit |
 | `delegate` | queue an async task on vornik; returns a task id and a poll hint. For a broker workflow that proposes no writes, `max_age_seconds` (up to 900) reuses your own run of the same workflow with the same inputs started at most that long ago, instead of running it again (`reused: true`, `as_of`) |
@@ -517,10 +517,27 @@ The shipped delegation workflows include:
 - **architectural review** — a second opinion on a diff, PR, or design doc
   (handy as a pre-merge gate),
 - **test-coverage audit**, **doc review**, **data validation**,
-- **research gather** and **report summarize**, and
+- **research gather** and **report summarize**,
+- **contract review** — a contract's legal substance, read as the
+  counterparty's lawyer would (below), and
 - **RAG ingest** — bulk-load files into the project's memory.
 
-`catalog` lists exactly which of these your key is allowed to run. When you're
+`catalog` lists exactly which of these your key is allowed to run. A key
+minted with a `--workflows` list never gains a workflow added later: to use
+a new one, mint a key that lists it, or one without `--workflows`.
+
+**Contract review** answers what a doc review does not: is this the right
+instrument, or is it doing another contract's job; what is each party's
+regulatory role (GDPR controller, processor or sub-processor, sector
+secrecy); do the data flows, places of processing and sub-processors match
+what the contract promises; what would the other side refuse; and where do
+we over-commit. Attach the contract **and** its context: the counterparty's
+profile, the proposal, and your own legal records (sub-processor list,
+decision log). It also searches the project's memory for those records,
+and says when it found none. The contract goes to the model your
+`complex` tier names, which may be a remote provider; the review is not
+stored in project memory. It is not legal advice, and it says when human
+counsel must read the contract. When you're
 about to delegate something vornik may already know, `delegate` can surface a
 hint from memory first, so you don't spend compute re-deriving it.
 
@@ -631,7 +648,9 @@ Pushes carry ids and closed states only, with `Authorization: Bearer <token>`
 if you gave one; fetch anything else with `status` or `result`. A push can
 arrive twice or report only the latest state, so treat it as a prompt to
 check, not as the record. Delivery is retried on later passes and survives a
-daemon restart. The response to `delegate` says `"push": "registered"`, or
+daemon restart. After 10 failed passes (at least 5 minutes) a push is given
+up, and that also survives a restart; the task's next state is pushed again,
+and the doctor's `companion_push_abandoned` check names what was given up. The response to `delegate` says `"push": "registered"`, or
 `"not_registered"` if the webhook could not be stored (the task still runs;
 poll it). A `notify` the daemon refuses creates no task.
 
@@ -672,7 +691,7 @@ subscribe {url: "https://hooks.example/vornik", credential: "HOOK_TOKEN",
   task pushes go on. After 7 days of failures the subscription is
   `disabled`; `subscribe` again with the same URL resumes it from where it
   stopped.
-- **Gap.** With retention on (`retention.enabled`, off by default), events are kept 7 days; with it off they are not pruned. A subscriber that falls further behind
+- **Gap.** Events are kept 7 days, whether or not `retention.enabled` is set. A subscriber that falls further behind
   receives one `{kind: "gap", state: "events_lost", from_event_id,
   to_event_id}` naming the lost window, then the events after it; re-read
   state with `list_my_setup`, `status` or `list`.
@@ -784,6 +803,27 @@ corrected as wrong stays forgotten even if the same text is stored again (a
 reworded note is a new memory). Since 0.15.0, `/vornik-memory` pages
 through everything Vornik keeps and `/vornik-memory export` prints the link
 to the approver device's memory page.
+
+**Who wrote a memory.** Every chunk records the id of the key that
+deposited it, set by the daemon from the authenticated key; a workflow's
+chunks record the key that created the task. Results show the key's current
+name and id: `author` and `author_id` for a deposit, `requested_by` and
+`requested_by_id` for a workflow's output, which an agent wrote at that
+key's request. No chunk stores a copy of a name, so renaming a key changes
+what every result shows, and a deleted key, or a key of another project,
+reads as unknown. A `remember` call cannot set or change any of this: an
+`author` or `author_id` argument is refused. `recall`, `recent_memory` and
+`memory_list` take an `author_id` filter, which matches a key id, never a
+name; on `recall`, and on `memory_list` with a `query`, it applies to the
+top 50 hits, and `recall` reports how many of those it withheld
+(`author_withheld`). `list_scopes` returns `authors`: each key's id, current
+name and live chunk count. Key names reach every reader of the project,
+models included, so name keys without personal names if that matters to
+you; `companion.author_attribution: false` hides authorship from every
+result and stops recording it (the read side takes effect after a
+restart). Chunks written before this was recorded were backfilled where one
+key's deposit matched the chunk exactly, or where a workflow's task named
+its creator.
 
 **Seeing and exporting memory, from any assistant.** `memory_list` works the
 same for Claude Code, Codex and Hermes: it lists what Vornik's memory holds

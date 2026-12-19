@@ -626,6 +626,8 @@ vornik reads its configuration from `config.yaml`. The keys below are the custom
 | `instinct.lift.margin` | float | — | Propose retirement only when lift <= -margin (0 = 0.05). | — |
 | `instinct.lift.reeval_cooldown_hours` | int | — | Suppress re-proposing a rejected instinct for this many hours (0 = 168). | — |
 | `instinct.lift.window_hours` | int | — | Measurement window in hours (0 = the confidence model's evidence-freshness horizon, else the decay half-life). | — |
+| `instinct.admission.replay_verified` | bool | `false` | Show only lessons that replays of their source failure proved (default off). | — |
+| `instinct.admission.max_replays` | int | — | Most replay tasks one judging pass starts (0 = 40). | — |
 
 ## intentjudge
 
@@ -692,7 +694,7 @@ vornik reads its configuration from `config.yaml`. The keys below are the custom
 
 | Key | Type | Default | Description | Environment override |
 |---|---|---|---|---|
-| `admin.enabled` | bool | `false` | Turns the admin surface on. When false, every admin page answers 404 rather than 403, so its existence is not disclosed. Default false. | — |
+| `admin.enabled` | bool | `true` | Turns the admin surface on. Default true: every admin page still needs an admin key, an admin session or, on a managed instance, the owner's read. Set false to hide it: every admin page then answers 404 rather than 403, so its existence is not disclosed. | — |
 | `admin.allowed_keys` | list | — | Operator API keys (sk-vornik-…) that carry admin scope. Only these keys see the admin pages and may perform admin actions. | — |
 | `admin.operator_key_ids` | list | — | Hash ids (first 16 hex digits of SHA-256) of the admin keys that are the operator's own; tasks they start count as the operator's for memory verification. Leave the broker's and the A2A keys out. | — |
 
@@ -846,6 +848,7 @@ vornik reads its configuration from `config.yaml`. The keys below are the custom
 | `companion.oauth.redirect_presets` | list | — | Named apps whose return addresses are allowed on top of allowed_redirect_uris (or its defaults), without replacing them. Known presets: cursor, which adds cursor://anysphere.cursor-mcp/oauth/callback (Cursor also needs allow_loopback_redirects: true); home-assistant, which adds https://my.home-assistant.io/redirect/oauth. | — |
 | `companion.oauth.allow_loopback_redirects` | bool | `false` | Accept http://127.0.0.1, http://[::1] and http://localhost redirects on any port, for clients that run OAuth on the user's machine (Codex, Gemini CLI, Cursor, Claude Code). Off by default; PKCE stays mandatory. | — |
 | `companion.oauth.client_metadata_documents` | bool | — | Accept clients that identify themselves by the https URL of a client metadata document (CIMD; unset: on). The redirect URIs still must be in allowed_redirect_uris. | — |
+| `companion.author_attribution` | bool | — | Record the API key that deposits each memory chunk, so recall, recent_memory and memory_list show its current name and filter by key id (on by default). Off stops recording, hides authorship from every result on the next request, and refuses an author_id filter; recorded ids stay. | — |
 
 ## integrations
 

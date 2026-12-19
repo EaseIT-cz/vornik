@@ -1168,7 +1168,8 @@
 <div role="alert" data-safe-top-fixed style="--safe-top-fixed-pad:0.5rem" class="fixed top-0 inset-x-0 z-[90] flex items-center justify-center gap-2 px-4 pb-2 text-sm font-medium text-amber-950 bg-amber-300 border-b border-amber-500 shadow">
     <span aria-hidden="true">⚠</span>
     <span>Configuration saved — restart the daemon to apply pending changes:
-    <code class="font-mono bg-amber-200 px-1 rounded">systemctl --user restart vornik</code>{{if .Since}}
+    <code class="font-mono bg-amber-200 px-1 rounded">{{.Restart}}</code>{{if .CanRestart}}
+    <button type="button" data-restart-now class="ml-1 px-2 py-0.5 rounded bg-amber-700 text-white hover:bg-amber-800">Restart now</button>{{end}}{{if .Since}}
     <span class="opacity-70">· pending since {{.Since}}</span>{{end}}
     {{/* task 3.4 (fix-it-doctor-design.md §5.5): only present when the
          pending state is a genuine reload validation error, not a
@@ -1393,10 +1394,11 @@
         if (m[1] === 'owner') {
             document.querySelectorAll('[data-owner-href]').forEach(function (el) {
                 el.classList.remove('hidden');
-                // Only a same-origin path ("/..." but not "//...") becomes the
-                // link (CodeQL js/xss-through-dom, 2026-12-06).
+                // Only a same-origin path ("/..." but not "//..." or "/\...",
+                // which browsers read as "//...") becomes the link (CodeQL
+                // js/xss-through-dom, 2026-12-06; the backslash 2026-12-17).
                 const ownerHref = el.getAttribute('data-owner-href') || '';
-                if (el.tagName === 'A' && ownerHref.charAt(0) === '/' && ownerHref.charAt(1) !== '/') { el.setAttribute('href', ownerHref); }
+                if (el.tagName === 'A' && ownerHref.charAt(0) === '/' && ownerHref.charAt(1) !== '/' && ownerHref.charAt(1) !== '\\') { el.setAttribute('href', ownerHref); }
             });
             document.querySelectorAll('[data-owner-hide]').forEach(function (el) {
                 el.classList.add('hidden');

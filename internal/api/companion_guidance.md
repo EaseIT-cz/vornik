@@ -47,3 +47,9 @@ them and follow the rest.
    `max_age_seconds` (up to 900) to `delegate` to reuse that answer; omit it
    when the user wants a fresh read or just changed a connection or
    credential.
+9. **Send a contract to `companion-contract-review`, not a doc review.**
+   When the user wants a contract, agreement, NDA, DPA or terms checked and
+   `catalog` lists `companion-contract-review`, attach the contract and its
+   context (the counterparty's profile, the proposal, the user's own legal
+   records) and delegate it there. A doc review checks wording only. Pass
+   on what the review says about human counsel: it is not legal advice.

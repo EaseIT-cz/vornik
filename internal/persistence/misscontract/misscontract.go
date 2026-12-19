@@ -70,6 +70,7 @@ var Contract = map[string]MissBehavior{
 	"ChatAuditRepository.GetByID":                  MissErrNotFound, // *ChatAuditEntry
 	"ChatMemoryWriteConfirmationRepository.Get":    MissErrNotFound, // *ChatMemoryWriteConfirmation
 	"CompanionSubscriptionRepository.GetByKey":     MissErrNotFound, // *CompanionSubscription — a key with no subscription (#1115)
+	"CompanionSubscriptionRepository.GetByRequest": MissErrNotFound, // *CompanionSubscription — no row waits on the request (#1150 C1-F4)
 	"CorpusEpochRepository.GetEpoch":               MissErrNotFound, // *CorpusEpoch
 	"CostTuningCanaryRepository.GetByProposalID":   MissErrNotFound, // *CostTuningCanary
 	"CrossProjectCallRepository.GetByCalleeTaskID": MissErrNotFound, // *CrossProjectCall

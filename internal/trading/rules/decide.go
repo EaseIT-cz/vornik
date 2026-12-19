@@ -65,6 +65,8 @@ type Entry struct {
 	Size   Sizing
 	Total  int
 	Spread float64
+	// Recovery: SPYTrendOK refuses this open; only a recovery gate admits it.
+	Recovery bool
 }
 
 // Decision is what the tick decides.
@@ -147,7 +149,18 @@ func gateCandidate(c Candidate, in Inputs, p Policy, caps Caps) (Entry, string) 
 	if g := marketGate(c, in, p); g != "" {
 		return Entry{}, g
 	}
-	return setupGate(c, p, caps)
+	recovery := !SPYTrendOK(*in.SPY)
+	if recovery {
+		if m := p.Recovery.StopATRMultiple; m > 0 {
+			p.StopATRMultiple = m
+		}
+		if f := p.Recovery.RiskFraction; f > 0 {
+			caps.MaxRiskUSD *= f
+		}
+	}
+	e, g := setupGate(c, p, caps)
+	e.Recovery = recovery && g == ""
+	return e, g
 }
 
 // accountGate: state, held, cooldown, the loss pause, slots.
@@ -253,7 +266,7 @@ func spyGate(in Inputs, p Policy) string {
 	switch {
 	case in.SPY == nil || in.SPYReturn3 == nil:
 		return "insufficient_inputs"
-	case !SPYTrendOK(*in.SPY) || !(*in.SPYReturn3 >= p.MinSPYReturn3):
+	case !spyTrend(*in.SPY, p.SPYGate) || !(*in.SPYReturn3 >= p.MinSPYReturn3):
 		return "spy_regime"
 	}
 	return ""
@@ -261,8 +274,10 @@ func spyGate(in Inputs, p Policy) string {
 
 // AddGate decides a model add (#826): the market brake, the rolling window
 // after opensThisTick, and the hourly confirmation an open needs. The
-// add's daily shape stays with trading.PullbackAdditions and the broker.
+// add's daily shape stays with trading.PullbackAdditions and the broker. An
+// add never uses a recovery gate: the backtest behind it has no adds (#1158).
 func AddGate(h *Hourly, in Inputs, opensThisTick int, p Policy) string {
+	p.SPYGate = ""
 	if g := spyGate(in, p); g != "" {
 		return g
 	}

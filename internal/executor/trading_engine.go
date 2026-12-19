@@ -110,20 +110,13 @@ func newsBaseURL() string {
 	return "http://127.0.0.1:8791"
 }
 
-// engineCaps projects the project's entry policy onto the engine's caps.
-func engineCaps(p *registry.Project) rules.Caps {
-	ep := p.Trading.EntryPolicy
-	return rules.Caps{MaxRiskUSD: ep.MaxRiskUSD, MaxEntriesPerTick: ep.MaxEntriesPerTick,
-		MaxPositions: ep.MaxPositions, MaxGrossExposureUSD: ep.MaxGrossExposureUSD, DailyLossPauseUSD: ep.DailyLossPauseUSD}
-}
-
 // engineDecide replaces the model's opens in in.ResultBytes with the
 // engine's and records the funnel and the shadow. An error means the result
 // could not be rewritten at all; the caller refuses the step.
 func (e *Executor) engineDecide(ctx context.Context, in *StepOutcome, calls []trading.ToolCall, p *registry.Project) error {
 	original := in.ResultBytes
 	now := evidenceNow().UTC()
-	pol, caps := enginePolicy(p), engineCaps(p)
+	pol, caps := p.Trading.EnginePolicy(), p.Trading.EngineCaps()
 	universe := watchlisted(p)
 	spy3 := engineSPYReturn3(ctx, e, p.ID, now)
 	build := func(cs []trading.ToolCall) rules.Inputs {

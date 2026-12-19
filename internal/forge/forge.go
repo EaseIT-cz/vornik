@@ -83,6 +83,14 @@ type ForgeJob struct {
 	// event-driven jobs, which have no request to quote.
 	CommentBody   string `json:"comment_body,omitempty"`
 	CommentAuthor string `json:"comment_author,omitempty"`
+	// AuthorID is the forge's numeric id of the comment's author, set by a
+	// provider whose payload carries no trust signal, so an AuthorChecker
+	// can ask (GitHub #1134, forge-provider-design.md §10.1.2). Zero when
+	// unknown, which is never trusted.
+	AuthorID int64 `json:"author_id,omitempty"`
+	// ThreadID names the discussion a comment belongs to, so a reply lands
+	// in the same thread (GitLab's discussion_id; GitHub #1134).
+	ThreadID string `json:"thread_id,omitempty"`
 
 	// AuthorIsTrusted reports that the comment behind this job came from someone
 	// entitled to spend the project's review budget.
@@ -179,6 +187,37 @@ type ReviewLineComment struct {
 // ForgeProvider abstracts a code-hosting forge. Implementations live in
 // internal/forge/<provider> and are constructed already bound to their
 // credentials, so none of these methods take an auth argument.
+// ActionMention and CommandReply mark a comment that addresses the bot but
+// names no command: it asks for a conversational answer, which the relay
+// routes to the source's reply workflow (GitHub #1134,
+// forge-provider-design.md §10.3a).
+const (
+	ActionMention = "mention"
+	CommandReply  = "reply"
+)
+
+// IsReply reports whether the job asks for a conversational answer.
+func (j ForgeJob) IsReply() bool { return j.Command == CommandReply }
+
+// ThreadReplier is implemented by a provider that can answer a comment in
+// its own thread (GitHub #1134, forge-provider-design.md §10.3a): a GitLab
+// discussion on a merge request or an issue. The provider defuses its bot
+// handle in body, so a reply cannot address the bot.
+type ThreadReplier interface {
+	ReplyInThread(ctx context.Context, repo string, number int, isChangeRequest bool, threadID, body string) error
+}
+
+// AuthorChecker is implemented by a provider whose webhooks do not say
+// whether a comment's author has standing in the repository (GitLab: the
+// note hook has no access level). The relay calls it for a comment command
+// before the trust and bot gates read the job (GitHub #1134,
+// forge-provider-design.md §10.1.2). trusted means the author may spend the
+// review budget; bot means the author is a bot. Any err leaves the author
+// untrusted: the check fails closed.
+type AuthorChecker interface {
+	CheckAuthor(ctx context.Context, repo string, authorID int64) (trusted, bot bool, err error)
+}
+
 type ForgeProvider interface {
 	// Name is the provider discriminator ("github" | "gitlab" | "gitea").
 	Name() string

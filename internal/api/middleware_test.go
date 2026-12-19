@@ -644,7 +644,9 @@ func TestAuthMiddleware_WebhookWithHMACOnly(t *testing.T) {
 		Enabled:       true,
 		StaticAPIKeys: map[string][]string{"key-1": nil},
 	})
-	for _, header := range []string{"X-Vornik-Signature", "X-Hub-Signature-256"} {
+	// X-Gitlab-Token and Webhook-Signature since GitHub #1133: without them
+	// every GitLab delivery got a 401 here before its verifier ran.
+	for _, header := range []string{"X-Vornik-Signature", "X-Hub-Signature-256", "X-Gitlab-Token", "Webhook-Signature"} {
 		var reached bool
 		req := newAuthRequest(t, "/api/v1/webhooks/proj-a/github")
 		req.Header.Set(header, "sha256=deadbeef")

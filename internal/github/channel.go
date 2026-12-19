@@ -1649,54 +1649,10 @@ func (c *Channel) buildCommentChannelMessage(p eventPayload, delivery string) co
 	}
 }
 
-// mentionsHandle reports whether body @-mentions handle as a whole word.
-//
-// The handle is a parameter because it is deployment-specific: a CE customer
-// installs their own GitHub App under their own name, and a handle that happens
-// to be a real account (as "@vornik" is — github.com/vornik has existed since
-// 2013) notifies a stranger every time the bot is addressed.
+// mentionsHandle reports whether body @-mentions handle as a whole word
+// (forgereview.MentionsHandle, the one rule since GitHub #1134).
 func mentionsHandle(body, handle string) bool {
-	handle = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(handle), "@"))
-	if handle == "" {
-		return false
-	}
-	needle := "@" + strings.ToLower(handle)
-	lower := strings.ToLower(body)
-	idx := 0
-	for {
-		hit := strings.Index(lower[idx:], needle)
-		if hit < 0 {
-			return false
-		}
-		pos := idx + hit
-		end := pos + len(needle)
-		// Must be word-end: end-of-string, whitespace, or punctuation.
-		if end >= len(lower) {
-			return true
-		}
-		nextRune := lower[end]
-		if !isMentionWordChar(nextRune) {
-			return true
-		}
-		idx = end
-	}
-}
-
-// isMentionWordChar tests one byte of the lowercased body — the
-// caller always passes lower[end], so the function only needs to
-// recognise a-z (no A-Z branch). 0-9 and - / _ extend the
-// word-boundary check so handles like `@vornik-deploy` don't
-// trigger the mention path.
-func isMentionWordChar(b byte) bool {
-	switch {
-	case b >= 'a' && b <= 'z':
-		return true
-	case b >= '0' && b <= '9':
-		return true
-	case b == '-' || b == '_':
-		return true
-	}
-	return false
+	return forgereview.MentionsHandle(body, handle)
 }
 
 // Compile-time guarantees: *Channel satisfies the conversation

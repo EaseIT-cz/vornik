@@ -216,9 +216,19 @@ func (g *Ingest) Record(ctx context.Context, ev Run) *persistence.ForgeCIOutcome
 	// The provider fills in what the webhook does not carry: per-job
 	// conclusions, the run's real timing, and the artifact.
 	if g.reader != nil {
-		if run, err := g.reader.FetchCIRun(ctx, ev.Repo, ev.RunID); err == nil {
+		run, err := g.reader.FetchCIRun(ctx, ev.Repo, ev.RunID)
+		switch {
+		case err == nil:
 			applyRun(out, run)
-		} else {
+		case errors.Is(err, forge.ErrCIRunNotFinished):
+			// The run is running again (a GitLab retry): this hook's outcome
+			// is stale, and the retry's own terminal hook brings the real
+			// one. Record nothing (GitHub #1135, design §10.4a).
+			g.Logger.Info().
+				Str("repo", ev.Repo).Int64("run_id", ev.RunID).
+				Msg("forgeci: the run is running again; not recording a stale outcome")
+			return nil
+		default:
 			g.Logger.Warn().Err(err).
 				Str("repo", ev.Repo).Int64("run_id", ev.RunID).
 				Msg("github task creator: CI run detail unavailable; recording the conclusion alone")
@@ -240,6 +250,7 @@ func applyRun(out *persistence.ForgeCIOutcome, run forge.CIRun) {
 	if run.Conclusion != "" {
 		out.Conclusion = run.Conclusion
 	}
+	out.RunURL = run.URL
 	if run.HeadSHA != "" {
 		out.HeadSHA = run.HeadSHA
 	}
@@ -532,7 +543,11 @@ func renderCIComment(out *persistence.ForgeCIOutcome) string {
 	if len(failed) > 0 {
 		fmt.Fprintf(&b, "\nFailing jobs: %s\n", strings.Join(failed, ", "))
 	}
-	fmt.Fprintf(&b, "\n[View the run](https://github.com/%s/actions/runs/%d)\n", out.Repo, out.RunID)
+	runURL := fmt.Sprintf("https://github.com/%s/actions/runs/%d", out.Repo, out.RunID)
+	if out.RunURL != "" {
+		runURL = out.RunURL // the provider's, constructed the same way (#1135)
+	}
+	fmt.Fprintf(&b, "\n[View the run](%s)\n", runURL)
 	b.WriteString("\nNo review was posted: this commit has already been reviewed, " +
 		"so there is no new code to look at.\n")
 	return b.String()

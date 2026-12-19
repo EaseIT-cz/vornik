@@ -66,11 +66,11 @@ func ParseAllowedCIDRs(entries []string) ([]netip.Prefix, error) {
 	for _, e := range entries {
 		p, err := netip.ParsePrefix(strings.TrimSpace(e))
 		if err != nil {
-			return nil, fmt.Errorf("companion_push.allowed_cidrs: %q is not a CIDR", e)
+			return nil, fmt.Errorf("allowed_cidrs: %q is not a CIDR", e)
 		}
 		p = p.Masked()
 		if p.Addr().Is4In6() {
-			return nil, fmt.Errorf("companion_push.allowed_cidrs: %q is IPv4-mapped; write it as IPv4", e)
+			return nil, fmt.Errorf("allowed_cidrs: %q is IPv4-mapped; write it as IPv4", e)
 		}
 		inside := false
 		for _, r := range privateRanges {
@@ -79,7 +79,7 @@ func ParseAllowedCIDRs(entries []string) ([]netip.Prefix, error) {
 			}
 		}
 		if !inside {
-			return nil, fmt.Errorf("companion_push.allowed_cidrs: %q must lie inside 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7 or 100.64.0.0/10", e)
+			return nil, fmt.Errorf("allowed_cidrs: %q must lie inside 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7 or 100.64.0.0/10", e)
 		}
 		out = append(out, p)
 	}

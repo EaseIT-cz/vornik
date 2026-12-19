@@ -183,6 +183,7 @@ judge-free figures did not move at all, so the judge-free tier is the headline n
 | **Work is durable** | Leased tasks, persisted results, classified failures, resumable runs. |
 | **Memory that compounds** | pgvector RAG with a gate stack, scoped per project and per repo. |
 | **Open-weight friendly** | Point it at your own endpoint — Ollama, vLLM, or a cloud API. |
+| **Reviews on GitHub and GitLab** | Vornik reviews pull and merge requests on the changed lines, turns labelled issues into changes, and reads CI and pipeline outcomes, on GitHub or GitLab (gitlab.com or self-managed). |
 | **Workflows, not prompts** | Multi-step graphs with typed steps, budgets, and approval gates. |
 | **Assistants without your keys** | Hermes, Claude Code, Codex, Cursor, opencode or any MCP agent ask Vornik for work over your private systems; Vornik holds the credentials and returns a checked result, never raw data. |
 | **Sign in from your AI apps** | Claude, ChatGPT, Codex and Cursor connect to Vornik's MCP endpoint with OAuth, so nobody pastes a key; Claude Code signs in with `vornikctl companion login` ([connector guide](https://docs.vornik.io/guides/connectors/)). |
@@ -243,4 +244,4 @@ Contributions welcome under a [CLA](docs/public/contributing.md)
 
 </div>
 
-<!-- summary-reviewed-through: 2026.12.4 -->
+<!-- summary-reviewed-through: 2026.12.5 -->

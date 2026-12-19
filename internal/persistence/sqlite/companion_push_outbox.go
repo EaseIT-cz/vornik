@@ -41,7 +41,7 @@ func (o *CompanionPushOutbox) DueTaskPushes(ctx context.Context, limit int) ([]p
 			WHERE t.creation_source IN ('COMPANION', 'SCHEDULED')
 			  AND t.status IN ('COMPLETED', 'FAILED', 'CANCELLED', 'AWAITING_INPUT', 'AWAITING_APPROVAL')
 		) d
-		WHERE pushed_state IS NULL OR pushed_state <> pushed_name
+		WHERE pushed_state IS NULL OR (pushed_state <> pushed_name AND pushed_state <> ('abandoned:' || pushed_name))
 		ORDER BY waiting DESC, created_at LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
@@ -65,7 +65,8 @@ func (o *CompanionPushOutbox) DueTaskPushes(ctx context.Context, limit int) ([]p
 func (o *CompanionPushOutbox) ClearResumedSteeringPushes(ctx context.Context) (int64, error) {
 	res, err := o.db.ExecContext(ctx, `
 		UPDATE a2a_push_configs SET pushed_state = NULL
-		WHERE (pushed_state = 'approval-required' OR pushed_state = 'input-required' OR pushed_state LIKE 'input-required:%')
+		WHERE (pushed_state IN ('approval-required', 'input-required', 'abandoned:approval-required', 'abandoned:input-required')
+		       OR pushed_state LIKE 'input-required:%' OR pushed_state LIKE 'abandoned:input-required:%')
 		  AND task_id IN (SELECT id FROM tasks WHERE creation_source IN ('COMPANION', 'SCHEDULED')
 		      AND status NOT IN ('COMPLETED', 'FAILED', 'CANCELLED', 'AWAITING_INPUT', 'AWAITING_APPROVAL'))`)
 	if err != nil {
@@ -92,7 +93,7 @@ func (o *CompanionPushOutbox) DueActionPushes(ctx context.Context, limit int) ([
 		LEFT JOIN a2a_push_configs c ON c.task_id = a.task_id
 		WHERE t.creation_source IN ('COMPANION', 'SCHEDULED')
 		  AND a.status IN ('pending', 'approved', 'rejected', 'expired', 'executed', 'failed', 'unknown')
-		  AND (a.pushed_state IS NULL OR a.pushed_state <> `+actionFrontStateSQL+`)
+		  AND (a.pushed_state IS NULL OR (a.pushed_state <> `+actionFrontStateSQL+` AND a.pushed_state <> ('abandoned:' || `+actionFrontStateSQL+`)))
 		ORDER BY a.created_at LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
@@ -136,4 +137,46 @@ func nullToPtr(s sql.NullString) *string {
 	}
 	v := s.String
 	return &v
+}
+
+// abandonedPushesSQL lists both kinds of abandoned push (GitHub #1149).
+const abandonedPushesSQL = `
+	SELECT task_id, '' AS action_id, pushed_state, url FROM a2a_push_configs
+	WHERE pushed_state LIKE 'abandoned:%'
+	UNION ALL
+	SELECT a.task_id, a.action_id, a.pushed_state, COALESCE(c.url, '') FROM broker_actions a
+	LEFT JOIN a2a_push_configs c ON c.task_id = a.task_id
+	WHERE a.pushed_state LIKE 'abandoned:%'`
+
+// AbandonedPushes implements persistence.AbandonedPushLister (GitHub #1149).
+func (o *CompanionPushOutbox) AbandonedPushes(ctx context.Context, limit int) ([]persistence.AbandonedPush, int, error) {
+	var total int
+	if err := o.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (`+abandonedPushesSQL+`) x`).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	rows, err := o.db.QueryContext(ctx, `SELECT * FROM (`+abandonedPushesSQL+`) x ORDER BY task_id, action_id LIMIT ?`, limit)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []persistence.AbandonedPush
+	for rows.Next() {
+		var a persistence.AbandonedPush
+		if err := rows.Scan(&a.TaskID, &a.ActionID, &a.Name, &a.URL); err != nil {
+			return nil, 0, err
+		}
+		out = append(out, a)
+	}
+	return out, total, rows.Err()
+}
+
+// ClearSteeringPush implements persistence.CompanionPushOutbox (GitHub #1150
+// B3-F4).
+func (o *CompanionPushOutbox) ClearSteeringPush(ctx context.Context, taskID string) error {
+	_, err := o.db.ExecContext(ctx, `
+		UPDATE a2a_push_configs SET pushed_state = NULL
+		WHERE task_id = ?
+		  AND (pushed_state IN ('approval-required', 'input-required', 'abandoned:approval-required', 'abandoned:input-required')
+		       OR pushed_state LIKE 'input-required:%' OR pushed_state LIKE 'abandoned:input-required:%')`, taskID)
+	return err
 }

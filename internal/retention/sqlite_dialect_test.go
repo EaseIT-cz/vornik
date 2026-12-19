@@ -45,7 +45,7 @@ func TestSQLite_EverySweepStepRunsClean(t *testing.T) {
 	for _, preview := range []bool{true, false} {
 		_, err := s.run(ctx, policy, preview)
 		assert.NoError(t, err, "run preview=%v", preview)
-		_, err = s.runGlobal(ctx, global, preview)
+		_, err = s.runGlobal(ctx, global, preview, false)
 		assert.NoError(t, err, "runGlobal preview=%v", preview)
 	}
 }

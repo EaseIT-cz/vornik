@@ -114,6 +114,10 @@ type View struct {
 	LastDelivery *time.Time `json:"last_delivered_at,omitempty"`
 }
 
+// MaxURLBytes bounds a subscription target (GitHub #1150 C1-F6): the length
+// browsers and most HTTP servers accept.
+const MaxURLBytes = 2048
+
 // Subscribe creates or changes key's subscription, following section D's
 // table. Every refusal is returned before any write.
 func (s *Service) Subscribe(ctx context.Context, key *persistence.APIKey, in Input) (Result, error) {
@@ -128,6 +132,9 @@ func (s *Service) Subscribe(ctx context.Context, key *persistence.APIKey, in Inp
 		return Result{}, refuse(CodeBadKinds, "%s", err.Error())
 	}
 	url := strings.TrimSpace(in.URL)
+	if len(url) > MaxURLBytes {
+		return Result{}, refuse(CodeBadURL, "url is %d bytes; the limit is %d", len(url), MaxURLBytes)
+	}
 	var allowed []netip.Prefix
 	if s.Allowed != nil {
 		allowed = s.Allowed(key.ProjectID)
@@ -213,15 +220,23 @@ func (s *Service) subscribeLive(ctx context.Context, key *persistence.APIKey, ro
 			}
 			s.Filer.Withdraw(ctx, row.PendingApprovalRequestID)
 		}
-		state := row.State
-		if state == persistence.CompanionSubscriptionDisabled {
-			if _, err := s.Subs.SetState(ctx, key.ID, state, persistence.CompanionSubscriptionActive); err != nil {
+		if row.State == persistence.CompanionSubscriptionDisabled {
+			hit, err := s.Subs.SetState(ctx, key.ID, row.State, persistence.CompanionSubscriptionActive)
+			if err != nil {
 				return Result{}, err
 			}
-			state = persistence.CompanionSubscriptionActive
-			s.kick()
+			if hit {
+				s.kick()
+			}
 		}
-		return Result{Effect: EffectApplied, State: state, Kinds: kinds, URL: row.URL}, nil
+		// The reply states the row as it now is, not what this call meant to
+		// write: a concurrent subscribe may have won a compare-and-set
+		// (GitHub #1150 C1-F3).
+		now, err := s.Subs.GetByKey(ctx, key.ID)
+		if err != nil {
+			return Result{}, fmt.Errorf("the subscription changed while subscribing; call subscribe again: %w", err)
+		}
+		return Result{Effect: EffectApplied, State: now.State, Kinds: now.Kinds, URL: now.URL}, nil
 	}
 	id, link, err := s.Filer.File(ctx, key, t)
 	if err != nil {
@@ -292,13 +307,14 @@ func (s *Service) Get(ctx context.Context, key *persistence.APIKey) (*View, erro
 // backlog); a held URL becomes the URL, keeping the cursor. Idempotent: a
 // second call finds nothing to change.
 func (s *Service) Approved(ctx context.Context, apiKeyID, requestID string, t Target) error {
-	row, err := s.Subs.GetByKey(ctx, apiKeyID)
+	row, err := s.rowFor(ctx, apiKeyID, requestID)
 	if errors.Is(err, persistence.ErrNotFound) {
 		return nil // unsubscribed or the key was revoked meanwhile
 	}
 	if err != nil {
 		return err
 	}
+	apiKeyID = row.APIKeyID // a rotation moved it to the fresh key (#1150 C1-F4)
 	switch {
 	case row.State == persistence.CompanionSubscriptionPendingApproval && row.ApprovalRequestID == requestID:
 		if row.URL != t.URL || row.TokenFrom != t.TokenFrom {
@@ -330,11 +346,30 @@ func (s *Service) Approved(ctx context.Context, apiKeyID, requestID string, t Ta
 // URL is dropped and the old URL stays active. A request the row no
 // longer waits on changes nothing.
 func (s *Service) Closed(ctx context.Context, apiKeyID, requestID string) error {
+	row, err := s.rowFor(ctx, apiKeyID, requestID)
+	if errors.Is(err, persistence.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	apiKeyID = row.APIKeyID // a rotation moved it to the fresh key (#1150 C1-F4)
 	if _, err := s.Subs.DeletePending(ctx, apiKeyID, requestID); err != nil {
 		return err
 	}
-	_, err := s.Subs.ClearPendingURL(ctx, apiKeyID, requestID)
+	_, err = s.Subs.ClearPendingURL(ctx, apiKeyID, requestID)
 	return err
+}
+
+// rowFor finds the row a request decides: the key's row, else the row
+// waiting on the request, which a rotation moved to the fresh key while the
+// request still names the old one (GitHub #1150 C1-F4).
+func (s *Service) rowFor(ctx context.Context, apiKeyID, requestID string) (*persistence.CompanionSubscription, error) {
+	row, err := s.Subs.GetByKey(ctx, apiKeyID)
+	if errors.Is(err, persistence.ErrNotFound) {
+		return s.Subs.GetByRequest(ctx, requestID)
+	}
+	return row, err
 }
 
 func (s *Service) kick() {

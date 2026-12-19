@@ -9,9 +9,12 @@ package approverdevice
 import (
 	"context"
 	"errors"
+	"log"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"vornik.io/vornik/internal/persistence"
 )
@@ -121,5 +124,36 @@ func TestPhone806_AcknowledgeANotice(t *testing.T) {
 	}
 	if res, _ := phone.do(http.MethodPost, "/ui/approve/notices/no-such/ack", nil, nil); res.StatusCode != http.StatusConflict {
 		t.Errorf("ack of an unknown notice answered %d, want 409", res.StatusCode)
+	}
+}
+
+// resetFails is the device repository with a ResetForRetry that fails with
+// an error echoing a forged log line.
+type resetFails struct {
+	persistence.ApproverDeviceRepository
+}
+
+func (resetFails) ResetForRetry(context.Context, string, string, string, time.Time) error {
+	return errors.New("reset apr_r\napproverdevice: FORGED line")
+}
+
+// CE code scanning #217 (go/log-injection; found at review, the CodeQL scan
+// of 2026-12-17): a retry that did not start logged the store's error with
+// %v, so a newline in it forged a second log line. The error is now quoted.
+func TestPhone806_RetryNotStartedLogsOneLine_217(t *testing.T) {
+	f := newFixture(t)
+	srv := serve(t, f)
+	phone := pairedPhone(t, f, srv)
+	failRequest669(t, f, "apr_r", "Add the calendar.", GaveUpPrefix+"60 attempts")
+	f.svc.repo = resetFails{f.svc.repo}
+	var buf strings.Builder
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	if res, _ := phone.do(http.MethodPost, "/ui/approve/apr_r/retry", nil, nil); res.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("retry answered %d, want 500", res.StatusCode)
+	}
+	out := buf.String()
+	if !strings.Contains(out, "did not start") || strings.Contains(out, "\napproverdevice: FORGED") {
+		t.Fatalf("the store's newline reached the log raw:\n%s", out)
 	}
 }

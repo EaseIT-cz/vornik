@@ -71,6 +71,12 @@ type TradingSeriesReport struct {
 	// LedgerWired is false when the probe has no fill or order repository,
 	// so "compared 0" is never read as "compared and clean".
 	LedgerWired bool
+	// The sleeve orphan pass (GitHub #1160): broker accounts examined, the
+	// symbols held there, and the accounts with sleeves not examined
+	// ("<projects>: <why>").
+	SleeveAccounts int
+	SleeveSymbols  int
+	SleeveSkipped  []string
 }
 
 // DurabilityReport is the outcome of probing the active store's commit

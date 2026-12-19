@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"vornik.io/vornik/internal/svcunit"
 )
 
 // processStartedAt is captured once at package load. By the time
@@ -82,8 +84,8 @@ func (h *DoctorHandlers) checkEnvFileFreshness() DoctorCheck {
 		if st.ModTime().After(processStartedAt) {
 			delta := st.ModTime().Sub(processStartedAt).Truncate(time.Second)
 			stale = append(stale, fmt.Sprintf(
-				"%s: modified %s after daemon start — `systemctl --user restart vornik` to reload",
-				e.Path, delta))
+				"%s: modified %s after daemon start — `%s` to reload",
+				e.Path, delta, svcunit.Detect().Restart))
 		}
 	}
 

@@ -158,7 +158,8 @@ func TestSlackChannel_AttachmentFetchIsGuarded_Issue494(t *testing.T) {
 	// Since 2026-12-06 (CE code scanning #115) the fetch also pins the host
 	// to Slack, which refuses this address before any dial; either refusal
 	// keeps the property this test exists for: no connection leaves.
-	refused := err != nil && (strings.Contains(err.Error(), "dial guard") || strings.Contains(err.Error(), "not an https Slack URL"))
+	// The host pin's refusal names the allowed origins (GitHub #1150 E1-F7).
+	refused := err != nil && (strings.Contains(err.Error(), "dial guard") || strings.Contains(err.Error(), "is neither https://slack.com"))
 	if !refused {
 		t.Errorf("attachment fetch from a private address: err = %v, want the host pin's or the dial guard's refusal", err)
 	}

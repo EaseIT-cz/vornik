@@ -410,6 +410,11 @@ func DefaultConfig() *Config {
 			Level:  "info",
 			Format: "json",
 		},
+		// The console is on unless the file turns it off (GitHub #1163):
+		// a fresh Enterprise install's config has no admin block, and the
+		// nav links to pages a false default answered 404 for. Every page
+		// still needs an admin key, an admin session or the owner's read.
+		Admin: AdminConfig{Enabled: true},
 		API: APIConfig{
 			AuthEnabled: true,
 		},

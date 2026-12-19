@@ -79,6 +79,13 @@ type Payload struct {
 	// still fully "known" — the gate must not treat it as "unknown provenance"
 	// and fail closed on every call.
 	OriginalToolsRecorded bool
+	// StepLesson is text shown at the start of one step, rendered as the
+	// retry-exploration rerun surface renders a lesson (replay-verified
+	// lessons design §2.2, #1069). Zero for every other task.
+	StepLesson StepLesson
+	// StartCommit is the commit the replay's worktree starts at; empty
+	// means the project's current commit, as before (#1069 §2.1).
+	StartCommit string
 }
 
 // BudgetOverride is the per-task counterfactual budget override.
@@ -225,6 +232,11 @@ func ExtractPayload(payload json.RawMessage) Payload {
 	if tr, ok := cf["tool_result_override"].(map[string]any); ok {
 		out.ToolResultOverride = toStringMap(tr)
 	}
+	if sl, ok := cf["step_lesson"].(map[string]any); ok {
+		out.StepLesson.Step, _ = sl["step"].(string)
+		out.StepLesson.Text, _ = sl["text"].(string)
+	}
+	out.StartCommit, _ = cf["start_commit"].(string)
 	if b, ok := cf["budget_override"].(map[string]any); ok {
 		out.Budget = budgetFromMap(b)
 	}
@@ -336,4 +348,26 @@ func ForTask(payload json.RawMessage, goalOrigin string) Payload {
 		return p
 	}
 	return Payload{IsReplay: true, Untrusted: true}
+}
+
+// StepLesson is a lesson for one workflow step (#1069).
+type StepLesson struct {
+	Step string
+	Text string
+}
+
+// IsLessonReplay reports whether the task is a lesson replay the engine
+// created: it carries a step lesson and the engine's provenance naming the
+// lesson variable. A step_lesson a caller put in an ordinary task's payload
+// does not count (review e3db).
+func (o Payload) IsLessonReplay() bool {
+	return o.StepLesson.Step != "" && o.Provenance.Known() && o.Provenance.Variable == "lesson"
+}
+
+// LessonFor returns the lesson text for stepID in a lesson replay, or "".
+func (o Payload) LessonFor(stepID string) string {
+	if !o.IsLessonReplay() || o.StepLesson.Step != stepID {
+		return ""
+	}
+	return o.StepLesson.Text
 }

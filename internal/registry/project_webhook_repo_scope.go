@@ -99,8 +99,8 @@ func validateWebhookSourceRepos(repos []string) string {
 			}
 			continue
 		}
-		if forge.ValidateIssueRepo(r) != nil {
-			return `each entry must be "owner/repo", or the list exactly ["*"]`
+		if forge.ValidateRepoPath(r) != nil {
+			return `each entry must be "owner/repo" (or a GitLab "group/subgroup/project"), or the list exactly ["*"]`
 		}
 	}
 	return ""

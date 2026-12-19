@@ -35,6 +35,17 @@ func webhookRepoScopeOutcome(scope registry.WebhookRepoScope, repo string) strin
 	}
 }
 
+// webhookEventRepo is the delivery's repository: GitHub's
+// repository.full_name, else GitLab's project.path_with_namespace (GitHub
+// #1133: reading only the first let every GitLab delivery pass a scoped
+// source as "no repository").
+func webhookEventRepo(event map[string]any) string {
+	if r := strings.TrimSpace(valueAtPath(event, "repository.full_name")); r != "" {
+		return r
+	}
+	return strings.TrimSpace(valueAtPath(event, "project.path_with_namespace"))
+}
+
 // dropOutOfScopeRepo applies the source's repository scope and reports whether
 // it answered the request. An event for a repository outside the scope is
 // acknowledged 200 "filtered" (the provider must not retry a correct
@@ -46,7 +57,7 @@ func (s *Server) dropOutOfScopeRepo(ctx context.Context, w http.ResponseWriter, 
 	// valueAtPath renders a non-string full_name too, so a malformed value
 	// cannot match an owner/repo entry and a scoped source drops it (fails
 	// closed); only an absent or empty one reads as "no repository".
-	repo := strings.TrimSpace(valueAtPath(event, "repository.full_name"))
+	repo := webhookEventRepo(event)
 	outcome := webhookRepoScopeOutcome(source.RepoScope(project), repo)
 	s.apiMetrics.RecordWebhookRepoScope(project.ID, source.Name, outcome)
 	if outcome != webhookRepoScopeDropped {

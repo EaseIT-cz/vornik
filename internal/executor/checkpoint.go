@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -90,7 +91,13 @@ func (e *Executor) scheduleCheckpointFollowUp(ctx context.Context, parent *persi
 	ids, names := e.continuationInputs(ctx, parent.ProjectID, executionID)
 	pctx := map[string]any{"prompt": prompt}
 	if len(ids) > 0 {
-		pctx["prompt"] = prompt + "\n\nFiles the previous run wrote, if they were staged, are in artifacts/in/: " + strings.Join(names, ", ") + "."
+		// Each name quoted, control characters escaped: a file name must not
+		// carry text into the prompt (GitHub #1150 F1-EX5).
+		quoted := make([]string, len(names))
+		for i, n := range names {
+			quoted[i] = strconv.Quote(n)
+		}
+		pctx["prompt"] = prompt + "\n\nFiles the previous run wrote, if they were staged, are in artifacts/in/: " + strings.Join(quoted, ", ") + "."
 		pctx["inputArtifactIDs"] = ids
 	}
 	payload, err := json.Marshal(map[string]any{
@@ -229,6 +236,9 @@ const (
 	continuationMaxFiles     = 20
 	continuationMaxFileBytes = 8 << 20
 	continuationMaxBytes     = 32 << 20
+	// continuationListPage is the one page of the failed run's artifact rows
+	// read; a full page is logged (GitHub #1150 F1-EX4).
+	continuationListPage = 1000
 )
 
 // continuationInputs selects the failed execution's OUTPUT rows: the
@@ -240,10 +250,14 @@ func (e *Executor) continuationInputs(ctx context.Context, projectID, executionI
 		return nil, nil
 	}
 	ex := executionID
-	rows, err := e.artifactRepo.List(ctx, persistence.ArtifactFilter{ProjectID: &projectID, ExecutionID: &ex, PageSize: 1000})
+	rows, err := e.artifactRepo.List(ctx, persistence.ArtifactFilter{ProjectID: &projectID, ExecutionID: &ex, PageSize: continuationListPage})
 	if err != nil {
 		e.logger.Warn().Err(err).Str("execution_id", executionID).Msg("checkpoint: could not list the failed run's files; the continuation gets none")
 		return nil, nil
+	}
+	if len(rows) >= continuationListPage {
+		e.logger.Warn().Str("execution_id", executionID).Int("page", continuationListPage).
+			Msg("checkpoint: the failed run wrote more files than one listing; the continuation considered the first 1000")
 	}
 	newest := map[string]*persistence.Artifact{}
 	for _, a := range rows {

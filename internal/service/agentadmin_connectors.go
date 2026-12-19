@@ -7,9 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"sort"
 	"strings"
+
+	"vornik.io/vornik/internal/httpx/urlhost"
 
 	"vornik.io/vornik/internal/agentadmin"
 	"vornik.io/vornik/internal/agentns"
@@ -182,12 +183,10 @@ func (p connectorPages) List(_ context.Context) ([]approverdevice.ConnectorView,
 	return out, nil
 }
 
+// hostOfURL names a connector by its URL's host: never the raw URL, which
+// can carry a secret (GitHub #1150, urlhost.Of).
 func hostOfURL(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" {
-		return raw
-	}
-	return u.Host
+	return urlhost.Of(raw)
 }
 
 // Namespaces is every agent namespace with a project, and its projects

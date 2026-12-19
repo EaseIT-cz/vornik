@@ -134,7 +134,7 @@ func (s *Service) dismissApplyFailed(w http.ResponseWriter, r *http.Request, id 
 		s.renderStatus(w, http.StatusConflict, "Nothing to dismiss", "This request is not a failed change any more.")
 		return
 	case err != nil:
-		log.Printf("approverdevice: dismiss of %q failed: %v", id, err)
+		log.Printf("approverdevice: dismiss of %q failed: %q", id, err.Error())
 		s.renderStatus(w, http.StatusInternalServerError, "Something went wrong", "Try again in a moment.")
 		return
 	}
@@ -154,7 +154,9 @@ func (s *Service) retryApplyFailed(w http.ResponseWriter, r *http.Request, id st
 		s.renderStatus(w, http.StatusConflict, "Cannot retry", "Only a change that kept failing for a while can be retried, within a week of the request. Ask your assistant to request it again.")
 		return
 	case errors.Is(err, errRetryNotReset):
-		log.Printf("approverdevice: retry of %q did not start: %v", id, err)
+		// %q on the error too: a store error can echo the requested id
+		// (CE code scanning #217, log injection).
+		log.Printf("approverdevice: retry of %q did not start: %q", id, err.Error())
 		s.renderStatus(w, http.StatusInternalServerError, "Something went wrong", "Try again in a moment.")
 		return
 	}

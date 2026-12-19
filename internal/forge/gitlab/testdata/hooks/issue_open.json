@@ -1,0 +1,127 @@
+{
+  "headers": {
+    "Content-Type": "application/json",
+    "User-Agent": "GitLab/19.7.0",
+    "Idempotency-Key": "c73fa5f3-92f4-46e2-a573-2b307359cfb8",
+    "X-Gitlab-Event": "Issue Hook",
+    "X-Gitlab-Webhook-Uuid": "348c0add-da5d-4689-ac50-234f44463f1e",
+    "X-Gitlab-Instance": "http://127.0.0.1:8929",
+    "Webhook-Timestamp": "1797547232",
+    "Webhook-Id": "c73fa5f3-92f4-46e2-a573-2b307359cfb8",
+    "X-Gitlab-Token": "fixture-secret",
+    "X-Gitlab-Event-Uuid": "e127942d-7c5d-4088-ba79-b67f19800ac0",
+    "Accept-Encoding": "gzip;q=1.0,deflate;q=0.6,identity;q=0.3",
+    "Accept": "*/*",
+    "Connection": "close",
+    "Host": "10.88.0.1:9999",
+    "Content-Length": "2132"
+  },
+  "body": {
+    "object_kind": "issue",
+    "event_type": "issue",
+    "user": {
+      "id": 1,
+      "name": "Administrator",
+      "username": "root",
+      "avatar_url": "https://www.gravatar.com/avatar/85e1f1d5867cb2a4b0677651f31c219045149b466ca7fc941c17a4210b860e39?s=80&d=identicon",
+      "email": "[REDACTED]"
+    },
+    "project": {
+      "id": 1,
+      "name": "app",
+      "description": null,
+      "web_url": "http://127.0.0.1:8929/acme/team/app",
+      "avatar_url": null,
+      "git_ssh_url": "git@127.0.0.1:acme/team/app.git",
+      "git_http_url": "http://127.0.0.1:8929/acme/team/app.git",
+      "namespace": "team",
+      "visibility_level": 0,
+      "path_with_namespace": "acme/team/app",
+      "default_branch": "main",
+      "ci_config_path": null,
+      "homepage": "http://127.0.0.1:8929/acme/team/app",
+      "url": "git@127.0.0.1:acme/team/app.git",
+      "ssh_url": "git@127.0.0.1:acme/team/app.git",
+      "http_url": "http://127.0.0.1:8929/acme/team/app.git"
+    },
+    "object_attributes": {
+      "author_id": 1,
+      "closed_at": null,
+      "confidential": false,
+      "created_at": "2026-12-17T22:40:32.137Z",
+      "description": "steps",
+      "discussion_locked": null,
+      "due_date": null,
+      "start_date": null,
+      "id": 1,
+      "iid": 1,
+      "last_edited_at": null,
+      "last_edited_by_id": null,
+      "milestone_id": null,
+      "moved_to_id": null,
+      "duplicated_to_id": null,
+      "project_id": 1,
+      "relative_position": null,
+      "state_id": 1,
+      "time_estimate": 0,
+      "title": "Bug in a",
+      "updated_at": "2026-12-17T22:40:32.137Z",
+      "updated_by_id": null,
+      "type": "Issue",
+      "url": "http://127.0.0.1:8929/acme/team/app/-/work_items/1",
+      "total_time_spent": 0,
+      "time_change": 0,
+      "human_total_time_spent": null,
+      "human_time_change": null,
+      "human_time_estimate": null,
+      "assignee_ids": [],
+      "assignee_id": null,
+      "labels": [],
+      "state": "opened",
+      "severity": "unknown",
+      "customer_relations_contacts": [],
+      "action": "open"
+    },
+    "labels": [],
+    "changes": {
+      "author_id": {
+        "previous": null,
+        "current": 1
+      },
+      "created_at": {
+        "previous": null,
+        "current": "2026-12-17T22:40:32.137Z"
+      },
+      "description": {
+        "previous": null,
+        "current": "steps"
+      },
+      "id": {
+        "previous": null,
+        "current": 1
+      },
+      "iid": {
+        "previous": null,
+        "current": 1
+      },
+      "project_id": {
+        "previous": null,
+        "current": 1
+      },
+      "title": {
+        "previous": null,
+        "current": "Bug in a"
+      },
+      "updated_at": {
+        "previous": null,
+        "current": "2026-12-17T22:40:32.137Z"
+      }
+    },
+    "repository": {
+      "name": "app",
+      "url": "git@127.0.0.1:acme/team/app.git",
+      "description": null,
+      "homepage": "http://127.0.0.1:8929/acme/team/app"
+    }
+  }
+}

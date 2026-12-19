@@ -30,6 +30,26 @@ roles:
         - "grep"
         - "glob"
 
+  - name: "contract-reviewer"
+    modelTier: "complex"
+    description: "Reviews a contract for legal substance as the counterparty's lawyer would: instrument, regulatory roles, data flows, refusals, over-commitment. Not legal advice."
+    # GitHub #1151: no web tool, so a contract never reaches the scraper;
+    # memory_search finds the operator's own legal records.
+    model: "{{.defaultModel}}"
+    runtime:
+      image: "ghcr.io/easeit-cz/vornik-agent:latest"
+      envVars:
+        VORNIK_MAX_TOOL_ITERATIONS: "60"
+    permissions:
+      allowedTools:
+        - "current_time"
+        - "file_read"
+        - "file_write"
+        - "read_many_files"
+        - "grep"
+        - "glob"
+        - "memory_search"
+
   - name: "analyst"
     modelTier: "complex"
     description: "Data validation and research gathering. Reads inputs, queries memory, emits structured findings."

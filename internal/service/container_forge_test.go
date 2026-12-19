@@ -241,3 +241,13 @@ func TestForgeReviewPolicyResolver_ReachesTheGate(t *testing.T) {
 		t.Errorf("nil registry resolved to %+v, want the defaults {true false}", got)
 	}
 }
+
+// GitHub #1133 (forge-provider-design.md §10.1.4): project validation reads
+// forge.BuiltProviders, a fixed list, because vornikctl validates without
+// importing the provider packages. In the daemon, which imports them all
+// (container_forge.go), the registered set must equal that list.
+func TestBuiltProvidersAreRegistered(t *testing.T) {
+	if got, want := strings.Join(forge.Known(), ","), strings.Join(forge.BuiltProviders(), ","); got != want {
+		t.Fatalf("registered providers %q, built list %q: keep forge.builtProviders and the blank imports in container_forge.go equal", got, want)
+	}
+}

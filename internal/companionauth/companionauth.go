@@ -131,7 +131,8 @@ func recoverNext(path string) error {
 	b, rerr := os.ReadFile(next)
 	nf, perr := Parse(string(b))
 	ok := fi.Mode().IsRegular() && fi.Mode().Perm() == 0o600 && rerr == nil && perr == nil
-	if ok {
+	// nf is read only once Parse succeeded (CE code scanning #218/#219).
+	if ok && nf != nil {
 		if cur, err := os.ReadFile(path); err == nil && IsOAuth(string(cur)) {
 			if cf, err := Parse(string(cur)); err == nil && (cf.URL != nf.URL || cf.ClientID != nf.ClientID) {
 				ok = false

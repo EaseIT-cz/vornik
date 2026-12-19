@@ -21,6 +21,12 @@ Wants=network-online.target
 Type=notify
 ExecStart=%h/.local/bin/vornik
 Restart=on-failure
+# The setup page restarts the daemon to apply first-run settings (POST
+# /api/v1/setup/apply): the daemon exits 75 and this unit starts it again.
+# The variable is the unit's declaration that it does; without it the page
+# asks for a terminal, which a managed instance's admin does not have
+# (GitHub #758, #1162).
+Environment=VORNIK_RESTART_ON_EXIT=1
 RestartSec=5
 
 # Environment

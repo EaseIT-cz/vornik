@@ -168,7 +168,7 @@ func (v *approverMemoryView) Page(ctx context.Context, projectID, cursor string,
 	if err != nil {
 		return approverdevice.MemoryPageView{}, err
 	}
-	page, err := s.ListPageWithContext(ctx, projectID, after, limit, deviceRequest(deviceID))
+	page, err := s.ListPageWithContext(ctx, projectID, after, limit, "", deviceRequest(deviceID))
 	if err != nil {
 		return approverdevice.MemoryPageView{}, err
 	}
@@ -293,7 +293,7 @@ func (v *approverMemoryView) Export(ctx context.Context, projectID, deviceID str
 	}
 	var after *memory.ChunkCursor
 	for {
-		page, err := s.ListPageWithContext(ctx, projectID, after, approverMemoryExportPage, deviceRequest(deviceID))
+		page, err := s.ListPageWithContext(ctx, projectID, after, approverMemoryExportPage, "", deviceRequest(deviceID))
 		if err != nil {
 			v.recordExport(ctx, deviceID, projectID, counts, err)
 			return counts, err

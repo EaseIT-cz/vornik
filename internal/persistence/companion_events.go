@@ -2,6 +2,7 @@ package persistence
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
@@ -69,10 +70,9 @@ type CompanionSubscription struct {
 	ID       int64
 	APIKeyID string
 	URL      string
-	// Token is the bearer as given to subscribe; TokenFrom names a namespace
-	// credential, resolved at each send. At most one is set; both are "" for
-	// no bearer.
-	Token     string
+	// TokenFrom names a namespace credential holding the bearer, resolved at
+	// each send; "" for no bearer. There is no plain-token field: the column
+	// token is never read or written (GitHub #1150 C1-F7).
 	TokenFrom string
 	// Kinds is the subscribed set of event kinds.
 	Kinds []string
@@ -95,9 +95,20 @@ type CompanionSubscription struct {
 // machine (design section D's table) is the caller's; these are its
 // row-level steps. Every conditional step is a compare-and-set and reports
 // whether it changed the row.
+// ErrMalformedSubscription marks a subscription row whose stored kinds do
+// not parse. ListByState skips such rows and returns the others with an
+// error wrapping this, naming the skipped ids (GitHub #1150 C3-D9): one bad
+// row must not stop every subscription's pass.
+var ErrMalformedSubscription = errors.New("companion subscription row is malformed")
+
 type CompanionSubscriptionRepository interface {
 	// GetByKey returns the key's subscription, or ErrNotFound.
 	GetByKey(ctx context.Context, apiKeyID string) (*CompanionSubscription, error)
+	// GetByRequest returns the row waiting on requestID, as its first
+	// request or a held URL's; ErrNotFound when none. A rotation moves a row
+	// to the fresh key while its request still names the old one (GitHub
+	// #1150 C1-F4).
+	GetByRequest(ctx context.Context, requestID string) (*CompanionSubscription, error)
 	// Upsert creates the key's row or replaces every field but id and
 	// created_at. CreatedAt zero means now.
 	Upsert(ctx context.Context, s CompanionSubscription) error

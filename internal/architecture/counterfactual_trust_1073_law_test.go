@@ -19,9 +19,22 @@ import (
 	"vornik.io/vornik/internal/testutil/repowalk"
 )
 
-var extractPayloadRestrictors = map[string]string{
-	"internal/executor/replay_containment_1076.go": "IsReplay: a replay refuses actions outside it (#1076)",
-	"internal/executor/container.go":               "IsReplay: a replay needs a per-task key",
+// extractPayloadRestrictors is a list of {file, why} rather than a map
+// literal: the CE export's purity grep refuses any line that opens with a
+// quoted path under internal/enterprise, and a map key opens its line
+// (main CI run 50112307850, 2026-12-17).
+var extractPayloadRestrictors = restrictorSet([]struct{ file, why string }{
+	{file: "internal/executor/replay_containment_1076.go", why: "IsReplay: a replay refuses actions outside it (#1076)"},
+	{file: "internal/executor/container.go", why: "IsReplay: a replay needs a per-task key"},
+	{file: "internal/enterprise/instinct/replay/replay.go", why: "IsReplay: a replay is never chosen as a lesson's source failure (#1069)"},
+})
+
+func restrictorSet(list []struct{ file, why string }) map[string]string {
+	m := make(map[string]string, len(list))
+	for _, r := range list {
+		m[r.file] = r.why
+	}
+	return m
 }
 
 func TestCounterfactualOverridesGoThroughForTask_1073(t *testing.T) {

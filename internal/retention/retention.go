@@ -805,16 +805,26 @@ func positiveOr(v, def int) int {
 // project count. Returns counts + best-effort error — a failure in one table
 // doesn't abort the others.
 func (s *Sweeper) SweepGlobal(ctx context.Context, p GlobalPolicy) (GlobalCounts, error) {
-	return s.runGlobal(ctx, p, false)
+	return s.runGlobal(ctx, p, false, false)
+}
+
+// SweepHousekeeping runs only the fixed-grace sweeps (sessions, keys, link
+// codes, the companion OAuth tables, push targets and companion events).
+// The daemon runs it when retention.enabled is off (GitHub #1148): these are
+// security bounds and housekeeping, not data-retention policy.
+func (s *Sweeper) SweepHousekeeping(ctx context.Context) (GlobalCounts, error) {
+	return s.runGlobal(ctx, GlobalPolicy{}, false, true)
 }
 
 // PreviewGlobal counts what SweepGlobal would prune without
 // deleting. Used by the operator-facing preview surface.
 func (s *Sweeper) PreviewGlobal(ctx context.Context, p GlobalPolicy) (GlobalCounts, error) {
-	return s.runGlobal(ctx, p, true)
+	return s.runGlobal(ctx, p, true, false)
 }
 
-func (s *Sweeper) runGlobal(ctx context.Context, p GlobalPolicy, previewOnly bool) (GlobalCounts, error) {
+// housekeepingOnly skips the policy-driven sweeps and keeps the order of the
+// rest (GitHub #1148).
+func (s *Sweeper) runGlobal(ctx context.Context, p GlobalPolicy, previewOnly, housekeepingOnly bool) (GlobalCounts, error) {
 	if s == nil || s.db == nil {
 		return GlobalCounts{}, nil
 	}
@@ -834,45 +844,49 @@ func (s *Sweeper) runGlobal(ctx context.Context, p GlobalPolicy, previewOnly boo
 
 	// The two caches SKIP at zero: not pruning a performance artifact costs
 	// disk, and the operator chose that.
-	if p.ResponseCacheDays > 0 {
+	policy := !housekeepingOnly
+	if policy && p.ResponseCacheDays > 0 {
 		s.runGlobalPrune(ctx, "llm_response_cache", days(p.ResponseCacheDays, 0), previewOnly,
 			s.pruneResponseCache, &counts.ResponseCache, &firstErr)
 	}
-	if p.EmbeddingCacheDays > 0 {
+	if policy && p.EmbeddingCacheDays > 0 {
 		s.runGlobalPrune(ctx, "embedding_cache", days(p.EmbeddingCacheDays, 0), previewOnly,
 			s.pruneEmbeddingCache, &counts.EmbeddingCache, &firstErr)
 	}
 
-	// The rest always run. ui_sessions / api_keys / link_codes carry fixed
-	// grace periods with no config knob; execution_ratings takes a configured
-	// horizon but treats zero as the DEFAULT rather than as "skip", because the
-	// ratings design chose a number over "forever".
+	// ui_sessions / api_keys / link_codes carry fixed grace periods with no
+	// config knob and run even with retention.enabled off (GitHub #1148);
+	// execution_ratings takes a configured horizon but treats zero as the
+	// DEFAULT rather than as "skip", because the ratings design chose a
+	// number over "forever".
 	s.runGlobalPrune(ctx, "ui_sessions", days(uiSessionGraceDays, uiSessionGraceDays), previewOnly,
 		s.pruneUISessions, &counts.UISessions, &firstErr)
 	s.runGlobalPrune(ctx, "api_keys", days(apiKeyGraceDays, apiKeyGraceDays), previewOnly,
 		s.pruneAPIKeys, &counts.APIKeys, &firstErr)
 	s.runGlobalPrune(ctx, "link_codes", days(linkCodeGraceDays, linkCodeGraceDays), previewOnly,
 		s.pruneLinkCodes, &counts.LinkCodes, &firstErr)
-	s.runGlobalPrune(ctx, "execution_ratings", days(p.EffectiveExecutionRatingsDays(), 0), previewOnly,
-		s.pruneExecutionRatings, &counts.ExecutionRatings, &firstErr)
-	s.runGlobalPrune(ctx, "config_apply_journal", days(p.EffectiveConfigApplyJournalDays(), 0), previewOnly,
-		s.pruneConfigApplyJournal, &counts.ConfigApplyJournal, &firstErr)
+	if policy {
+		s.runGlobalPrune(ctx, "execution_ratings", days(p.EffectiveExecutionRatingsDays(), 0), previewOnly,
+			s.pruneExecutionRatings, &counts.ExecutionRatings, &firstErr)
+		s.runGlobalPrune(ctx, "config_apply_journal", days(p.EffectiveConfigApplyJournalDays(), 0), previewOnly,
+			s.pruneConfigApplyJournal, &counts.ConfigApplyJournal, &firstErr)
 
-	// Derived copies of transcript text (GitHub #394, design §8.2.1/§8.2.2):
-	// always on, zero is the default. Each reports its denominator.
-	s.runGlobalPrune(ctx, "blackbox_trace_cache", days(p.EffectiveBlackboxTraceCacheDays(), 0), previewOnly,
-		func(ctx context.Context, threshold time.Time, previewOnly bool) (int, error) {
-			n, examined, err := s.pruneBlackboxTraceCache(ctx, threshold, previewOnly)
-			counts.BlackboxTraceCacheExamined = examined
-			return n, err
-		}, &counts.BlackboxTraceCache, &firstErr)
-	s.runGlobalPrune(ctx, "project_gists", days(p.EffectiveProjectGistsDays(), 0), previewOnly,
-		func(ctx context.Context, threshold time.Time, previewOnly bool) (int, error) {
-			n, narratives, examined, err := s.pruneProjectGists(ctx, threshold, previewOnly)
-			counts.ProjectGistNarratives = narratives
-			counts.ProjectGistsExamined = examined
-			return n, err
-		}, &counts.ProjectGists, &firstErr)
+		// Derived copies of transcript text (GitHub #394, design §8.2.1/§8.2.2):
+		// always on, zero is the default. Each reports its denominator.
+		s.runGlobalPrune(ctx, "blackbox_trace_cache", days(p.EffectiveBlackboxTraceCacheDays(), 0), previewOnly,
+			func(ctx context.Context, threshold time.Time, previewOnly bool) (int, error) {
+				n, examined, err := s.pruneBlackboxTraceCache(ctx, threshold, previewOnly)
+				counts.BlackboxTraceCacheExamined = examined
+				return n, err
+			}, &counts.BlackboxTraceCache, &firstErr)
+		s.runGlobalPrune(ctx, "project_gists", days(p.EffectiveProjectGistsDays(), 0), previewOnly,
+			func(ctx context.Context, threshold time.Time, previewOnly bool) (int, error) {
+				n, narratives, examined, err := s.pruneProjectGists(ctx, threshold, previewOnly)
+				counts.ProjectGistNarratives = narratives
+				counts.ProjectGistsExamined = examined
+				return n, err
+			}, &counts.ProjectGists, &firstErr)
+	}
 
 	// The companion OAuth tables (GitHub #673 slice 4a): codes, then tokens,
 	// then clients, so a client whose last token falls due goes in the same

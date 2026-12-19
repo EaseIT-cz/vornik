@@ -20,6 +20,10 @@ func TestInstallRecipe_AgentScheduleIsBoundLikeDefineWorkflow(t *testing.T) {
 		"inputs off schema":   {withSchedule(`{"cron":"0 7 * * *","timezone":"UTC","inputs":{"since":"forever"}}`), "schedule.inputs"},
 		"sub-hourly variable": {withVar("digest_cron", "*/10 * * * *"), "at most hourly"},
 		"unknown tz variable": {withVar("timezone", "Mars/Base"), "timezone"},
+		// GitHub #1150 B2a-F3: the schedule's notify meets define_workflow's
+		// checkScheduleNotify (push on, the project's reach, the credential).
+		"notify outside the reach": {withSchedule(`{"cron":"0 7 * * *","timezone":"UTC","inputs":{"since":"24h"},"notify":{"url":"http://10.1.2.3/hook"}}`), "notify"},
+		"notify bad credential":    {withSchedule(`{"cron":"0 7 * * *","timezone":"UTC","inputs":{"since":"24h"},"notify":{"url":"https://hooks.example/x","credential":"lower-case"}}`), "credential"},
 	}
 	for name, tc := range cases {
 		tr := shippedTree(t)

@@ -264,3 +264,12 @@ func humanBytes(n int64) string {
 		return fmt.Sprintf("%dB", n)
 	}
 }
+
+// CheckAgentMemoryLimit is the boot refusal of resolveAgentMemoryLimit for
+// a caller outside the daemon: nil when the daemon would start with this
+// limit, else the reason it would refuse. vornik-enterprise migrate-ce uses
+// it so its check and the boot check are one rule (GitHub #1140).
+func CheckAgentMemoryLimit(raw string, concurrency int, totalBytes int64) error {
+	_, _, err := resolveAgentMemoryLimit(raw, concurrency, totalBytes, 0)
+	return err
+}

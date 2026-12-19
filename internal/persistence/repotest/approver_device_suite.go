@@ -48,6 +48,7 @@ func RunApproverDeviceSuite(t *testing.T, repo persistence.ApproverDeviceReposit
 	t.Run("CreateRequestCapped_bounds_pending_and_recent", func(t *testing.T) { approverCappedCreate(t, newApproverHarness(t, fresh)) })
 	t.Run("CreateRequestCapped_two_concurrent_at_the_limit", func(t *testing.T) { approverCappedCreateConcurrent(t, newApproverHarness(t, fresh)) })
 	t.Run("ExpirePendingRows_returns_what_it_expired", func(t *testing.T) { approverExpirePendingRows(t, newApproverHarness(t, fresh)) })
+	t.Run("ExpirePendingRows_expires_past_one_batch_1150", func(t *testing.T) { approverExpireManyBatches(t, newApproverHarness(t, fresh)) })
 	// Agent-administered design §9.2d, GitHub #264.
 	t.Run("WithdrawRequest_is_one_guarded_transition", func(t *testing.T) { approverWithdraw(t, newApproverHarness(t, fresh)) })
 	t.Run("WithdrawRequest_and_the_expiry_tick_transition_once", func(t *testing.T) { approverWithdrawVsExpiry(t, newApproverHarness(t, fresh)) })

@@ -370,7 +370,9 @@ type MemorySearchResult struct {
 	// Provenance says what provenance established for a companion-delegated
 	// document (#506 C7): "verified", "unavailable: …", "unverified: …", or
 	// "" when it does not apply (memory.ProvenanceLabel).
-	Provenance string  `json:"provenance,omitempty"`
+	Provenance string `json:"provenance,omitempty"`
+	// Authorship is who wrote the chunk (migration 282; #1081).
+	Authorship
 	ChunkID    string  `json:"chunk_id"`
 	ProjectID  string  `json:"project_id"`
 	TaskID     string  `json:"task_id"`
@@ -1287,8 +1289,11 @@ type Server struct {
 	gitReceiveGuards func(ctx context.Context, projectID string) error
 	executor         ExecutorInterface
 	config           *config.Config
-	configSnapshot   *config.SnapshotHolder
-	stepPromptRepo   persistence.StepPromptRepository
+	// authorAttribution is companion.author_attribution, read per request
+	// (#1081); nil falls back to config.
+	authorAttribution func() bool
+	configSnapshot    *config.SnapshotHolder
+	stepPromptRepo    persistence.StepPromptRepository
 	// llmExchangeRepo and exchangeRedactor are the recorder's store and
 	// redaction seam (chat_proxy_exchange.go); nil means no recording.
 	llmExchangeRepo persistence.LLMExchangeRepository

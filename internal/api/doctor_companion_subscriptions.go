@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -36,7 +37,9 @@ func (h *DoctorHandlers) checkCompanionSubscriptions(ctx context.Context) Doctor
 	var items []string
 	for _, state := range []string{persistence.CompanionSubscriptionActive, persistence.CompanionSubscriptionPendingApproval, persistence.CompanionSubscriptionDisabled} {
 		rows, err := h.companionSubs.ListByState(ctx, state)
-		if err != nil {
+		if errors.Is(err, persistence.ErrMalformedSubscription) {
+			items = append(items, fmt.Sprintf("%s subscriptions skipped as malformed (their kinds do not parse; subscribe again to rewrite them): %v", state, err))
+		} else if err != nil {
 			return DoctorCheck{Name: name, Status: "ERROR", Message: fmt.Sprintf("list %s subscriptions: %v", state, err)}
 		}
 		examined += len(rows)

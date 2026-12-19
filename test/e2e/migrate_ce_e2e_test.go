@@ -242,17 +242,38 @@ chat:
 
 	// Run the real binary. PATH prepends the systemctl shim so quiesceCE's
 	// exec.Command("systemctl", ...) finds it.
-	cmd := exec.Command(bin, "migrate-ce",
-		"--from", ceUser,
-		"--out", outCfg,
-		"--secrets-dir", secretsDir,
-		"--configs-dir", configsDir,
-	)
-	// Its own data dir and no inherited VORNIK_* (GitHub #357, testing design 19 §11).
-	cmd.Env = testenv.Clean("VORNIK_DATA_DIR="+filepath.Join(eeRoot, "data"), "PATH="+shimDir+":"+os.Getenv("PATH"))
-	var out, errb bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &errb
+	run := func(extra ...string) (*exec.Cmd, *bytes.Buffer, *bytes.Buffer) {
+		cmd := exec.Command(bin, append([]string{"migrate-ce",
+			"--from", ceUser,
+			"--out", outCfg,
+			"--secrets-dir", secretsDir,
+			"--configs-dir", configsDir,
+		}, extra...)...)
+		// Its own data dir and no inherited VORNIK_* (GitHub #357, testing design 19 §11).
+		cmd.Env = testenv.Clean("VORNIK_DATA_DIR="+filepath.Join(eeRoot, "data"), "PATH="+shimDir+":"+os.Getenv("PATH"))
+		var out, errb bytes.Buffer
+		cmd.Stdout = &out
+		cmd.Stderr = &errb
+		return cmd, &out, &errb
+	}
+
+	// This runner is not an Enterprise host: no vornik user, no linger, no
+	// agent images. Since #1140 migrate-ce takes an inventory first and
+	// refuses on a required gap, writing nothing and leaving CE running
+	// (found at this lane, main CI run 50142352110, 2026-12-17).
+	refused, rOut, rErr := run()
+	if err := refused.Run(); err == nil {
+		t.Fatalf("migrate-ce must refuse on this host's required gaps\nstdout:\n%s", rOut.String())
+	}
+	if !strings.Contains(rErr.String(), "required gaps") || !strings.Contains(rOut.String(), "[gap]") {
+		t.Fatalf("the refusal must name the gaps\nstdout:\n%s\nstderr:\n%s", rOut.String(), rErr.String())
+	}
+	if _, err := os.Stat(outCfg); err == nil {
+		t.Fatal("a refused run must write nothing")
+	}
+
+	// With --accept-gaps the import proceeds and the report still lists them.
+	cmd, out, errb := run("--accept-gaps")
 	if err := cmd.Run(); err != nil {
 		if ee, ok := err.(*exec.ExitError); ok {
 			t.Fatalf("migrate-ce exited %d\nstdout:\n%s\nstderr:\n%s", ee.ExitCode(), out.String(), errb.String())
@@ -261,6 +282,9 @@ chat:
 	}
 
 	// 1. EE-ready guidance printed (quiesce confirmed via the shim).
+	if !strings.Contains(out.String(), "[gap]") {
+		t.Errorf("the accepted run must still list its gaps; got:\n%s", out.String())
+	}
 	if !strings.Contains(out.String(), "enable --now vornik-enterprise") {
 		t.Errorf("expected EE-ready guidance when CE confirmed stopped; got:\n%s", out.String())
 	}

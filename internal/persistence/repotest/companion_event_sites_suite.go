@@ -49,6 +49,12 @@ func subjectEvents(t *testing.T, events persistence.CompanionEventRepository, cu
 	t.Helper()
 	var out []siteEvent
 	for _, ev := range eventsAfter(t, companionEventsHarness{Events: events}, cursor, subject) {
+		// GitHub #1150 C2b-F7: an event without the field its kind is judged
+		// by reaches nobody (companionevents.Visible), so every site must set
+		// it. Each case here reads its events through this collector.
+		if missing := unscopedEvent(ev); missing != "" {
+			t.Errorf("event %d (%s %s) has no %s: no subscriber can see it", ev.ID, ev.Kind, ev.State, missing)
+		}
 		out = append(out, siteEvent{ev.Kind, ev.State, ev.ProjectID})
 	}
 	return out
@@ -379,4 +385,19 @@ func sitesBudgetDedupe(t *testing.T, h CompanionEventSitesHarness) {
 		}
 	}
 	wantEvents(t, "budget", subjectEvents(t, h.Events, cursor, project), inbox(project, "budget_near_cap"))
+}
+
+// unscopedEvent names the scope field ev lacks, or "".
+func unscopedEvent(ev persistence.CompanionEvent) string {
+	switch ev.Kind {
+	case companionevents.KindApproval, companionevents.KindCredential:
+		if ev.Namespace == "" {
+			return "namespace"
+		}
+	default:
+		if ev.ProjectID == "" {
+			return "project_id"
+		}
+	}
+	return ""
 }

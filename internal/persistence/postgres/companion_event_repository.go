@@ -110,7 +110,9 @@ func NewCompanionSubscriptionRepository(db DBTX) *CompanionSubscriptionRepositor
 	return &CompanionSubscriptionRepository{db: db}
 }
 
-const companionSubscriptionColumns = `id, api_key_id, url, COALESCE(token, ''), COALESCE(token_from, ''), kinds, cursor, state,
+// token is never read or written: a bearer comes only from token_from
+// (GitHub #1150 C1-F7).
+const companionSubscriptionColumns = `id, api_key_id, url, COALESCE(token_from, ''), kinds, cursor, state,
 	COALESCE(approval_request_id, ''), COALESCE(pending_url, ''), COALESCE(pending_approval_request_id, ''),
 	created_at, last_delivered_at, failing_since`
 
@@ -118,12 +120,12 @@ func scanCompanionSubscription(sc interface{ Scan(...any) error }) (*persistence
 	var s persistence.CompanionSubscription
 	var kinds string
 	var delivered, failing sql.NullTime
-	if err := sc.Scan(&s.ID, &s.APIKeyID, &s.URL, &s.Token, &s.TokenFrom, &kinds, &s.Cursor, &s.State,
+	if err := sc.Scan(&s.ID, &s.APIKeyID, &s.URL, &s.TokenFrom, &kinds, &s.Cursor, &s.State,
 		&s.ApprovalRequestID, &s.PendingURL, &s.PendingApprovalRequestID, &s.CreatedAt, &delivered, &failing); err != nil {
 		return nil, err
 	}
 	if err := json.Unmarshal([]byte(kinds), &s.Kinds); err != nil {
-		return nil, fmt.Errorf("companion subscription kinds: %w", err)
+		return nil, fmt.Errorf("%w: subscription %d kinds: %v", persistence.ErrMalformedSubscription, s.ID, err)
 	}
 	if delivered.Valid {
 		t := delivered.Time
@@ -146,6 +148,19 @@ func (r *CompanionSubscriptionRepository) GetByKey(ctx context.Context, apiKeyID
 	return s, mapDBError(err)
 }
 
+// GetByRequest implements persistence.CompanionSubscriptionRepository.
+func (r *CompanionSubscriptionRepository) GetByRequest(ctx context.Context, requestID string) (*persistence.CompanionSubscription, error) {
+	if requestID == "" {
+		return nil, persistence.ErrNotFound
+	}
+	s, err := scanCompanionSubscription(r.db.QueryRowContext(ctx,
+		`SELECT `+companionSubscriptionColumns+` FROM companion_subscriptions WHERE approval_request_id = $1 OR pending_approval_request_id = $1`, requestID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, persistence.ErrNotFound
+	}
+	return s, err
+}
+
 // Upsert implements persistence.CompanionSubscriptionRepository.
 func (r *CompanionSubscriptionRepository) Upsert(ctx context.Context, s persistence.CompanionSubscription) error {
 	if s.APIKeyID == "" || s.URL == "" {
@@ -164,15 +179,15 @@ func (r *CompanionSubscriptionRepository) Upsert(ctx context.Context, s persiste
 		created = time.Now().UTC()
 	}
 	_, err = r.db.ExecContext(ctx, `
-		INSERT INTO companion_subscriptions (api_key_id, url, token, token_from, kinds, cursor, state,
+		INSERT INTO companion_subscriptions (api_key_id, url, token_from, kinds, cursor, state,
 			approval_request_id, pending_url, pending_approval_request_id, created_at, last_delivered_at, failing_since)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-		ON CONFLICT (api_key_id) DO UPDATE SET url = EXCLUDED.url, token = EXCLUDED.token,
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+		ON CONFLICT (api_key_id) DO UPDATE SET url = EXCLUDED.url, token = NULL,
 			token_from = EXCLUDED.token_from, kinds = EXCLUDED.kinds, cursor = EXCLUDED.cursor,
 			state = EXCLUDED.state, approval_request_id = EXCLUDED.approval_request_id,
 			pending_url = EXCLUDED.pending_url, pending_approval_request_id = EXCLUDED.pending_approval_request_id,
 			last_delivered_at = EXCLUDED.last_delivered_at, failing_since = EXCLUDED.failing_since`,
-		s.APIKeyID, s.URL, nullableStringIfEmpty(s.Token), nullableStringIfEmpty(s.TokenFrom), string(kindsJSON), s.Cursor, s.State,
+		s.APIKeyID, s.URL, nullableStringIfEmpty(s.TokenFrom), string(kindsJSON), s.Cursor, s.State,
 		nullableStringIfEmpty(s.ApprovalRequestID), nullableStringIfEmpty(s.PendingURL), nullableStringIfEmpty(s.PendingApprovalRequestID),
 		created.UTC(), utcTimePtr(s.LastDeliveredAt), utcTimePtr(s.FailingSince))
 	return mapDBError(err)
@@ -198,14 +213,22 @@ func (r *CompanionSubscriptionRepository) ListByState(ctx context.Context, state
 	}
 	defer func() { _ = rows.Close() }()
 	var out []persistence.CompanionSubscription
+	var bad []error
 	for rows.Next() {
 		s, err := scanCompanionSubscription(rows)
+		if errors.Is(err, persistence.ErrMalformedSubscription) {
+			bad = append(bad, err) // skipped; the others are served (#1150 C3-D9)
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, *s)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, errors.Join(bad...)
 }
 
 // AdvanceCursor implements persistence.CompanionSubscriptionRepository.

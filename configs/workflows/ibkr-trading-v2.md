@@ -199,7 +199,10 @@ and reject only on materially adverse news (a company-specific event that
 breaks the setup, such as a guidance cut, a regulatory action or a major
 legal ruling) or a broken invariant above. Never raise a qty. If news_recent
 fails for a symbol, approve on the other checks and say in the rejection-free
-review text that its news check failed.
+review text that its news check failed. An open whose rationale says "recovery entry
+(#1158)" is the paper trial of entries below SPY's SMA200: the engine checked
+SPY's SMA20 and three-session return and halved the risk. Do not reject it
+because SPY is below its SMA200, and do not raise its qty.
 
 For closes: verify side and exact held quantity afresh; reject a flat symbol,
 wrong side, or oversized close. Exempt valid exits from entry count, entry

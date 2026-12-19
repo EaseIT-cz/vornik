@@ -190,7 +190,9 @@ func (c *Channel) checkSlackFileURL(raw string) error {
 	}
 	allowed := c.isConfiguredAPIURL(parsed) || (parsed.Scheme == "https" && isSlackHost(parsed.Hostname()))
 	if parsed.Host == "" || !allowed {
-		return fmt.Errorf("slack channel: file URL %q is not an https Slack URL", raw)
+		// Name what is allowed (GitHub #1150 E1-F7): https on slack.com or a
+		// subdomain, or the configured API base's scheme and host.
+		return fmt.Errorf("slack channel: file URL %q is neither https://slack.com (or a subdomain) nor the configured API host %s", raw, c.configuredAPIOrigin())
 	}
 	return nil
 }
@@ -350,4 +352,14 @@ func (c *Channel) FetchAttachment(ctx context.Context, a conversation.Attachment
 	// The caller caps the read (MaxBytesPerImage) — returning the stream rather than
 	// bytes is what lets it do that without this function guessing a limit.
 	return resp.Body, nil
+}
+
+// configuredAPIOrigin is the configured API base's scheme://host, for
+// messages; "" when it does not parse.
+func (c *Channel) configuredAPIOrigin() string {
+	u, err := url.Parse(c.apiBaseURL)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host
 }

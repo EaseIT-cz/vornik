@@ -1478,7 +1478,7 @@ type AdminConfig struct {
 	// Enabled gates the entire admin surface. When false, every
 	// `/ui/admin/*` URL returns 404 NOT 403 (per design doc §10 —
 	// hiding the surface from probes is the whole point).
-	Enabled bool `yaml:"enabled" doc:"Turns the admin surface on. When false, every admin page answers 404 rather than 403, so its existence is not disclosed. Default false."`
+	Enabled bool `yaml:"enabled" doc:"Turns the admin surface on. Default true: every admin page still needs an admin key, an admin session or, on a managed instance, the owner's read. Set false to hide it: every admin page then answers 404 rather than 403, so its existence is not disclosed."`
 	// AllowedKeys lists the `sk-vornik-*` keys that have admin
 	// scope. Static-keys map values (legacy) are matched against
 	// this list verbatim; DB-backed keys are matched against the
@@ -3794,6 +3794,9 @@ type InstinctConfig struct {
 	// Lift tunes the lift_eval pass (gated by Consumers.LiftEval). All
 	// zero → design defaults; inert while Consumers.LiftEval is false.
 	Lift InstinctLiftConfig `yaml:"lift"`
+
+	// Admission gates replay-verified lessons (#1069). Default off.
+	Admission InstinctAdmissionConfig `yaml:"admission"`
 }
 
 // InstinctLiftConfig tunes the lift_eval pass (all zero → design defaults).

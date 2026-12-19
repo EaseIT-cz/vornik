@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -96,6 +97,10 @@ func (s *Server) fetchCIMD(ctx context.Context, id string) (name string, redirec
 		ClientName              string   `json:"client_name"`
 		RedirectURIs            []string `json:"redirect_uris"`
 		TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method"`
+		// TokenEndpointAuthMethodsSupported lets a client that prefers a
+		// confidential method say it can also sign in as a public one
+		// (ChatGPT, GitHub #1172).
+		TokenEndpointAuthMethodsSupported []string `json:"token_endpoint_auth_methods_supported"`
 	}
 	if err := json.Unmarshal(body, &doc); err != nil {
 		return "", nil, errCIMD{"the description is not a JSON object"}
@@ -107,7 +112,7 @@ func (s *Server) fetchCIMD(ctx context.Context, id string) (name string, redirec
 		return "", nil, errCIMD{"the description has no client_name"}
 	case len(doc.RedirectURIs) == 0:
 		return "", nil, errCIMD{"the description lists no redirect_uris"}
-	case doc.TokenEndpointAuthMethod != "" && doc.TokenEndpointAuthMethod != "none":
+	case !publicClientDoc(doc.TokenEndpointAuthMethod, doc.TokenEndpointAuthMethodsSupported):
 		return "", nil, errCIMD{"only public clients may sign in (token_endpoint_auth_method none)"}
 	}
 	return capRunes(strings.TrimSpace(doc.ClientName), oauthClientNameMax), doc.RedirectURIs, nil
@@ -146,4 +151,17 @@ func (s *Server) cimdClientRow(ctx context.Context, id string, o *config.Compani
 		return nil, err
 	}
 	return s.companionOAuth.GetOAuthClient(ctx, id)
+}
+
+// publicClientDoc reports whether a metadata document's client can sign in
+// as a public client, the only kind this server accepts (its metadata
+// offers token_endpoint_auth_methods_supported ["none"]): its method is
+// none or unset, or its supported methods include none (LLD 25, CIMD step
+// 4, amended for GitHub #1172). ChatGPT declares private_key_jwt and
+// supports none, so the shared method is none and it signs in with PKCE.
+func publicClientDoc(method string, supported []string) bool {
+	if method == "" || method == "none" {
+		return true
+	}
+	return slices.Contains(supported, "none")
 }

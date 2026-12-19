@@ -412,6 +412,14 @@ func (c *Container) emitFirstSeenProjects(ctx context.Context) {
 // daemon restart. The memory pipeline holds the authoritative live value for
 // these two knobs after a hot-reload; c.Config is intentionally left untouched
 // to avoid racing the many goroutines that hold its pointer.
+// logOAuthMemberWarnings logs every companion.oauth member entry whose keys
+// cannot start tasks or that grants nothing (GitHub #1112).
+func (c *Container) logOAuthMemberWarnings(cfg *config.Config) {
+	for _, w := range cfg.Companion.OAuth.Warnings() {
+		c.Logger.Warn().Msg(w)
+	}
+}
+
 func (c *Container) applyHotConfig() {
 	staged := c.stagedConfig
 	prov := c.stagedProvenance
@@ -424,6 +432,9 @@ func (c *Container) applyHotConfig() {
 	// is what `config show` reads (resolved-config provenance design §4.1).
 	// Written under the reloader's reloadMu, which serialises reload attempts.
 	c.configSnapshot.Store(staged, prov)
+	// companion.oauth is read live, so a reload that adds a member entry
+	// granting nothing is named now, not at the next start (#1150 C2b-F10).
+	c.logOAuthMemberWarnings(staged)
 	// control_plane.self_heal_enabled hot-applies (actionable-proposals §7):
 	// the tune/self-heal workers read the live value per tick, so flipping
 	// the flag + reload hands the failed-rate signal over/back without a

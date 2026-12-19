@@ -10,6 +10,7 @@ import (
 	"hash/fnv"
 	"unicode/utf8"
 
+	"vornik.io/vornik/internal/counterfactual"
 	"vornik.io/vornik/internal/outputguard"
 	"vornik.io/vornik/internal/persistence"
 	"vornik.io/vornik/internal/playbook"
@@ -43,11 +44,24 @@ func (e *Executor) exploreLesson(ctx context.Context, task *persistence.Task, ex
 		return ""
 	}
 	// A replay is no arm of this experiment: unrecorded, a lesson is shown to
-	// no one, and a replay records nothing (GitHub #1077).
+	// no one, and a replay records nothing (GitHub #1077). That covers a
+	// lesson replay too (#1069 §2.2: no other lesson may enter its
+	// lesson-against-placebo comparison).
 	if isReplayTask(task) {
 		return ""
 	}
-	lesson, err := playbook.ExplorationLessonForWorkflow(ctx, e.instinctRepo, class, task.ProjectID, role, execution.WorkflowID)
+	var allow func(string) bool
+	if e.lessonAdmission != nil {
+		// Replay-verified lessons (#1069 §2.3): only admitted lessons. A
+		// failed lookup shows nothing rather than an unproven lesson.
+		admitted, aerr := e.lessonAdmission.Admitted(ctx, task.ProjectID)
+		if aerr != nil {
+			e.logger.Debug().Err(aerr).Str("task_id", task.ID).Msg("retry exploration: admitted lessons unreadable; nothing shown")
+			return ""
+		}
+		allow = func(id string) bool { return admitted[id] }
+	}
+	lesson, err := playbook.ExplorationLessonAmong(ctx, e.instinctRepo, class, task.ProjectID, role, execution.WorkflowID, allow)
 	if err != nil || lesson == nil {
 		if err != nil {
 			e.logger.Debug().Err(err).Str("task_id", task.ID).Msg("retry exploration: lesson lookup failed; retry proceeds without one")
@@ -82,7 +96,7 @@ func (e *Executor) exploreLesson(ctx context.Context, task *persistence.Task, ex
 		e.logger.Info().Str("instinct_id", lesson.ID).Str("lesson", text).Str("surface", surface).
 			Msg("retry exploration: a lesson entered a prompt for the first time")
 	}
-	return exploredLessonIntro + untrusted.WrapLabeled("learned_lesson", text)
+	return renderLesson(text)
 }
 
 func (e *Executor) countExploration(surface, arm string) {
@@ -124,4 +138,28 @@ func cutRunes(s string, limit int) string {
 		limit--
 	}
 	return s[:limit]
+}
+
+// renderLesson is how a lesson enters a step prompt: the intro and the
+// labelled untrusted block, bounded. One renderer for retry exploration and
+// for a replay's lesson, so a replay tests a lesson exactly as agents see
+// it (#1069 §2.2 step 3).
+func renderLesson(text string) string {
+	return exploredLessonIntro + untrusted.WrapLabeled("learned_lesson", cutRunes(text, explorationMaxLessonChars))
+}
+
+// replayLesson returns the rendered lesson a lesson replay carries for
+// stepID, or "" (not a lesson replay, another step, or text the output
+// guard flags). The guard scans the text as it will be shown, after the cut
+// (review e3db).
+func replayLesson(task *persistence.Task, stepID string) string {
+	if task == nil {
+		return ""
+	}
+	// ForTask (#1073): only an engine-made replay carries a lesson to apply.
+	text := cutRunes(counterfactual.ForTask(task.Payload, task.GoalOrigin).LessonFor(stepID), explorationMaxLessonChars)
+	if text == "" || outputguard.Scan(text).HasFinding() {
+		return ""
+	}
+	return renderLesson(text)
 }

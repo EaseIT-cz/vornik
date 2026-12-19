@@ -61,6 +61,7 @@ func loadShippedWorkflows(t *testing.T) map[string]*Workflow {
 func TestShippedWorkflows_RequireOutputGlob(t *testing.T) {
 	want := map[string]map[string]string{
 		"companion-architectural-review": {"review": "artifacts/out/review.md"},
+		"companion-contract-review":      {"review": "artifacts/out/review.md"},
 		"companion-data-validation":      {"validate": "artifacts/out/findings.md"},
 		"companion-doc-review":           {"review": "artifacts/out/review.md"},
 		"companion-report-summarize":     {"summarize": "artifacts/out/summary.md"},

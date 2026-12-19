@@ -186,7 +186,7 @@ type MemoryCompanionAdapter interface {
 	// `OR repo_scope IS NULL` clause). When true AND repoScope is
 	// non-empty, NULL-scoped chunks are excluded — operators get a
 	// real strict-scope view without retagging the leak surface.
-	RecentMemory(ctx context.Context, projectID string, limit int, repoScope string, strictScope, onlyUntagged bool, actorKind, actorID string) ([]RecentMemoryEntry, error)
+	RecentMemory(ctx context.Context, projectID string, limit int, repoScope string, strictScope, onlyUntagged bool, author, actorKind, actorID string) ([]RecentMemoryEntry, error)
 
 	// ListRepoScopes returns the distinct repo_scope values in the
 	// project with chunk counts per scope. Powers the companion
@@ -242,6 +242,9 @@ type RecentMemoryEntry struct {
 	// can see the migration-grace leak surface vs. a properly
 	// scoped row.
 	RepoScope string `json:"repo_scope,omitempty"`
+
+	// Authorship is who wrote the chunk (migration 282; #1081).
+	Authorship
 
 	// IngestStatus tells the client whether the chunk is fully
 	// searchable. One of:
@@ -398,6 +401,9 @@ type recallArgs struct {
 	// retrieval quality more than turnaround — a benchmark measuring the agent
 	// path, or an operator digging for something the fast path missed.
 	Sufficient bool `json:"sufficient"`
+	// AuthorID keeps only chunks that key wrote or requested (#1081); it
+	// never matches a name.
+	AuthorID string `json:"author_id"`
 }
 
 type recallHit struct {
@@ -416,6 +422,8 @@ type recallHit struct {
 	// non-empty value is the operator-supplied scope token, or
 	// '*' for cross-cutting. 2026-05-28 investigation closure.
 	RepoScope string `json:"repo_scope,omitempty"`
+	// Authorship is who wrote the chunk (migration 282; #1081).
+	Authorship
 	// Provenance says what provenance established for a companion-delegated
 	// document (#506 C7): verified, unavailable (no clone of its repository,
 	// trusted as before provenance checks), or unverified with the reason,
@@ -459,6 +467,10 @@ type recallResult struct {
 	Guidance              string                   `json:"guidance,omitempty"`
 	VerdictBasis          *RoutingVerdictBasisWire `json:"verdict_basis,omitempty"`
 	WidenRounds           int                      `json:"widen_rounds,omitempty"`
+	// AuthorWithheld counts the fetched hits (at most 50) the author_id
+	// filter dropped, so a short answer reads as a filtered one (#1081). It
+	// counts within the fetched hits only, not every match in the project.
+	AuthorWithheld int `json:"author_withheld,omitempty"`
 	// RetrievalMethod is the path this recall actually took —
 	// "context-assembly+rerank" or "context-assembly" — observed from what the
 	// searcher did, not derived from configuration. A rerank runs only when it
@@ -495,6 +507,11 @@ func (s *Server) companionToolRecall(ctx context.Context, key *persistence.APIKe
 	}
 	args.Query = strings.TrimSpace(args.Query)
 	args.Class = strings.TrimSpace(args.Class)
+	authorID, ferr := s.authorFilter(args.AuthorID)
+	if ferr != nil {
+		return "", ferr
+	}
+	args.AuthorID = authorID
 	if args.Query == "" {
 		return "", errors.New("query is required")
 	}
@@ -504,8 +521,14 @@ func (s *Server) companionToolRecall(ctx context.Context, key *persistence.APIKe
 	if args.Limit > 50 {
 		args.Limit = 50
 	}
+	// An author filter is applied after the search, so fetch the widest
+	// window the tool allows and trim to the requested limit afterwards.
+	fetchLimit := args.Limit
+	if args.AuthorID != "" {
+		fetchLimit = 50
+	}
 	opts := RecallOptions{
-		Limit:       args.Limit,
+		Limit:       fetchLimit,
 		ActorKind:   companionActorKind(key),
 		ActorID:     key.ID,
 		RepoScope:   effectiveRepoScope(key, args.RepoScope),
@@ -571,13 +594,19 @@ func (s *Server) companionToolRecall(ctx context.Context, key *persistence.APIKe
 	// filterHits applies min_score, the counterfactual exclusion and the
 	// class filter; design_record's strict recount (§11.14) uses it too, so
 	// both counts examine the same kind of hit.
+	withheld := 0 // hits the author filter dropped, of those fetched (#1081)
 	filterHits := func(results []MemorySearchResult) []recallHit {
 		hits := make([]recallHit, 0, len(results))
+		withheld = 0
 		for _, r := range results {
 			if args.MinScore > 0 && r.Score < args.MinScore {
 				continue
 			}
 			if cfExclude.IsChunkExcluded(r.ChunkID) {
+				continue
+			}
+			if args.AuthorID != "" && r.KeyID() != args.AuthorID {
+				withheld++
 				continue
 			}
 			// LLD-22 `class` filter. MemorySearchResult now carries the
@@ -601,6 +630,7 @@ func (s *Server) companionToolRecall(ctx context.Context, key *persistence.APIKe
 				IsAlive:          r.IsAlive,
 				LastCheckedAt:    r.LastCheckedAt,
 				RepoScope:        r.RepoScope,
+				Authorship:       s.shownAuthorship(r.Authorship),
 				Provenance:       r.Provenance,
 				Confidence:       r.Confidence,
 				ValidationStatus: r.ValidationStatus,
@@ -611,6 +641,9 @@ func (s *Server) companionToolRecall(ctx context.Context, key *persistence.APIKe
 		return hits
 	}
 	hits := filterHits(results)
+	if args.AuthorID != "" && len(hits) > args.Limit { // the widened fetch; plain recall is never trimmed here
+		hits = hits[:args.Limit]
+	}
 	// GitHub #587 (operations-api-contract-design.md §7.2.2): a recall
 	// that returns a hit is the instance's first recall.
 	if len(hits) > 0 {
@@ -642,6 +675,8 @@ func (s *Server) companionToolRecall(ctx context.Context, key *persistence.APIKe
 		Hits:      hits,
 		Returned:  len(hits),
 		ElapsedMS: time.Since(start).Milliseconds(),
+
+		AuthorWithheld: withheld,
 		// Observed, not requested: obs was filled in by the search path itself.
 		RetrievalMethod: obs.Method(),
 		DesignRecord:    designRec,
@@ -661,6 +696,9 @@ func (s *Server) companionToolRecall(ctx context.Context, key *persistence.APIKe
 
 type recentMemoryArgs struct {
 	Limit int `json:"limit"`
+	// AuthorID keeps only chunks that key wrote or requested (#1081); it
+	// never matches a name.
+	AuthorID string `json:"author_id"`
 	// RepoScope filters the digest to one repo's chunks plus '*'
 	// + NULL. Empty = project-wide. Migration 75. Filter logic
 	// lands in B-3; this slice wires the surface.
@@ -687,6 +725,8 @@ type recentMemoryEntry struct {
 	// RepoScope surfaces the chunk's actual scope token so the
 	// client can spot NULL-scoped leak-throughs. Empty = NULL-scoped.
 	RepoScope string `json:"repo_scope,omitempty"`
+	// Authorship is who wrote the chunk (migration 282; #1081).
+	Authorship
 	// IngestStatus tells the client whether the chunk is fully
 	// searchable: "ready", "pending_embedding", or
 	// "pending_classification". See api.IngestStatus* constants.
@@ -721,6 +761,10 @@ func (s *Server) companionToolRecentMemory(ctx context.Context, key *persistence
 		args.Limit = 20
 	}
 
+	recentAuthor, ferr := s.authorFilter(args.AuthorID)
+	if ferr != nil {
+		return "", ferr
+	}
 	entries, err := s.memoryCompanion.RecentMemory(
 		ctx,
 		key.ProjectID,
@@ -728,6 +772,7 @@ func (s *Server) companionToolRecentMemory(ctx context.Context, key *persistence
 		effectiveRepoScope(key, args.RepoScope),
 		args.StrictScope,
 		args.OnlyUntagged,
+		recentAuthor,
 		companionActorKind(key),
 		key.ID,
 	)
@@ -752,6 +797,7 @@ func (s *Server) companionToolRecentMemory(ctx context.Context, key *persistence
 			Snippet:      snippet,
 			CreatedAt:    e.CreatedAt,
 			RepoScope:    e.RepoScope,
+			Authorship:   s.shownAuthorship(e.Authorship),
 			IngestStatus: e.IngestStatus,
 		})
 	}
@@ -767,10 +813,34 @@ type listScopesEntry struct {
 	Chunks int    `json:"chunks"`
 }
 
+type listScopesAuthor struct {
+	AuthorID string `json:"author_id"` // empty = no author recorded
+	Author   string `json:"author"`    // the key's current name; empty = unknown
+	Chunks   int    `json:"chunks"`
+}
+
 type listScopesResult struct {
 	ProjectID string            `json:"project_id"`
 	Scopes    []listScopesEntry `json:"scopes"`
 	Returned  int               `json:"returned"`
+	// Authors is the live chunk count per author label (migration 282), so
+	// "who is writing to this memory" is one call. Present only when the
+	// daemon's memory adapter can count authors.
+	Authors []listScopesAuthor `json:"authors,omitempty"`
+}
+
+// MemoryAuthorCounter is the optional adapter capability behind
+// list_scopes.authors.
+type MemoryAuthorCounter interface {
+	ListAuthors(ctx context.Context, projectID string) ([]AuthorCount, error)
+}
+
+// AuthorCount is one author key's live chunk count; AuthorID "" =
+// unattributed, Author "" = the key's name is unknown.
+type AuthorCount struct {
+	AuthorID string
+	Author   string
+	Chunks   int
 }
 
 // companionToolListScopes returns the distinct repo_scope values in
@@ -798,6 +868,15 @@ func (s *Server) companionToolListScopes(ctx context.Context, key *persistence.A
 		out.Scopes = append(out.Scopes, listScopesEntry(r))
 	}
 	out.Returned = len(out.Scopes)
+	if ac, ok := s.memoryCompanion.(MemoryAuthorCounter); ok && s.authorAttributionOn() {
+		// Best effort: the scope inventory is the answer; a failed author
+		// count only leaves the breakdown out.
+		if authors, aerr := ac.ListAuthors(ctx, key.ProjectID); aerr == nil {
+			for _, a := range authors {
+				out.Authors = append(out.Authors, listScopesAuthor(a))
+			}
+		}
+	}
 	b, _ := json.MarshalIndent(out, "", "  ")
 	return string(b), nil
 }

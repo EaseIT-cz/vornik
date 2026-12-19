@@ -544,6 +544,7 @@ func (c *Container) initScheduler() error {
 		// shown on half of the matching step retries, withheld on the other
 		// half. Double-gated: instinct.enabled AND
 		// consumers.retry_exploration.
+		executor.WithLessonAdmission(c.lessonAdmissionRepo()),
 		executor.WithInstinctRetryExploration(
 			c.Config != nil && c.Config.Instinct.Enabled && c.Config.Instinct.Consumers.RetryExploration,
 		),
@@ -809,6 +810,10 @@ func (c *Container) initScheduler() error {
 			WithCIGate(forgeCIOutcomes, blocksApproval).
 			WithSecretsDetector(c.secretsDetector). // GitHub #801 C
 			WithCanaryFloors(c.canaryFloors))       // GitHub #873
+		// GitHub #1134: a mention's answer, posted in its thread through the
+		// review's publication checkpoint.
+		sysHandlers.Register(forgeh.NewPostReplyHandler(forgeResolver, c.AIDisclosure).
+			WithSecretsDetector(c.secretsDetector))
 		// GitHub #801 B: a mask_secrets step masks with the executor's
 		// detector (nil when secrets.enabled is false: the step then fails).
 		sysHandlers.Register(forgeh.NewFetchDiffHandler(forgeResolver).WithReviewState(forgeReviewState).
@@ -817,7 +822,7 @@ func (c *Container) initScheduler() error {
 		if c.repos != nil && c.repos.ForgeCIOutcomes != nil {
 			sysHandlers.Register(forgeh.NewFetchCIHandler(c.repos.ForgeCIOutcomes))
 		}
-		c.Logger.Info().Msg("forge system handlers registered (forge.open_change_request, forge.post_review, forge.fetch_diff, forge.fetch_ci, context.gather)")
+		c.Logger.Info().Msg("forge system handlers registered (forge.open_change_request, forge.post_review, forge.post_reply, forge.fetch_diff, forge.fetch_ci, context.gather)")
 		// Boot-time push-permission check for every forge-configured project
 		// (channel + generic-webhook paths). Non-blocking: a network probe per
 		// project shouldn't gate daemon start.
@@ -980,6 +985,9 @@ func (c *Container) initScheduler() error {
 			memIngestAuditRepo := c.repos.MemoryIngestAudit
 			provenanceCfg := c.memoryProvenanceConfig()
 			pipeline := memory.NewPipeline(mgr.Indexer, memory.PipelineConfig{
+				AuthorAttribution: func() bool {
+					return c.Config == nil || c.Config.Companion.AuthorAttributionEnabled()
+				},
 				// GitHub #482 (design 22, "Amendment 2026-10-21 (#482)"): an
 				// agent role in a companion-delegated task is verified only
 				// by provenance.

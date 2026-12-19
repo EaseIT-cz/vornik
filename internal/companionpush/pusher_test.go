@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -30,6 +31,11 @@ type fakeOutbox struct {
 	clears, scans, clearedAtScan int
 }
 
+// due mirrors the outbox queries: neither pushed nor abandoned (#1149).
+func due(pushed *string, name string) bool {
+	return pushed == nil || (*pushed != name && *pushed != persistence.PushAbandonedPrefix+name)
+}
+
 func dueName(d *persistence.TaskPushDue) string {
 	if d.PushedName != "" {
 		return d.PushedName
@@ -50,7 +56,7 @@ func (f *fakeOutbox) DueTaskPushes(context.Context, int) ([]persistence.TaskPush
 	f.clearedAtScan = f.clears
 	var out []persistence.TaskPushDue
 	for _, d := range f.tasks {
-		if d.PushedState == nil || *d.PushedState != dueName(d) {
+		if due(d.PushedState, dueName(d)) {
 			cp := *d
 			out = append(out, cp)
 		}
@@ -61,6 +67,20 @@ func (f *fakeOutbox) DueTaskPushes(context.Context, int) ([]persistence.TaskPush
 		hook()
 	}
 	return out, nil
+}
+
+// ClearSteeringPush mirrors the outbox: a steering name, pushed or
+// abandoned, is cleared for one task (#1150 B3-F4).
+func (f *fakeOutbox) ClearSteeringPush(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if d := f.tasks[id]; d != nil && d.PushedState != nil {
+		name := strings.TrimPrefix(*d.PushedState, persistence.PushAbandonedPrefix)
+		if name == "approval-required" || name == "input-required" || strings.HasPrefix(name, "input-required:") {
+			d.PushedState = nil
+		}
+	}
+	return nil
 }
 
 func (f *fakeOutbox) MarkTaskPushed(_ context.Context, id string, prev *string, state string) (bool, error) {
@@ -80,7 +100,7 @@ func (f *fakeOutbox) DueActionPushes(context.Context, int) ([]persistence.Action
 	defer f.mu.Unlock()
 	var out []persistence.ActionPushDue
 	for _, d := range f.actions {
-		if d.PushedState == nil || *d.PushedState != d.State {
+		if due(d.PushedState, d.State) {
 			out = append(out, *d)
 		}
 	}
@@ -250,9 +270,45 @@ func TestPass_TransitionDuringAPassIsPushedNext(t *testing.T) {
 	}
 }
 
+// A nil pusher (a daemon wired before its pusher is built) ignores a park
+// notification, as its Kick does; the #1150 B3-F4 change first panicked here
+// (caught by the full gate's TestCombinedSteeringNotifier1114).
+func TestNotifySteeringRequired_NilPusherIsANoOp_1150(_ *testing.T) {
+	var p *Pusher
+	p.NotifySteeringRequired(context.Background(), &persistence.Task{ID: "t"}, "AWAITING_INPUT")
+}
+
+// GitHub #1150 B3-F4 (found at review, the 2026.12.4 audit; observed at the
+// companion client): a task that resumes and parks again on the same name
+// between two passes was pushed once. The park notification now makes the
+// next pass clear the stored name, so the second park is pushed.
+func TestPass_ReParkBetweenPassesIsPushedAgain_1150(t *testing.T) {
+	rx := &receiver{}
+	srv := httptest.NewServer(http.HandlerFunc(rx.handler))
+	defer srv.Close()
+	ob := &fakeOutbox{tasks: map[string]*persistence.TaskPushDue{
+		"t1": {TaskID: "t1", ProjectID: "proj", State: "approval-required", PushedName: "approval-required", URL: srv.URL},
+	}}
+	p := testPusher(t, ob, loopAllowed)
+	task := &persistence.Task{ID: "t1"}
+	p.NotifySteeringRequired(context.Background(), task, "AWAITING_APPROVAL")
+	p.Pass(context.Background())
+	// The task resumes and parks again before any pass runs: the row still
+	// reads approval-required, so the old code saw nothing due.
+	p.NotifySteeringRequired(context.Background(), task, "AWAITING_APPROVAL")
+	p.Pass(context.Background())
+	if rx.count() != 2 {
+		t.Fatalf("pushes = %d, want 2 (one per park)", rx.count())
+	}
+}
+
 // review-20260930-5e5d F5: an item failing 10 passes is abandoned (counted,
 // no more attempts); a new pusher (a restart) tries it again.
-func TestPass_AbandonsAfterTenPassesAndARestartRetries(t *testing.T) {
+// GitHub #1149 (found at production on the reference host, 2026-12-16):
+// the give-up was kept in memory, so every restart retried a dead target 10
+// more times for up to 7 days. It is now written to the row, a restarted
+// pusher sends nothing for it, and a later state is pushed again.
+func TestPass_AbandonsAfterTenPassesAndStaysAbandonedAcrossARestart_1149(t *testing.T) {
 	rx := &receiver{status: http.StatusServiceUnavailable}
 	srv := httptest.NewServer(http.HandlerFunc(rx.handler))
 	defer srv.Close()
@@ -276,9 +332,58 @@ func TestPass_AbandonsAfterTenPassesAndARestartRetries(t *testing.T) {
 	if sent != 20 { // 10 passes x 2 attempts
 		t.Fatalf("POSTs = %d, want 20 (10 passes, two attempts each)", sent)
 	}
+	if got := ob.tasks["t1"].PushedState; got == nil || *got != "abandoned:FAILED" {
+		t.Fatalf("the give-up must be written to the row, got %v", got)
+	}
+	testPusher(t, ob, loopAllowed).Pass(context.Background())
+	if rx.count() != sent {
+		t.Fatal("a restarted pusher must not retry an abandoned push")
+	}
+	ob.mu.Lock()
+	ob.tasks["t1"].State = "COMPLETED" // a later state is a new name
+	ob.mu.Unlock()
 	testPusher(t, ob, loopAllowed).Pass(context.Background())
 	if rx.count() != sent+2 {
-		t.Fatal("a restarted pusher must try an abandoned item again")
+		t.Fatal("a later state of an abandoned task must be pushed again")
+	}
+}
+
+// Two nodes reaching 10 passes on one row count the give-up once: only the
+// node whose compare-and-set wins counts it (#1149, review bcf0 F4).
+func TestPass_AbandonCountedOnlyByTheNodeThatRecordsIt_1149(t *testing.T) {
+	rx := &receiver{status: http.StatusServiceUnavailable}
+	srv := httptest.NewServer(http.HandlerFunc(rx.handler))
+	defer srv.Close()
+	ob := &fakeOutbox{tasks: map[string]*persistence.TaskPushDue{
+		"t1": {TaskID: "t1", ProjectID: "proj", State: "FAILED", URL: srv.URL},
+	}}
+	var abandoned int
+	nodes := []*Pusher{testPusher(t, ob, loopAllowed), testPusher(t, ob, loopAllowed)}
+	for _, p := range nodes {
+		p.cfg.OnResult = func(_, result string) {
+			if result == "abandoned" {
+				abandoned++
+			}
+		}
+	}
+	// Both nodes read the row in the same pass, so both hold the old value
+	// when they reach 10 passes; the second compare-and-set loses.
+	ob.onDue = nil
+	for i := 0; i < 9; i++ {
+		nodes[0].Pass(context.Background())
+		nodes[1].Pass(context.Background())
+	}
+	due, _ := ob.DueTaskPushes(context.Background(), 10)
+	if len(due) != 1 {
+		t.Fatalf("due before the 10th pass: %d", len(due))
+	}
+	for _, p := range nodes {
+		p.deliver(context.Background(), "task", "t1", "proj", "FAILED", srv.URL, "", []byte(`{}`), func(state string) (bool, error) {
+			return ob.MarkTaskPushed(context.Background(), "t1", due[0].PushedState, state)
+		})
+	}
+	if abandoned != 1 {
+		t.Fatalf("abandoned counted %d times across two nodes, want 1", abandoned)
 	}
 }
 

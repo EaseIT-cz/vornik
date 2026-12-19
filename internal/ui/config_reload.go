@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"vornik.io/vornik/internal/config"
+	"vornik.io/vornik/internal/svcunit"
 )
 
 // reloadBound caps how long a config-save handler will wait for the live
@@ -159,6 +160,13 @@ type restartBannerView struct {
 	// could ground on. Empty when there's nothing to fix, or the
 	// reloader doesn't expose Status() (test fakes, legacy path).
 	FixItHref string
+	// Restart is the command for the unit this daemon runs under, and
+	// CanRestart says the daemon can restart itself (POST
+	// /api/v1/setup/apply), so the banner offers a button instead of
+	// only a shell command a managed instance's admin cannot run
+	// (GitHub #1162).
+	Restart    string
+	CanRestart bool
 }
 
 // restartBanner snapshots the pending-restart state for the persistent banner.
@@ -182,7 +190,8 @@ func (s *Server) restartBanner() restartBannerView {
 			}
 		}
 	}
-	v := restartBannerView{Pending: pending, Reason: reason}
+	v := restartBannerView{Pending: pending, Reason: reason,
+		Restart: detectUnit().Restart, CanRestart: svcunit.Supervised(nil)}
 	if pending && haveStatus && status.HasErrors {
 		// daemon-scope failed_reload sessions carry no meaningful
 		// per-object id (types.go: "empty (daemon-scope) for

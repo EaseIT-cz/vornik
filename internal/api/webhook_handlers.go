@@ -4,8 +4,11 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -71,14 +74,21 @@ func (s *Server) IngestWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := verifyWebhookSignature(r, body, source); err != nil {
-		eventID := webhookEventIDFromBodyOrHeader(body, source.EventIDPath, r.Header.Get("X-GitHub-Delivery"))
+		eventID := webhookEventIDFromBodyOrHeader(body, source.EventIDPath, webhookDeliveryID(r))
 		// Don't store err.Error() in the audit row — its text
 		// distinguishes "missing signature" from "signature
 		// mismatch", giving any reader of the per-project
 		// webhook events list (e.g. via a valid project API
 		// key) a binary-search oracle on the HMAC secret.
 		// Detail stays in the operator logger below.
-		s.recordWebhookEvent(r.Context(), projectID, sourceName, eventID, body, persistence.WebhookEventStatusRejected, nil, "invalid_signature", "")
+		reason := "invalid_signature"
+		switch {
+		case errors.Is(err, errGitLabToken):
+			reason = "invalid_gitlab_token"
+		case errors.Is(err, errStandardWebhook):
+			reason = "invalid_standard_webhook"
+		}
+		s.recordWebhookEvent(r.Context(), projectID, sourceName, eventID, body, persistence.WebhookEventStatusRejected, nil, reason, "")
 		s.logger.Warn().Err(err).Str("project_id", projectID).Str("source", sourceName).Msg("webhook rejected")
 		respondError(w, http.StatusUnauthorized, "INVALID_SIGNATURE", "Invalid webhook signature")
 		return
@@ -90,7 +100,7 @@ func (s *Server) IngestWebhook(w http.ResponseWriter, r *http.Request) {
 		// DB write — it simply mirrors the job-tier status back to the provider.
 		// The invariant is enforced at container construction; this comment
 		// records why the relay path is intentionally DB-free.
-		deliveryID := r.Header.Get("X-GitHub-Delivery")
+		deliveryID := webhookDeliveryID(r)
 		status, err := s.webhookRelay.Forward(r.Context(), projectID, sourceName, deliveryID, body)
 		if err != nil {
 			s.recordWebhookEvent(r.Context(), projectID, sourceName, webhookEventIDFromBodyOrHeader(body, source.EventIDPath, deliveryID), body, persistence.WebhookEventStatusRejected, nil, "relay_failed", "")
@@ -115,7 +125,7 @@ func (s *Server) IngestWebhook(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(status)
 		return
 	}
-	s.enqueueVerifiedWebhook(r.Context(), w, project, source, body, r.Header.Get("X-GitHub-Delivery"))
+	s.enqueueVerifiedWebhook(r.Context(), w, project, source, body, webhookDeliveryID(r))
 }
 
 // enqueueVerifiedWebhook runs the post-signature-verification pipeline:
@@ -256,6 +266,16 @@ func (s *Server) enqueueVerifiedWebhook(ctx context.Context, w http.ResponseWrit
 			case f.IsChangeRequest && source.ChangeRequestWorkflowID != "":
 				workflowOverride = source.ChangeRequestWorkflowID
 			}
+			// A mention asks a question: its own workflow, and the question
+			// reaches the agent whatever forward_payload says (GitHub #1134).
+			var reply forge.ForgeJob
+			if json.Unmarshal(fj, &reply) == nil && reply.IsReply() {
+				if done := s.applyForgeReplyRules(ctx, w, project, source, body, deliveryID, event, reply); done {
+					return
+				}
+				workflowOverride = source.ReplyWorkflowID
+				taskContext, _ = json.Marshal(map[string]string{"prompt": prompt})
+			}
 		}
 	}
 
@@ -264,7 +284,7 @@ func (s *Server) enqueueVerifiedWebhook(ctx context.Context, w http.ResponseWrit
 	// coordinator, so a rule change cannot reach one ingress and miss the other.
 	if len(forgeJob) > 0 {
 		var job forge.ForgeJob
-		if json.Unmarshal(forgeJob, &job) == nil && job.IsChangeRequest {
+		if json.Unmarshal(forgeJob, &job) == nil && job.IsChangeRequest && !job.IsReply() {
 			if done := s.applyForgeReviewRules(ctx, w, project, source, body, deliveryID, event, job); done {
 				return
 			}
@@ -327,7 +347,7 @@ func (s *Server) enqueueVerifiedWebhook(ctx context.Context, w http.ResponseWrit
 	// insert would absorb every later push into something that does not exist.
 	if s.forgeReview != nil && len(forgeJob) > 0 {
 		var job forge.ForgeJob
-		if json.Unmarshal(forgeJob, &job) == nil && job.IsChangeRequest {
+		if json.Unmarshal(forgeJob, &job) == nil && job.IsChangeRequest && !job.IsReply() {
 			s.forgeReview.Claim(ctx, project.ID, job, task.ID)
 		}
 	}
@@ -636,6 +656,86 @@ func findWebhookSource(project *registry.Project, name string) (registry.Project
 	return registry.ProjectWebhookSource{}, false
 }
 
+// errStandardWebhook marks a refused Standard Webhooks delivery, audited as
+// invalid_standard_webhook (GitHub #1133, forge-provider-design.md §10.1.3).
+var errStandardWebhook = errors.New("standard webhook")
+
+// standardWebhookTolerance is the Standard Webhooks default window.
+const standardWebhookTolerance = 5 * time.Minute
+
+// webhookNow is the clock the timestamp window reads; tests replace it.
+var webhookNow = time.Now
+
+// verifyStandardWebhook checks a Standard Webhooks delivery (GitLab 19.7
+// signs this way): webhook-signature holds one or more space-separated
+// "v1,<base64 HMAC-SHA256(key, id.timestamp.body)>" entries. The HMAC is
+// checked before the timestamp, so a stale answer tells a sender without
+// the key nothing.
+func verifyStandardWebhook(r *http.Request, body []byte, secret string) error {
+	key, ok := registry.StandardWebhookKey(secret)
+	if !ok {
+		return fmt.Errorf("%w: the secret is not a whsec_ signing token", errStandardWebhook)
+	}
+	id, ts, sigs := r.Header.Get("Webhook-Id"), r.Header.Get("Webhook-Timestamp"), r.Header.Get("Webhook-Signature")
+	if id == "" || ts == "" || sigs == "" {
+		return fmt.Errorf("%w: missing webhook-id, webhook-timestamp or webhook-signature", errStandardWebhook)
+	}
+	mac := hmac.New(sha256.New, key)
+	_, _ = mac.Write([]byte(id + "." + ts + "."))
+	_, _ = mac.Write(body)
+	want := mac.Sum(nil)
+	matched := false
+	for _, s := range strings.Fields(sigs) {
+		v, b64, ok := strings.Cut(s, ",")
+		if !ok || v != "v1" {
+			continue
+		}
+		got, err := base64.StdEncoding.DecodeString(b64)
+		if err == nil && hmac.Equal(got, want) {
+			matched = true
+		}
+	}
+	if !matched {
+		return fmt.Errorf("%w: signature mismatch", errStandardWebhook)
+	}
+	n, err := strconv.ParseInt(ts, 10, 64)
+	if err != nil {
+		return fmt.Errorf("%w: bad timestamp", errStandardWebhook)
+	}
+	if d := webhookNow().Sub(time.Unix(n, 0)); d > standardWebhookTolerance || d < -standardWebhookTolerance {
+		return fmt.Errorf("%w: timestamp outside the 5-minute window", errStandardWebhook)
+	}
+	return nil
+}
+
+// webhookDeliveryID is the sender's delivery id: GitHub's X-GitHub-Delivery,
+// else the Standard Webhooks webhook-id, which GitLab keeps across retries
+// (GitHub #1133).
+func webhookDeliveryID(r *http.Request) string {
+	if id := r.Header.Get("X-GitHub-Delivery"); id != "" {
+		return id
+	}
+	return r.Header.Get("Webhook-Id")
+}
+
+// errGitLabToken marks a refused X-Gitlab-Token, so the rejection is audited
+// under its own reason (GitHub #1133, forge-provider-design.md §10.1.3).
+var errGitLabToken = errors.New("gitlab token")
+
+// verifyGitLabToken compares GitLab's shared-secret header with the secret
+// in constant time. Both sides are hashed first so the comparison takes the
+// same time whatever the lengths.
+func verifyGitLabToken(token, secret string) error {
+	if token == "" {
+		return fmt.Errorf("%w: missing X-Gitlab-Token", errGitLabToken)
+	}
+	got, want := sha256.Sum256([]byte(token)), sha256.Sum256([]byte(secret))
+	if subtle.ConstantTimeCompare(got[:], want[:]) != 1 {
+		return fmt.Errorf("%w: mismatch", errGitLabToken)
+	}
+	return nil
+}
+
 func verifyWebhookSignature(r *http.Request, body []byte, source registry.ProjectWebhookSource) error {
 	secret := source.Secret
 	if secret == "" && source.SecretEnv != "" {
@@ -643,6 +743,15 @@ func verifyWebhookSignature(r *http.Request, body []byte, source registry.Projec
 	}
 	if secret == "" {
 		return fmt.Errorf("webhook secret is not configured")
+	}
+	if source.Verify == registry.WebhookVerifyStandardWebhooks {
+		return verifyStandardWebhook(r, body, secret)
+	}
+	if source.Verify == registry.WebhookVerifyGitLabToken {
+		if err := verifyGitLabToken(r.Header.Get("X-Gitlab-Token"), secret); err != nil {
+			return err
+		}
+		return verifyWebhookTimestampWindow(r, source)
 	}
 	sig := r.Header.Get("X-Vornik-Signature")
 	if sig == "" {
@@ -883,22 +992,10 @@ func fullWebhookBodyHash(body []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// applyForgeReviewRules enforces the shared review rules on the generic webhook
-// path and reports whether it has already answered the request.
-//
-// Three rules, in an order that matters:
-//
-//  1. THE LOOP GUARD FIRST. The review this system posts is itself a comment, so
-//     a bot-authored command must never start a review — otherwise a review
-//     triggers another review. The provider sets AuthorIsBot because detection is
-//     provider-specific; the rule is not.
-//  2. pause / resume are STATE operations, not tasks. They must not create one.
-//  3. The coalescing decision, which is where a push burst collapses into a
-//     single review.
-//
-// Every arm acks 200: these are deliberate non-actions, and a non-2xx would make
-// the provider retry a delivery we have consciously declined.
-func (s *Server) applyForgeReviewRules(
+// refuseForgeAuthor applies the two author gates every comment-driven job
+// passes, a command or a mention (GitHub #1134), and reports whether it
+// answered the request.
+func (s *Server) refuseForgeAuthor(
 	ctx context.Context,
 	w http.ResponseWriter,
 	project *registry.Project,
@@ -936,6 +1033,64 @@ func (s *Server) applyForgeReviewRules(
 		respondJSON(w, http.StatusOK, map[string]string{"status": "filtered", "reason": "author_untrusted"})
 		return true
 	}
+	return false
+}
+
+// applyForgeReplyRules gates a mention (GitHub #1134, design §10.3a): the
+// bot and author gates of a command, then a reply workflow must be
+// configured. A reply is not a review, so the review coordinator is not
+// consulted and no claim is taken.
+func (s *Server) applyForgeReplyRules(
+	ctx context.Context,
+	w http.ResponseWriter,
+	project *registry.Project,
+	source registry.ProjectWebhookSource,
+	body []byte,
+	deliveryID string,
+	event map[string]any,
+	job forge.ForgeJob,
+) bool {
+	if s.refuseForgeAuthor(ctx, w, project, source, body, deliveryID, event, job) {
+		return true
+	}
+	if strings.TrimSpace(source.ReplyWorkflowID) == "" {
+		eventID := webhookEventID(event, source.EventIDPath, deliveryID, body)
+		s.recordWebhookEvent(ctx, project.ID, source.Name, eventID, body, persistence.WebhookEventStatusFiltered, nil, "no_reply_workflow", "")
+		respondJSON(w, http.StatusOK, map[string]string{"status": "filtered", "reason": "no_reply_workflow"})
+		return true
+	}
+	return false
+}
+
+// applyForgeReviewRules enforces the shared review rules on the generic webhook
+// path and reports whether it has already answered the request.
+//
+// Three rules, in an order that matters:
+//
+//  1. THE LOOP GUARD FIRST. The review this system posts is itself a comment, so
+//     a bot-authored command must never start a review — otherwise a review
+//     triggers another review. The provider sets AuthorIsBot because detection is
+//     provider-specific; the rule is not.
+//  2. pause / resume are STATE operations, not tasks. They must not create one.
+//  3. The coalescing decision, which is where a push burst collapses into a
+//     single review.
+//
+// Every arm acks 200: these are deliberate non-actions, and a non-2xx would make
+// the provider retry a delivery we have consciously declined.
+func (s *Server) applyForgeReviewRules(
+	ctx context.Context,
+	w http.ResponseWriter,
+	project *registry.Project,
+	source registry.ProjectWebhookSource,
+	body []byte,
+	deliveryID string,
+	event map[string]any,
+	job forge.ForgeJob,
+) bool {
+	if s.refuseForgeAuthor(ctx, w, project, source, body, deliveryID, event, job) {
+		return true
+	}
+	eventID := webhookEventID(event, source.EventIDPath, deliveryID, body)
 
 	switch job.Command {
 	case "pause", "resume":

@@ -21,6 +21,8 @@ mkdir scripts && cat > scripts/gate-stamp.sh <<STUB
 setsid sleep 600 >/dev/null 2>&1 &   # outlives the gate, like a stuck crun
 echo \$! > \$TMPDIR/child.pid
 echo stub-gate-ran
+printf "%s" "\${POSTGRES_PASSWORD:-}" > \$TMPDIR/pw-seen
+printf "%s" "\${XDG_RUNTIME_DIR:-}" > \$TMPDIR/xdg-seen
 # The stub runs with fd 9 closed, so a fresh flock on the same file fails only
 # while the runner itself still holds the lock: "held" means the runner does.
 if flock -n "$G/gate.lock" true 2>/dev/null; then echo free; else echo held; fi > \$TMPDIR/lock-during
@@ -42,6 +44,17 @@ GATE_HOME="$G" bash "$HERE/ci-vm-run-gate.sh" "$SHA" >"$T/out2" 2>&1; rc=$?
 flock -u 8; exec 8>&-
 check "a second gate while one runs is refused with 75" test "$rc" -eq 75
 check "the refusal names the lock (not another exit 75)" grep -q "another gate holds" "$T/out2"
+
+# GitHub #1150 F2-F1: the password reaches the gate but is never an
+# argument (argv is readable in /proc by every process on the host); F2-F3:
+# XDG_RUNTIME_DIR is the running user's, not a hard-coded uid.
+check "the gate sees the database password" test "$(cat "$G/tmp/pw-seen")" = x
+# The parent shell must not expand the password file into env's arguments.
+# shellcheck disable=SC2016 # the child shell expands $1
+check "no argument list carries the password" bash -c '! grep -qF "POSTGRES_PASSWORD=\"\$(cat \"\$G/pg-password" "$1"' _ "$HERE/ci-vm-run-gate.sh"
+check "XDG_RUNTIME_DIR is the running user's" test "$(cat "$G/tmp/xdg-seen")" = "/run/user/$(id -u)"
+# shellcheck disable=SC2016 # the child shell expands $1
+check "no hard-coded runtime uid (this host's uid may be the same one)" bash -c '! grep -q "/run/user/[0-9]" "$1"' _ "$HERE/ci-vm-run-gate.sh"
 
 echo "ci-vm-run-gate_test: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

@@ -196,3 +196,35 @@ func approverExpirePendingRows(t *testing.T, h *approverHarness) {
 		t.Fatalf("a second pass expired %v again", ids(rows))
 	}
 }
+
+// GitHub #1150 C4-F5: ExpirePendingRows works in bounded batches, each its
+// own transaction; more expired rows than one batch all expire in one call,
+// each reported once.
+func approverExpireManyBatches(t *testing.T, h *approverHarness) {
+	n := persistence.ExpireBatchSize*2 + 50
+	want := map[string]bool{}
+	for i := 0; i < n; i++ {
+		id := fmt.Sprintf("apr_b%04d_%s", i, uniqueID("x"))
+		want[id] = true
+		if err := h.repo.CreateRequest(h.ctx, h.hostAction(id, "hermes", h.now.Add(-time.Hour))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := h.repo.ExpirePendingRows(h.ctx, h.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := 0
+	for _, r := range rows {
+		if want[r.ID] {
+			got++
+			delete(want, r.ID)
+		}
+	}
+	if got != n || len(want) != 0 {
+		t.Fatalf("expired %d of %d rows in one call; missing %d", got, n, len(want))
+	}
+	if again, _ := h.repo.ExpirePendingRows(h.ctx, h.now); len(again) != 0 {
+		t.Fatalf("a second pass expired %d rows again", len(again))
+	}
+}

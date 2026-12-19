@@ -1085,6 +1085,7 @@ type fakeMemoryCompanion struct {
 		RepoScope    string
 		StrictScope  bool
 		OnlyUntagged bool
+		Author       string
 		ActorKind    string
 		ActorID      string
 	}
@@ -1123,16 +1124,17 @@ func (f *fakeMemoryCompanion) Remember(_ context.Context, in RememberInput) (Rem
 	return f.rememberOut, nil
 }
 
-func (f *fakeMemoryCompanion) RecentMemory(_ context.Context, projectID string, limit int, repoScope string, strictScope, onlyUntagged bool, actorKind, actorID string) ([]RecentMemoryEntry, error) {
+func (f *fakeMemoryCompanion) RecentMemory(_ context.Context, projectID string, limit int, repoScope string, strictScope, onlyUntagged bool, author, actorKind, actorID string) ([]RecentMemoryEntry, error) {
 	f.recentMemoryCalls = append(f.recentMemoryCalls, struct {
 		ProjectID    string
 		Limit        int
 		RepoScope    string
 		StrictScope  bool
 		OnlyUntagged bool
+		Author       string
 		ActorKind    string
 		ActorID      string
-	}{projectID, limit, repoScope, strictScope, onlyUntagged, actorKind, actorID})
+	}{projectID, limit, repoScope, strictScope, onlyUntagged, author, actorKind, actorID})
 	if f.recentMemoryErr != nil {
 		return nil, f.recentMemoryErr
 	}

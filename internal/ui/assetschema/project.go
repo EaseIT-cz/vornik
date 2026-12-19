@@ -168,6 +168,7 @@ func ProjectSchema() AssetSchema {
 					{Path: "trading.entry_policy.max_gross_exposure_usd", Label: "Max gross exposure (USD)", Kind: KindFloat, Help: "Broker entry gate: held market value plus working parent-order notional plus the new order. 0 = off."},
 					{Path: "trading.entry_policy.max_positions", Label: "Max positions", Kind: KindInt, Help: "Broker entry gate: distinct held plus pending symbols including the new one. 0 = off."},
 					{Path: "trading.entry_policy.daily_loss_pause_usd", Label: "Daily loss pause (USD)", Kind: KindFloat, Help: "Broker entry gate: no new entries once the session's realised P&L is at or below the negated value. 0 = off."},
+					{Path: "trading.entry_policy.sleeve", Label: "Sleeve", Kind: KindBool, Help: "Paper only. The project trades and counts only its new-entry symbols, closes included, so two strategies can share one paper account. No symbol may be in two sleeves."},
 					{Path: "trading.analysis_evidence.enabled", Label: "Analysis evidence gate", Kind: KindBool, Help: "Fail the strategist step unless its tool audit shows every held, benchmark and entry-universe symbol was examined and carried values match tool outputs."},
 					{Path: "trading.analysis_evidence.min_daily_bars", Label: "Min daily bars for evidence", Kind: KindInt, Help: "Bars a get_historical_bars fallback must return to count as examining a symbol. Must be positive when enabled."},
 					{Path: "trading.analysis_evidence.benchmark_symbols", Label: "Benchmark symbols", Kind: KindStringList, Help: "Examined every tick alongside held and entry-universe symbols."},
@@ -182,6 +183,14 @@ func ProjectSchema() AssetSchema {
 					{Path: "trading.regime.max_staleness_days", Label: "Max regime staleness (days)", Kind: KindInt},
 					{Path: "trading.regime.stale_behavior", Label: "Stale regime behavior", Kind: KindEnum, Enum: []string{"block_opens", "neutral", "last_known"}, Help: "Fail-closed: empty/unknown blocks opens; only neutral/last_known opt out."},
 					{Path: "trading.rules.authority", Label: "Who decides opens", Kind: KindEnum, Enum: []string{"shadow", "engine"}, Default: "shadow", Help: "shadow: the strategist decides and the rule engine only records; engine: the rule engine replaces the strategist's opens."},
+					{Path: "trading.rules.recovery_trial", Label: "Recovery entry trial", Kind: KindBool, Help: "Paper only. Also opens while SPY is below its 200-day average but back above its 20-day one, at half the planned risk."},
+					{Path: "trading.hold_refresh.enabled", Label: "Hold-and-refresh baseline", Kind: KindBool, Help: "Paper only; needs the sleeve. Holds the targets in equal slots; code places the orders, no model decides."},
+					{Path: "trading.hold_refresh.targets", Label: "Baseline targets", Kind: KindStringList, Help: "The symbols of the last quarterly refresh. Each must be a new-entry symbol."},
+					{Path: "trading.hold_refresh.slots", Label: "Baseline slots", Kind: KindInt, Help: "Each slot is the capital divided by this number. A slot with no target holds the filler."},
+					{Path: "trading.hold_refresh.capital_usd", Label: "Baseline capital (USD)", Kind: KindFloat},
+					{Path: "trading.hold_refresh.stop_pct", Label: "Baseline stop (fraction)", Kind: KindFloat, Help: "Fixed stop below each buy's limit. Above 0, at most 0.25."},
+					{Path: "trading.hold_refresh.filler", Label: "Baseline filler", Kind: KindString, Help: "Held in the slots no target fills, for example SPY."},
+					{Path: "trading.hold_refresh.refreshed", Label: "Baseline refresh date", Kind: KindString, Help: "YYYY-MM-DD of the refresh the targets belong to. Nothing is bought from a list older than 100 days."},
 					{Path: "trading.protected_symbols", Label: "Protected symbols", Kind: KindStringList, Help: "The floor refuses to close (intent=close) any symbol listed here."},
 				},
 			},
@@ -344,6 +353,9 @@ var ProjectDeferredPaths = []string{
 	"forge.github.app_id", "forge.github.installation_id",
 	"forge.github.private_key_path", "forge.github.api_base_url",
 	"forge.github.repo",
+	// The GitLab connection (GitHub #1133), YAML-only like the GitHub block
+	// beside it: an instance URL, a token's variable name, private ranges.
+	"forge.gitlab.base_url", "forge.gitlab.token_env", "forge.gitlab.allowed_cidrs",
 	// Issue triage grants are operator-reviewed YAML-only policy beside App credentials.
 	"forge.issues.repos", "forge.issues.labels_enabled",
 	"forge.issues.allowed_labels", "forge.issues.close_enabled",

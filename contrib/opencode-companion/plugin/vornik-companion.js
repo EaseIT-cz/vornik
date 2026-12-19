@@ -12,7 +12,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const VERSION = "0.1.0";
+const VERSION = "0.1.1";
 const TESTED_OPENCODE = "1.14.37";
 void VERSION; void TESTED_OPENCODE; // read by vornikctl companion doctor, not here
 

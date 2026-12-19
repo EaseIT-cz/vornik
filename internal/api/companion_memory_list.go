@@ -33,6 +33,8 @@ type MemoryListRequest struct {
 	Limit     int
 	ActorKind string
 	ActorID   string
+	// AuthorID keeps only chunks that key wrote or requested (#1081).
+	AuthorID string
 }
 
 // MemoryListPage is one page after the firewall. Examined counts the rows
@@ -52,6 +54,7 @@ type MemoryListEntry struct {
 	Content       string
 	PolicyWarning string
 	CreatedAt     time.Time
+	Authorship    Authorship
 }
 
 const (
@@ -74,9 +77,12 @@ var companionMemoryTools = map[string]bool{
 }
 
 type memoryListArgs struct {
-	Cursor string `json:"cursor"`
-	Limit  *int   `json:"limit"`
-	Query  string `json:"query"`
+	// AuthorID keeps only items that key wrote or requested (#1081); it never
+	// matches a name.
+	AuthorID string `json:"author_id"`
+	Cursor   string `json:"cursor"`
+	Limit    *int   `json:"limit"`
+	Query    string `json:"query"`
 }
 
 type memoryListItem struct {
@@ -89,6 +95,7 @@ type memoryListItem struct {
 	ContentClass  string `json:"content_class,omitempty"`
 	Snippet       string `json:"snippet"`
 	PolicyWarning string `json:"policy_warning,omitempty"`
+	Authorship
 }
 
 type memoryListResult struct {
@@ -136,6 +143,10 @@ func (s *Server) companionToolMemoryList(ctx context.Context, key *persistence.A
 		return "", errors.New("BAD_REQUEST: cursor does not decode; pass next_cursor from a previous memory_list page unchanged")
 	}
 	query := strings.TrimSpace(args.Query)
+	author, ferr := s.authorFilter(args.AuthorID)
+	if ferr != nil {
+		return "", ferr
+	}
 	if query != "" && args.Cursor != "" {
 		return "", errors.New("BAD_REQUEST: a query does not page; omit cursor")
 	}
@@ -148,8 +159,12 @@ func (s *Server) companionToolMemoryList(ctx context.Context, key *persistence.A
 		// like the recall tool it carries no per-hit policy_warning and no
 		// withheld count (LLD 22, as built A2, review 6172 F1).
 		recallLimit := min(limit, 50)
+		fetchLimit := recallLimit
+		if author != "" {
+			fetchLimit = 50 // the author filter runs after the search
+		}
 		hits, err := s.memoryCompanion.Recall(ctx, key.ProjectID, query, RecallOptions{
-			Limit:     recallLimit,
+			Limit:     fetchLimit,
 			RepoScope: effectiveRepoScope(key, ""),
 			ActorKind: companionActorKind(key),
 			ActorID:   key.ID,
@@ -157,13 +172,16 @@ func (s *Server) companionToolMemoryList(ctx context.Context, key *persistence.A
 		if err != nil {
 			return "", fmt.Errorf("memory_list failed: %w", err)
 		}
-		if len(hits) > recallLimit { // one page, whatever the adapter returned (review 6172 F2)
-			hits = hits[:recallLimit]
-		}
 		for _, h := range hits {
+			if author != "" && h.KeyID() != author {
+				continue
+			}
+			if len(entries) == recallLimit { // one page, whatever the adapter returned (review 6172 F2)
+				break
+			}
 			at, _ := time.Parse(time.RFC3339, h.CreatedAt)
 			entries = append(entries, MemoryListEntry{ChunkID: h.ChunkID, TaskID: h.TaskID, SourceName: h.SourceName,
-				ContentClass: h.ContentClass, Content: h.Content, CreatedAt: at})
+				ContentClass: h.ContentClass, Content: h.Content, CreatedAt: at, Authorship: h.Authorship})
 		}
 		out.Examined = len(hits)
 	} else {
@@ -173,6 +191,8 @@ func (s *Server) companionToolMemoryList(ctx context.Context, key *persistence.A
 			Limit:     limit,
 			ActorKind: companionActorKind(key),
 			ActorID:   key.ID,
+
+			AuthorID: author,
 		})
 		if err != nil {
 			return "", fmt.Errorf("memory_list failed: %w", err)
@@ -182,6 +202,7 @@ func (s *Server) companionToolMemoryList(ctx context.Context, key *persistence.A
 	now := time.Now()
 	out.Items = make([]memoryListItem, 0, len(entries))
 	for _, e := range entries {
+		e.Authorship = s.shownAuthorship(e.Authorship)
 		out.Items = append(out.Items, shapeMemoryListItem(e, now))
 	}
 	out.Returned = len(out.Items)
@@ -200,6 +221,7 @@ func shapeMemoryListItem(e MemoryListEntry, now time.Time) memoryListItem {
 		ContentClass:  e.ContentClass,
 		Snippet:       memory.Snippet(e.Content, memoryListSnippetBytes),
 		PolicyWarning: e.PolicyWarning,
+		Authorship:    e.Authorship,
 	}
 	if !e.CreatedAt.IsZero() {
 		it.CreatedAt = e.CreatedAt.UTC().Format(time.RFC3339)

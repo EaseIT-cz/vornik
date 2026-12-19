@@ -82,7 +82,10 @@ func (p *Pusher) subscriptionPass(ctx context.Context) {
 		return
 	}
 	subs, err := sc.Subs.ListByState(ctx, persistence.CompanionSubscriptionActive)
-	if err != nil {
+	if errors.Is(err, persistence.ErrMalformedSubscription) {
+		// The others are served (#1150 C3-D9); the doctor names the rest.
+		p.cfg.Logger.Warn().Err(err).Msg("companion subscriptions: skipped malformed subscriptions")
+	} else if err != nil {
 		p.cfg.Logger.Warn().Err(err).Msg("companion subscriptions: could not list active subscriptions")
 		return
 	}
@@ -170,11 +173,14 @@ func (s *subscriptionServe) fail(ctx context.Context, kind string, err error) {
 
 // advance moves the cursor to to by compare-and-set. False: it lost the
 // compare-and-set (another node, or a re-subscribe) or the write failed; the
-// next pass reads the stored cursor.
-func (s *subscriptionServe) advance(ctx context.Context, to int64) bool {
+// next pass reads the stored cursor. A failed write is counted store_failed
+// under kind (GitHub #1150 C2a-F5), apart from a lost compare-and-set; it is
+// not the receiver's failure, so it never counts toward the 7-day disable.
+func (s *subscriptionServe) advance(ctx context.Context, to int64, kind string) bool {
 	ok, err := s.sc.Subs.AdvanceCursor(ctx, s.sub.APIKeyID, s.cursor, to, s.sc.now())
 	if err != nil {
 		s.log.Warn().Err(err).Msg("companion subscriptions: could not advance the cursor")
+		s.sc.result(kind, "store_failed")
 	}
 	if err != nil || !ok {
 		return false
@@ -192,7 +198,7 @@ func (s *subscriptionServe) sendGap(ctx context.Context, floor int64) bool {
 		s.fail(ctx, "none", err)
 		return false
 	}
-	if !s.advance(ctx, floor) {
+	if !s.advance(ctx, floor, "none") {
 		return false
 	}
 	s.sc.result("none", "gap")
@@ -217,7 +223,7 @@ func (s *subscriptionServe) sendEvents(ctx context.Context) {
 			continue
 		}
 		if skipTo != 0 {
-			if !s.advance(ctx, skipTo) {
+			if !s.advance(ctx, skipTo, "none") {
 				return
 			}
 			skipTo = 0
@@ -227,7 +233,7 @@ func (s *subscriptionServe) sendEvents(ctx context.Context) {
 		}
 	}
 	if skipTo != 0 {
-		s.advance(ctx, skipTo)
+		s.advance(ctx, skipTo, "none")
 	}
 }
 
@@ -243,7 +249,7 @@ func (s *subscriptionServe) sendEvent(ctx context.Context, ev persistence.Compan
 		s.fail(ctx, ev.Kind, err)
 		return false
 	}
-	if !s.advance(ctx, ev.ID) {
+	if !s.advance(ctx, ev.ID, ev.Kind) {
 		return false
 	}
 	s.sc.result(ev.Kind, "delivered")
@@ -268,7 +274,7 @@ func (p *Pusher) postWithRetry(ctx context.Context, url, token string, body []by
 // sends no bearer.
 func (p *Pusher) subscriptionToken(sc *SubscriptionConfig, sub persistence.CompanionSubscription, key *persistence.APIKey) string {
 	if sub.TokenFrom == "" {
-		return sub.Token
+		return ""
 	}
 	name := strings.TrimPrefix(sub.TokenFrom, "secret://")
 	ns, _, ok := strings.Cut(name, "/")

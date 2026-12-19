@@ -179,6 +179,7 @@ func TestIngestInlineFallback_LogsARefusalAtDebug(t *testing.T) {
 	mock.ExpectExec("INSERT INTO project_memory_chunks").WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec("INSERT INTO memory_embed_queue").WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec("UPDATE project_memory_chunks").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec("UPDATE project_memory_chunks c").WillReturnResult(sqlmock.NewResult(0, 0)) // stampAuthor
 	mock.ExpectExec("UPDATE project_memory_chunks").WillReturnResult(sqlmock.NewResult(0, 0))
 
 	stats, err := p.IngestArtifact(context.Background(), "p", "t", "a", "s.md", "dispatcher", "exec", strings.Repeat("word ", 30), 0, "")

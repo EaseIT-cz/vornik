@@ -698,7 +698,10 @@ type Executor struct {
 	// untrustedCounterfactual remembers the tasks whose ignored counterfactual
 	// block was logged (#1073), so each is logged once.
 	untrustedCounterfactual sync.Map
-	exploredShown           sync.Map
+	// lessonAdmission, when set, restricts retry exploration to lessons
+	// replays admitted (#1069 §2.3; instinct.admission.replay_verified).
+	lessonAdmission persistence.InstinctReplayRepository
+	exploredShown   sync.Map
 	// apiKeyMinter mints a scoped per-task bearer key before the
 	// container starts and revokes it after the step finishes (both
 	// success and failure paths). Nil disables per-task keys — the
@@ -1065,6 +1068,12 @@ func WithInstinctPlaybooks(repo persistence.InstinctRepository, enabled bool) Op
 // instinct layer design, amendment 2026-12-09 #1062 A). The container passes
 // instinct.enabled AND instinct.consumers.retry_exploration; off, no step
 // retry reads or writes anything and every prompt is unchanged.
+// WithLessonAdmission restricts retry exploration to replay-admitted lessons
+// (#1069 §2.3). nil leaves exploration as it was.
+func WithLessonAdmission(repo persistence.InstinctReplayRepository) Option {
+	return func(e *Executor) { e.lessonAdmission = repo }
+}
+
 func WithInstinctRetryExploration(enabled bool) Option {
 	return func(e *Executor) {
 		e.instinctRetryExploration = enabled
@@ -2631,18 +2640,19 @@ func (e *Executor) runExecution(ctx context.Context, task *persistence.Task, exe
 		// Create an isolated worktree for this task so parallel executions
 		// don't share the working tree. Each attempt gets a fresh worktree
 		// branched from HEAD; on success the branch is merged back.
-		wt, wtErr := createWorktreeAt(ctx, projectDir, task.ID, attemptBase(task), e.logger)
+		wt, wtErr := createWorktreeAt(ctx, projectDir, task.ID, worktreeBase(task), e.logger)
 		if wtErr != nil {
 			// Branch or directory may exist from a paused/interrupted prior run.
 			// Remove it and retry once.
 			removeWorktree(ctx, projectDir, worktreePath(projectDir, task.ID), task.ID, e.logger)
-			wt, wtErr = createWorktreeAt(ctx, projectDir, task.ID, attemptBase(task), e.logger)
+			wt, wtErr = createWorktreeAt(ctx, projectDir, task.ID, worktreeBase(task), e.logger)
 		}
 		if wtErr != nil {
 			workspaceErr = newWorkspaceUnavailable("create the task's worktree", projectDir, wtErr)
 			return
 		}
 		plan.worktreeDir = wt
+		e.recordBaseCommit(ctx, execution, wt)
 	}()
 	if workspaceErr != nil {
 		e.logger.Error().Err(workspaceErr).Str("task_id", task.ID).Str("project_dir", projectDir).
@@ -2869,7 +2879,7 @@ retryLoop:
 			if useWorktrees {
 				removeWorktree(ctx, projectDir, plan.worktreeDir, task.ID, e.logger)
 				plan.worktreeDir = ""
-				wt, wtErr := createWorktreeAt(ctx, projectDir, task.ID, attemptBase(task), e.logger)
+				wt, wtErr := createWorktreeAt(ctx, projectDir, task.ID, worktreeBase(task), e.logger)
 				if wtErr != nil {
 					// The failed attempt's worktree is already removed; discard
 					// its tracked-file residue as cleanupWorktree(false) would
@@ -2885,6 +2895,7 @@ retryLoop:
 					break
 				}
 				plan.worktreeDir = wt
+				e.recordBaseCommit(ctx, execution, wt)
 			}
 			unlockRetry()
 			if e.metrics != nil {

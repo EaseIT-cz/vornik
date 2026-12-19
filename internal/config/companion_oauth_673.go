@@ -17,6 +17,14 @@ import (
 // CompanionConfig holds companion-endpoint settings beyond the key model.
 type CompanionConfig struct {
 	OAuth CompanionOAuthConfig `yaml:"oauth" doc:"The companion endpoint as an OAuth 2.1 resource, for an org-wide Claude connector (off by default)." since:"2026.12.2"`
+	// AuthorAttribution switches memory author stamping. Unset means on.
+	AuthorAttribution *bool `yaml:"author_attribution" doc:"Record the API key that deposits each memory chunk, so recall, recent_memory and memory_list show its current name and filter by key id (on by default). Off stops recording, hides authorship from every result on the next request, and refuses an author_id filter; recorded ids stay." since:"2026.12.3"`
+}
+
+// AuthorAttributionEnabled reports whether new chunks are stamped with their
+// author. It is on unless companion.author_attribution is set to false.
+func (c CompanionConfig) AuthorAttributionEnabled() bool {
+	return c.AuthorAttribution == nil || *c.AuthorAttribution
 }
 
 // CompanionOAuthConfig configures the OAuth surface (LLD 25 F2.1). The

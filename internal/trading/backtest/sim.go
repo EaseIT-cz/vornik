@@ -23,6 +23,19 @@ type Variant struct {
 	// override; it is safe as a sentinel because 0 is not a valid threshold
 	// (the registry refuses it).
 	BlockLongAtScore int
+	// GitHub #1158 (design amendment 2026-12-17), backtest-only.
+	SPYGate string  // replaces the policy's SPY gate when set
+	StopATR float64 // > 0: replaces the stop's ATR multiple
+	SameDay bool    // closes at the entry session's close; no cooldown, no rolling window
+	// BrokerTrail is the live broker's stop: it trails the highest price since
+	// entry at the first stop's distance in percent, beside the SMA50 exit.
+	BrokerTrail bool
+	// OtherPnL is the realised P&L, by session, of another sleeve on the
+	// same account (GitHub #1169). The daily-loss pause reads the account's
+	// net realised P&L, as live does: session i pauses when the trader's own
+	// P&L on i-1 plus OtherPnL on i-1 is a loss at or above the cap. Nil
+	// is a trader alone on its account.
+	OtherPnL map[string]float64
 }
 
 // Variants are the issue's questions: does the RISK_OFF gate help, and does
@@ -60,9 +73,10 @@ type Position struct {
 	Entry, InitialStop, Stop    float64
 	Exit, Qty                   float64
 	CostUSD, PnLUSD, R          float64
-	Reason                      string // stop, stop_gap, sma50, target, trail
+	Reason                      string // stop, stop_gap, sma50, target, trail, close
 	Side                        string // long or short (GitHub #718)
 	trailed                     bool
+	peak                        float64
 }
 
 // short reports whether the position is a short.
@@ -96,6 +110,12 @@ func Run(h *History, v Variant, p rules.Policy, caps rules.Caps, costMult float6
 	if v.BlockLongAtScore != 0 {
 		p.BlockLongAtScore = v.BlockLongAtScore
 	}
+	if v.SPYGate != "" {
+		p.SPYGate = v.SPYGate
+	}
+	if v.StopATR > 0 {
+		p.StopATRMultiple = v.StopATR
+	}
 	res := Result{Variant: v, Sessions: len(h.Sessions), EarningsNotModelled: map[string]int{}}
 	var open, all []*Position
 	lastExit := map[string]int{}
@@ -119,7 +139,9 @@ func Run(h *History, v Variant, p rules.Policy, caps rules.Caps, costMult float6
 			pos.PnLUSD = pos.Qty*move - pos.CostUSD
 			pos.R = pos.PnLUSD / pos.risk()
 			pnlToday += pos.PnLUSD
-			lastExit[pos.Symbol] = i
+			if !v.SameDay {
+				lastExit[pos.Symbol] = i
+			}
 		}
 		// At the open: a gap through the stop, then the SMA50 holdings exit.
 		open = keep(open, func(pos *Position) bool {
@@ -145,7 +167,11 @@ func Run(h *History, v Variant, p rules.Policy, caps rules.Caps, costMult float6
 			return false
 		})
 		// The decision, before the open, filled at the open.
-		longs := decide(h, v, p, caps, i, open, lastExit, lossPrev, entriesSince(all, h, i, p), &res).Entries
+		recent := 0
+		if !v.SameDay {
+			recent = entriesSince(all, h, i, p)
+		}
+		longs := decide(h, v, p, caps, i, open, lastExit, lossPrev, recent, &res).Entries
 		for _, e := range longs {
 			bar := h.Bars[day][e.Symbol]
 			pos := &Position{Symbol: e.Symbol, Region: h.Regions[e.Symbol], RegimeLabel: h.Regimes[day][h.Regions[e.Symbol]].Label,
@@ -183,7 +209,17 @@ func Run(h *History, v Variant, p rules.Policy, caps rules.Caps, costMult float6
 				exit(pos, pos.Stop, stopReason(pos, "stop"))
 			case v.TargetR > 0 && bar.High >= target:
 				exit(pos, target, "target")
+			case v.SameDay:
+				exit(pos, bar.Close, "close")
 			default:
+				if v.BrokerTrail {
+					// Daily bars do not order the high and the low, so a bar's
+					// high raises the stop from the next session on.
+					pos.peak = max(pos.peak, pos.Entry, bar.High)
+					if trail := pos.peak * pos.InitialStop / pos.Entry; trail > pos.Stop {
+						pos.Stop, pos.trailed = trail, true
+					}
+				}
 				if sc, ok := h.Scores[day][pos.Symbol]; ok && v.TrailATR > 0 {
 					if trail := bar.Close - v.TrailATR*sc.ATR14; trail > pos.Stop {
 						pos.Stop, pos.trailed = trail, true
@@ -193,7 +229,7 @@ func Run(h *History, v Variant, p rules.Policy, caps rules.Caps, costMult float6
 			}
 			return false
 		})
-		lossPrev = math.Max(0, -pnlToday)
+		lossPrev = math.Max(0, -(pnlToday + v.OtherPnL[day]))
 	}
 	for _, pos := range all {
 		res.Positions = append(res.Positions, *pos)
@@ -461,7 +497,7 @@ func keep(ps []*Position, stay func(*Position) bool) []*Position {
 	return out
 }
 
-func sortedKeys(m map[string]string) []string {
+func sortedKeys[V any](m map[string]V) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {
 		out = append(out, k)

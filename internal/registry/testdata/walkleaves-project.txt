@@ -97,6 +97,9 @@ forge.github.installation_id
 forge.github.private_key_path
 forge.github.api_base_url
 forge.github.repo
+forge.gitlab.base_url
+forge.gitlab.token_env
+forge.gitlab.allowed_cidrs
 forge.mention_handle
 forge.auto_review_on_push
 forge.review_draft_prs
@@ -194,6 +197,7 @@ trading.entry_policy.max_entries_per_tick
 trading.entry_policy.max_gross_exposure_usd
 trading.entry_policy.max_positions
 trading.entry_policy.daily_loss_pause_usd
+trading.entry_policy.sleeve
 trading.entry_policy.pullback_additions.enabled
 trading.entry_policy.pullback_additions.max_distance_atr
 trading.entry_policy.pullback_additions.rsi_min
@@ -202,6 +206,7 @@ trading.analysis_evidence.enabled
 trading.analysis_evidence.min_daily_bars
 trading.analysis_evidence.benchmark_symbols
 trading.rules.authority
+trading.rules.recovery_trial
 trading.notify_fills_chat_id
 trading.scorecard.enabled
 trading.scorecard.min_entry_total
@@ -211,6 +216,13 @@ trading.regime.block_long_at_score
 trading.regime.max_staleness_days
 trading.regime.stale_behavior
 trading.regime.min_component_count
+trading.hold_refresh.enabled
+trading.hold_refresh.targets
+trading.hold_refresh.slots
+trading.hold_refresh.capital_usd
+trading.hold_refresh.stop_pct
+trading.hold_refresh.filler
+trading.hold_refresh.refreshed
 trading.protected_symbols
 assistant.model
 hallucinationJudge.enabled

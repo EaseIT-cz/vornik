@@ -327,3 +327,9 @@ type ApproverDeviceRepository interface {
 	// design §8).
 	ExpirePendingRows(ctx context.Context, now time.Time) ([]AgentApprovalRequestRow, error)
 }
+
+// ExpireBatchSize bounds how many approval requests one ExpirePendingRows
+// transaction expires (GitHub #1150 C4-F5): each expired row writes an event
+// in the same transaction, and on SQLite that transaction holds the
+// database's write lock. ExpirePendingRows repeats batches until one is short.
+const ExpireBatchSize = 200

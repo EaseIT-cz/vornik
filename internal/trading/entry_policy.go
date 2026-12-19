@@ -3,6 +3,7 @@ package trading
 import (
 	"fmt"
 	"math"
+	"strings"
 )
 
 // EntryPolicy limits proposed entries independently of the scorecard switches.
@@ -29,6 +30,10 @@ type EntryPolicy struct {
 	// PullbackAdditions allows ONE bounded addition to a winning long on a
 	// pullback (amendment 2026-09-25). Mutually exclusive with
 	// NoPositionAdditions: an enabled policy answers "additions" exactly once.
+	// Sleeve makes the project trade and count only AllowedSymbols, so two
+	// strategies can share one paper account (GitHub #1160; trading strategy
+	// catalogue design §3).
+	Sleeve            bool              `yaml:"sleeve" json:"sleeve" since:"2026.12.5" internal:"Part of the trading feature, which is withheld from the public documentation."`
 	PullbackAdditions PullbackAdditions `yaml:"pullback_additions" json:"pullback_additions"`
 }
 
@@ -107,6 +112,21 @@ func (p PullbackAdditions) validate() error {
 }
 
 // Validate rejects settings that could silently disable a numeric gate.
+// InSleeve reports whether the policy's portfolio gates count symbol: every
+// symbol without a sleeve, only AllowedSymbols with one. The broker's gates
+// and the rule engine's counts both call it, so they cannot disagree.
+func (p EntryPolicy) InSleeve(symbol string) bool {
+	if !p.Sleeve {
+		return true
+	}
+	for _, s := range p.AllowedSymbols {
+		if strings.EqualFold(strings.TrimSpace(s), strings.TrimSpace(symbol)) {
+			return true
+		}
+	}
+	return false
+}
+
 func (p EntryPolicy) Validate() error {
 	for _, n := range []float64{p.MaxRiskUSD, p.MinNotionalUSD, p.MaxGrossExposureUSD, p.DailyLossPauseUSD} {
 		if math.IsNaN(n) || math.IsInf(n, 0) || n < 0 {
@@ -118,6 +138,9 @@ func (p EntryPolicy) Validate() error {
 	}
 	if p.Enabled && (p.MaxRiskUSD == 0 || p.MaxEntriesPerTick == 0) {
 		return fmt.Errorf("enabled entry policy requires positive max_risk_usd and max_entries_per_tick")
+	}
+	if p.Sleeve && (!p.Enabled || len(p.AllowedSymbols) == 0) {
+		return fmt.Errorf("sleeve requires an enabled entry policy with allowed_symbols")
 	}
 	if err := p.PullbackAdditions.validate(); err != nil {
 		return err

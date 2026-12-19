@@ -265,6 +265,7 @@
                 </details>
                 {{end}}
                 <div id="purpose-result" class="mt-3" aria-live="polite"></div>
+                <span id="restart-commands" hidden data-restart="{{.RestartCommand}}" data-logs="{{.LogsCommand}}"></span>
                 <script>
                 // Use case, then one restart (design W1, W2): create the
                 // template's project when it is not loaded, make it the
@@ -298,7 +299,9 @@
                     try { var r = await fetch('/readyz', { cache: 'no-store' }); return r.ok; } catch (e) { return false; }
                   }
                   function shellFallback(title) {
-                    say('warn', title, ['Restart Vornik from a terminal on this machine: systemctl --user restart vornik', 'Then reload this page.', 'If it does not come back: journalctl --user -u vornik -e']);
+                    // The unit this daemon runs under (GitHub #1162), from the page.
+                    var cmds = document.getElementById('restart-commands') || { dataset: {} };
+                    say('warn', title, ['Restart Vornik from a terminal on this machine: ' + (cmds.dataset.restart || ''), 'Then reload this page.', 'If it does not come back: ' + (cmds.dataset.logs || '')]);
                   }
                   // Wait for the daemon to go down (within 120 s; the graceful
                   // stop measured 25 s, and a background tab throttles timers)
@@ -431,7 +434,7 @@
                     </div>
                     <div id="mem-result"></div>
                     <div id="mem-done" class="hidden rounded-lg border border-emerald-500/30 bg-emerald-500/5 px-4 py-3 text-xs text-emerald-800 dark:text-emerald-200">
-                        Memory saved. It applies the next time Vornik restarts (choosing a use case above restarts it; or <code>systemctl --user restart vornik</code>).
+                        Memory saved. It applies the next time Vornik restarts (choosing a use case above restarts it; or <code>{{.RestartCommand}}</code>).
                     </div>
                     <script>
                     (function () {

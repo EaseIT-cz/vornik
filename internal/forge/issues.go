@@ -132,6 +132,23 @@ func ValidateIssueRepo(repo string) error {
 	return nil
 }
 
+// ValidateRepoPath accepts a repository path of two or more segments:
+// GitHub's owner/repo, or a GitLab project in nested groups
+// (group/subgroup/project; GitHub #1133). Each segment follows the same
+// rule as ValidateIssueRepo's.
+func ValidateRepoPath(repo string) error {
+	parts := strings.Split(repo, "/")
+	if len(parts) < 2 || len(parts) > 21 || len(repo) > 256 {
+		return fmt.Errorf("forge: invalid repository path")
+	}
+	for _, p := range parts {
+		if !repoSegment.MatchString(p) {
+			return fmt.Errorf("forge: invalid repository path")
+		}
+	}
+	return nil
+}
+
 // ValidateIssueLabels validates bounded exact label names.
 func ValidateIssueLabels(labels []string) error {
 	if len(labels) > 100 {

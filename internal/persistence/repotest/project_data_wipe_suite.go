@@ -530,7 +530,8 @@ var wipeValueOverrides = map[string]any{
 	"groups.role":                         "user",
 	"memory_verification_events.kind":     "sweep",
 	"companion_oauth_tokens.kind":         "access",
-	"companion_oauth_device_codes.status": "pending", // its CHECK (GitHub #1024)
+	"companion_oauth_device_codes.status": "pending",  // its CHECK (GitHub #1024)
+	"instinct_replays.decision":           "rejected", // its CHECK (#1069)
 	"memory_chunk_provenance.state":       "unverified",
 	"companion_events.kind":               "run", // its CHECK (GitHub #1115)
 	"companion_subscriptions.state":       "active",

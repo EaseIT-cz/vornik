@@ -81,11 +81,10 @@ import (
 // initHTTPServer initializes the HTTP server with health endpoints.
 func (c *Container) initHTTPServer() error {
 	// GitHub #1112: name every OAuth member entry whose keys now cannot start
-	// tasks (or that grants nothing), once, at start.
+	// tasks (or that grants nothing), at start; a hot reload names them again
+	// (GitHub #1150 C2b-F10).
 	if c.Config != nil {
-		for _, w := range c.Config.Companion.OAuth.Warnings() {
-			c.Logger.Warn().Msg(w)
-		}
+		c.logOAuthMemberWarnings(c.Config)
 	}
 	mux := http.NewServeMux()
 
@@ -948,6 +947,11 @@ func (c *Container) initHTTPServer() error {
 		// when the daemon has a public origin; read per call so a reload
 		// that sets it takes effect.
 		apiOpts = append(apiOpts, api.WithPublicOrigin(func() string { return c.Config.PublicOrigin() }))
+		// #1081: the author switch is read per request, as the stamping side
+		// reads it per deposit, so turning it off hides names at once.
+		apiOpts = append(apiOpts, api.WithAuthorAttribution(func() bool {
+			return c.Config == nil || c.Config.Companion.AuthorAttributionEnabled()
+		}))
 		// Cache stats adapter — surfaces both Phase D embedding cache
 		// and Phase E response cache through one endpoint
 		// (/api/v1/memory/cache-stats) for the vornikctl CLI.
@@ -1910,6 +1914,12 @@ func (c *Container) initHTTPServer() error {
 		}
 		if c.repos != nil && c.repos.BrokerActions != nil {
 			dh.SetBrokerActionRepository(c.repos.BrokerActions)
+		}
+		// companion_push_abandoned (GitHub #1149).
+		if c.companionPushWired() {
+			if l, ok := c.repos.CompanionPushOutbox.(persistence.AbandonedPushLister); ok {
+				dh.SetAbandonedPushes(l)
+			}
 		}
 		// companion_subscriptions (GitHub #1115 stage 3).
 		if c.subscriptionsWired() {

@@ -10,6 +10,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -409,4 +410,32 @@ func TestSubscriptionPoll1115_NewEventDeliveredWithoutAKick(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("event %d not delivered within 2 s without a kick; delivered %v", id, ids(e.rx.delivered()))
+}
+
+// failingCursor fails every cursor write, as a store outage would.
+type failingCursor struct {
+	persistence.CompanionSubscriptionRepository
+}
+
+func (failingCursor) AdvanceCursor(context.Context, string, int64, int64, time.Time) (bool, error) {
+	return false, errors.New("database is locked")
+}
+
+// GitHub #1150 C2a-F5 (found at review, the 2026.12.4 audit): a cursor write
+// that fails after a 2xx was not counted anywhere, so a store outage was
+// visible only as a warning. It is now counted as store_failed, apart from a
+// lost compare-and-set, and the event is re-sent next pass.
+func TestSubscriptionPass1150_StoreFailureIsCounted(t *testing.T) {
+	e := newSubEnv(t)
+	e.subscribe(e.key, 0, "run")
+	e.record("run", "completed", "task-1", e.key.ProjectID, "")
+	p := e.pusher()
+	p.cfg.Subscriptions.Subs = failingCursor{e.subs}
+	p.Pass(context.Background())
+	if e.counts["run/store_failed"] != 1 {
+		t.Fatalf("counts = %v, want run/store_failed 1", e.counts)
+	}
+	if row := e.row(e.key); row.Cursor != 0 {
+		t.Fatalf("the cursor must not move: %d", row.Cursor)
+	}
 }

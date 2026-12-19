@@ -101,8 +101,8 @@ func TestPace244_AHoldRefusesWithoutSendingAcrossProviders(t *testing.T) {
 }
 
 func TestPace244_WritesAreSpaced(t *testing.T) {
-	writeSpacing = 300 * time.Millisecond
-	t.Cleanup(func() { writeSpacing = 0 })
+	forge.SetWriteSpacing(300 * time.Millisecond)
+	t.Cleanup(func() { forge.SetWriteSpacing(0) })
 	var mu sync.Mutex
 	var at []time.Time
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

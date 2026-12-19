@@ -511,3 +511,35 @@
         if (e.touches && e.touches.length > 1) { e.preventDefault(); }
     }, { passive: false });
 })();
+
+/* GitHub #1162: the restart banner's "Restart now" button. The daemon can
+   restart itself (POST /api/v1/setup/apply) when its unit declares it, so an
+   admin without a shell, as on a managed instance, applies pending
+   configuration from the console. */
+(function () {
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  async function ready() { try { return (await fetch('/readyz', { cache: 'no-store' })).ok; } catch (e) { return false; } }
+  document.addEventListener('click', async function (ev) {
+    var btn = ev.target.closest && ev.target.closest('[data-restart-now]');
+    if (!btn || btn.disabled) return;
+    btn.disabled = true;
+    btn.textContent = 'Restarting\u2026';
+    var r = await fetch('/api/v1/setup/apply', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(function () { return null; });
+    if (!r || r.status !== 202) {
+      var why = 'Vornik could not restart now.';
+      try { var b = await r.json(); if (b && b.error && b.error.message) why = b.error.message; } catch (e) {}
+      btn.textContent = 'Restart now';
+      btn.disabled = false;
+      window.alert(why);
+      return;
+    }
+    var start = Date.now(), wentDown = false;
+    while (Date.now() - start < 300000) {
+      var up = await ready();
+      if (!up) wentDown = true;
+      if (up && wentDown) { location.reload(); return; }
+      await sleep(2000);
+    }
+    btn.textContent = 'Still restarting; reload later';
+  });
+})();

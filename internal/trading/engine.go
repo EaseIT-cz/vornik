@@ -91,6 +91,9 @@ func RewriteForEngine(original []byte, d rules.Decision, in rules.Inputs) ([]byt
 				c.Score.Total, c.Score.LastClose, c.Score.SMA20, c.Score.SMA50, c.Score.RSI14, e.Size.Entry, e.Size.Stop),
 			Source: "rule_engine",
 		}
+		if e.Recovery {
+			p.Rationale += "; recovery entry (#1158): SPY is above its SMA20 but not in its SMA200 uptrend, so half risk and a 1.5 ATR stop"
+		}
 		b, _ := json.Marshal(p)
 		props = append(props, b)
 	}

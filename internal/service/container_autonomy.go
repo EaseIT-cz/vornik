@@ -233,17 +233,15 @@ func (c *Container) startAutonomy(ctx context.Context) {
 	}
 }
 
-// initRetention starts the background retention sweeper when enabled in
-// config. Safe to no-op: absent config → no sweeper. The sweeper iterates
-// projects on each tick and prunes data older than the resolved windows.
+// initRetention plans the background retention sweeper. With
+// retention.enabled it iterates projects on each tick and prunes data older
+// than the resolved windows; without it, it runs only the fixed-grace
+// sweeps (SweepHousekeeping, GitHub #1148), which are security bounds and
+// housekeeping rather than data-retention policy.
 // Touches project_memory_chunks only when MemoryChunksDays > 0 (operator
 // opt-in escape hatch on top of per-class TTL).
 func (c *Container) initRetention() {
 	cfg := c.Config.Retention
-	if !cfg.Enabled {
-		c.Logger.Debug().Msg("retention sweeper disabled (set retention.enabled=true to enable)")
-		return
-	}
 	// A leader-elected singleton (GitHub #894): only a worker node sweeps,
 	// and only a worker node's drain waits for the sweep (retentionDone).
 	if c.skipNonWorker("retention") {
@@ -276,7 +274,7 @@ func (c *Container) initRetention() {
 	// https://docs.vornik.io §3
 	// Slice 1.
 	c.retentionElector = c.initWorkerElector("retention_sweeper")
-	c.retentionPlan = &retentionPlan{sweeper: sweeper, defaults: defaults, interval: interval}
+	c.retentionPlan = &retentionPlan{sweeper: sweeper, defaults: defaults, interval: interval, housekeepingOnly: !cfg.Enabled}
 }
 
 // retentionPlan is the sweeper initRetention constructs and startRetention
@@ -285,6 +283,9 @@ type retentionPlan struct {
 	sweeper  *retention.Sweeper
 	defaults retention.Policy
 	interval time.Duration
+	// housekeepingOnly: retention.enabled is off, so only the fixed-grace
+	// sweeps run (GitHub #1148).
+	housekeepingOnly bool
 }
 
 // startRetention starts the constructed sweeper and its elector; startWork
@@ -302,9 +303,9 @@ func (c *Container) startRetention() {
 	}
 	go func() {
 		defer close(c.retentionDone)
-		c.runRetentionLoop(ctx, p.sweeper, p.defaults, p.interval)
+		c.runRetentionLoop(ctx, p)
 	}()
-	c.Logger.Info().Dur("interval", p.interval).Msg("retention sweeper started")
+	c.Logger.Info().Dur("interval", p.interval).Bool("housekeeping_only", p.housekeepingOnly).Msg("retention sweeper started")
 }
 
 // runRetentionLoop runs the sweeper on the configured interval until ctx is
@@ -313,7 +314,7 @@ func (c *Container) startRetention() {
 // Leader-gated: in a multi-instance deployment c.retentionElector
 // holds the row in daemon_leader_locks; non-leaders skip the tick.
 // Nil elector (single-process / SQLite branch) runs every tick.
-func (c *Container) runRetentionLoop(ctx context.Context, sweeper *retention.Sweeper, defaults retention.Policy, interval time.Duration) {
+func (c *Container) runRetentionLoop(ctx context.Context, p *retentionPlan) {
 	// Initial delay so the first sweep doesn't race with startup recovery.
 	timer := time.NewTimer(2 * time.Minute)
 	defer timer.Stop()
@@ -324,10 +325,30 @@ func (c *Container) runRetentionLoop(ctx context.Context, sweeper *retention.Swe
 			return
 		case <-timer.C:
 			if c.retentionElector == nil || c.retentionElector.IsLeader() {
-				c.runRetentionOnce(ctx, sweeper, defaults)
+				if p.housekeepingOnly {
+					c.runHousekeepingOnce(ctx, p.sweeper)
+				} else {
+					c.runRetentionOnce(ctx, p.sweeper, p.defaults)
+				}
 			}
-			timer.Reset(interval)
+			timer.Reset(p.interval)
 		}
+	}
+}
+
+// runHousekeepingOnce runs the fixed-grace sweeps alone: retention.enabled
+// is off (GitHub #1148).
+func (c *Container) runHousekeepingOnce(ctx context.Context, sweeper *retention.Sweeper) {
+	g, err := sweeper.SweepHousekeeping(ctx)
+	if err != nil {
+		c.Logger.Warn().Err(err).Msg("retention housekeeping sweep partially failed")
+	}
+	if n := g.UISessions + g.APIKeys + g.LinkCodes + g.OAuthCodes + g.OAuthDeviceCodes + g.OAuthTokens + g.OAuthClients + g.OAuthRevokedFamilies + g.A2APushConfigs + g.CompanionEvents; n > 0 {
+		c.Logger.Info().
+			Int("ui_sessions", g.UISessions).Int("api_keys", g.APIKeys).Int("link_codes", g.LinkCodes).
+			Int("oauth", g.OAuthCodes+g.OAuthDeviceCodes+g.OAuthTokens+g.OAuthClients+g.OAuthRevokedFamilies).
+			Int("a2a_push_configs", g.A2APushConfigs).Int("companion_events", g.CompanionEvents).
+			Msg("retention housekeeping sweep pruned rows")
 	}
 }
 

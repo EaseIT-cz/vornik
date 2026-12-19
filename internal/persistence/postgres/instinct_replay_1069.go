@@ -1,0 +1,168 @@
+package postgres
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"vornik.io/vornik/internal/persistence"
+)
+
+// Replay-verified lessons (#1069 §2.1, §2.2 step 6; claim: review eba3).
+
+var (
+	_ persistence.InstinctReplayRepository  = (*InstinctReplayRepository)(nil)
+	_ persistence.ExecutionBaseCommitSetter = (*ExecutionRepository)(nil)
+)
+
+// SetBaseCommit records the commit an execution's worktree started at.
+func (r *ExecutionRepository) SetBaseCommit(ctx context.Context, executionID, commit string) error {
+	_, err := r.db.ExecContext(ctx, `UPDATE executions SET base_commit = $1 WHERE id = $2`, commit, executionID)
+	return err
+}
+
+// InstinctReplayRepository stores lesson judgments.
+type InstinctReplayRepository struct {
+	db DBTX
+}
+
+// NewInstinctReplayRepository returns the repository.
+func NewInstinctReplayRepository(db DBTX) *InstinctReplayRepository {
+	return &InstinctReplayRepository{db: db}
+}
+
+func runsJSON(runs []persistence.InstinctReplayRun) (string, error) {
+	if runs == nil {
+		return "[]", nil
+	}
+	b, err := json.Marshal(runs)
+	return string(b), err
+}
+
+// Claim inserts a pending judgment; ok is false when the lesson has one.
+func (r *InstinctReplayRepository) Claim(ctx context.Context, j *persistence.InstinctReplay) (bool, error) {
+	runs, err := runsJSON(j.Runs)
+	if err != nil {
+		return false, err
+	}
+	res, err := r.db.ExecContext(ctx, `INSERT INTO instinct_replays
+		(instinct_id, project_id, source_task_id, source_execution_id, source_step_id, base_commit, runs, decision, claimed_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9)
+		ON CONFLICT (instinct_id) DO NOTHING`,
+		j.InstinctID, j.ProjectID, j.SourceTaskID, j.SourceExecutionID, j.SourceStepID, j.BaseCommit, runs, persistence.InstinctReplayPending, time.Now().UTC())
+	if err != nil {
+		return false, fmt.Errorf("claim instinct replay %s: %w", j.InstinctID, err)
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// SaveRuns records the replays started so far on a pending judgment.
+func (r *InstinctReplayRepository) SaveRuns(ctx context.Context, instinctID string, runs []persistence.InstinctReplayRun) error {
+	js, err := runsJSON(runs)
+	if err != nil {
+		return err
+	}
+	_, err = r.db.ExecContext(ctx, `UPDATE instinct_replays SET runs = $1::jsonb WHERE instinct_id = $2 AND decision = $3`,
+		js, instinctID, persistence.InstinctReplayPending)
+	return err
+}
+
+// Finish records a pending judgment's runs and decision.
+func (r *InstinctReplayRepository) Finish(ctx context.Context, j *persistence.InstinctReplay) error {
+	js, err := runsJSON(j.Runs)
+	if err != nil {
+		return err
+	}
+	res, err := r.db.ExecContext(ctx, `UPDATE instinct_replays SET runs = $1::jsonb, decision = $2, decided_at = $3
+		WHERE instinct_id = $4 AND decision = $5`, js, j.Decision, j.DecidedAt.UTC(), j.InstinctID, persistence.InstinctReplayPending)
+	if err != nil {
+		return fmt.Errorf("finish instinct replay %s: %w", j.InstinctID, err)
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return fmt.Errorf("finish instinct replay %s: no pending judgment", j.InstinctID)
+	}
+	return nil
+}
+
+// Pending lists a project's pending judgments, oldest claim first.
+func (r *InstinctReplayRepository) Pending(ctx context.Context, projectID string, staleBefore time.Time) ([]*persistence.InstinctReplay, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT instinct_id, project_id, source_task_id, source_execution_id, source_step_id, base_commit, runs::text
+		FROM instinct_replays WHERE project_id = $1 AND decision = $2 AND (claimed_at IS NULL OR claimed_at < $3)
+		ORDER BY claimed_at, instinct_id`,
+		projectID, persistence.InstinctReplayPending, staleBefore.UTC())
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []*persistence.InstinctReplay
+	for rows.Next() {
+		j := &persistence.InstinctReplay{Decision: persistence.InstinctReplayPending}
+		var runs string
+		if err := rows.Scan(&j.InstinctID, &j.ProjectID, &j.SourceTaskID, &j.SourceExecutionID, &j.SourceStepID, &j.BaseCommit, &runs); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(runs), &j.Runs); err != nil {
+			return nil, fmt.Errorf("instinct replay %s runs: %w", j.InstinctID, err)
+		}
+		out = append(out, j)
+	}
+	return out, rows.Err()
+}
+
+// Reclaim renews an abandoned pending claim; only one caller wins.
+func (r *InstinctReplayRepository) Reclaim(ctx context.Context, instinctID string, staleBefore time.Time) (bool, error) {
+	res, err := r.db.ExecContext(ctx, `UPDATE instinct_replays SET claimed_at = $1
+		WHERE instinct_id = $2 AND decision = $3 AND (claimed_at IS NULL OR claimed_at < $4)`,
+		time.Now().UTC(), instinctID, persistence.InstinctReplayPending, staleBefore.UTC())
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// Judged reports whether a lesson has a judgment, pending or decided.
+func (r *InstinctReplayRepository) Judged(ctx context.Context, instinctID string) (bool, error) {
+	var one int
+	err := r.db.QueryRowContext(ctx, `SELECT 1 FROM instinct_replays WHERE instinct_id = $1`, instinctID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// Admitted returns the ids of a project's admitted lessons.
+func (r *InstinctReplayRepository) Admitted(ctx context.Context, projectID string) (map[string]bool, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT instinct_id FROM instinct_replays WHERE project_id = $1 AND decision = $2`,
+		projectID, persistence.InstinctReplayAdmitted)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
+}
+
+// BaseCommit returns the commit an execution's worktree started at.
+func (r *InstinctReplayRepository) BaseCommit(ctx context.Context, executionID string) (string, error) {
+	var c sql.NullString
+	err := r.db.QueryRowContext(ctx, `SELECT base_commit FROM executions WHERE id = $1`, executionID).Scan(&c)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return c.String, nil
+}

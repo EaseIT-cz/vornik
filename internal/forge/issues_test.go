@@ -78,3 +78,16 @@ func TestIssueFilterBodyChars982(t *testing.T) {
 		t.Fatal("body_chars 0 must keep the body")
 	}
 }
+
+func TestValidateRepoPath_1133(t *testing.T) {
+	for _, ok := range []string{"acme/app", "acme/team/app", "a/b/c/d"} {
+		if err := ValidateRepoPath(ok); err != nil {
+			t.Errorf("%q: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"app", "acme/", "/app", "acme//app", "acme/app?x=1", "acme/../app", "acme/a b"} {
+		if ValidateRepoPath(bad) == nil {
+			t.Errorf("%q must be refused", bad)
+		}
+	}
+}

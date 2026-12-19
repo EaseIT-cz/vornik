@@ -93,6 +93,7 @@ func TestShippedResearchGather_DescriptionStatesNoNetwork(t *testing.T) {
 func TestShippedCompanionWorkflows_DerivedNetworkAccessPinned(t *testing.T) {
 	want := map[string]bool{ // workflow id -> network-INCAPABLE
 		"companion-architectural-review": true,
+		"companion-contract-review":      true, // #1151: contracts never reach a web tool
 		"companion-data-validation":      true,
 		"companion-doc-review":           true,
 		"companion-rag-ingest":           false, // rag-ingester holds run_shell

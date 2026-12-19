@@ -2,12 +2,15 @@
 package registry
 
 import (
+	"encoding/base64"
 	"net/netip"
+
 	"vornik.io/vornik/internal/agentns"
 	"vornik.io/vornik/internal/memoryscope"
 
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -603,6 +606,10 @@ type ProjectTrading struct {
 	// the Task 9 entry-floor verifier.
 	Regime TradingRegime `yaml:"regime"`
 
+	// HoldRefresh is the baseline strategy: hold a quarterly target list in
+	// equal slots (GitHub #1160; trading strategy catalogue design §4).
+	HoldRefresh trading.HoldRefresh `yaml:"hold_refresh"`
+
 	// ProtectedSymbols lists tickers the strategist must never
 	// submit a closing/reducing order for regardless of scorecard
 	// or regime state — e.g. RSU-LOCKUP positions the operator
@@ -654,6 +661,9 @@ type TradingRegime struct {
 type TradingRules struct {
 	// Authority is "shadow" (or unset) or "engine".
 	Authority string `yaml:"authority" since:"2026.11.4" internal:"Part of the trading feature, which is withheld from the public documentation."`
+	// RecoveryTrial also admits opens while SPY is below its SMA200 but back
+	// above its SMA20, at half the planned risk (GitHub #1158). Paper only.
+	RecoveryTrial bool `yaml:"recovery_trial" since:"2026.12.5" internal:"Part of the trading feature, which is withheld from the public documentation."`
 }
 
 // EngineDecides reports whether the rule engine decides the opens.
@@ -711,11 +721,41 @@ type ProjectWebhooks struct {
 	Sources []ProjectWebhookSource `yaml:"sources"`
 }
 
+// Webhook source verification modes (ProjectWebhookSource.Verify).
+const (
+	WebhookVerifyHMAC             = "hmac"
+	WebhookVerifyStandardWebhooks = "standard_webhooks"
+	WebhookVerifyGitLabToken      = "gitlab_token"
+)
+
+// StandardWebhookKey decodes a Standard Webhooks signing token (whsec_ plus
+// a base64 key) into the HMAC key.
+func StandardWebhookKey(secret string) ([]byte, bool) {
+	rest, ok := strings.CutPrefix(strings.TrimSpace(secret), "whsec_")
+	if !ok {
+		return nil, false
+	}
+	key, err := base64.StdEncoding.DecodeString(rest)
+	if err != nil || len(key) == 0 {
+		return nil, false
+	}
+	return key, true
+}
+
+// ValidStandardWebhookSecret reports whether secret is a signing token.
+func ValidStandardWebhookSecret(secret string) bool {
+	_, ok := StandardWebhookKey(secret)
+	return ok
+}
+
 // ProjectWebhookSource maps one signed source to a task template.
 type ProjectWebhookSource struct {
-	Name             string `yaml:"name" doc:"Name of the source, unique within the project; deliveries are posted to /api/v1/webhooks/<project>/<name>."`
-	Secret           string `yaml:"secret" doc:"HMAC secret the sender signs each delivery with (X-Vornik-Signature or X-Hub-Signature-256). Prefer secret_env, which keeps it out of the file. With neither, every delivery is rejected."`
-	SecretEnv        string `yaml:"secret_env" doc:"Name of the environment variable or stored credential holding the HMAC secret, used when secret is empty."`
+	Name      string `yaml:"name" doc:"Name of the source, unique within the project; deliveries are posted to /api/v1/webhooks/<project>/<name>."`
+	Secret    string `yaml:"secret" doc:"HMAC secret the sender signs each delivery with (X-Vornik-Signature or X-Hub-Signature-256). Prefer secret_env, which keeps it out of the file. With neither, every delivery is rejected."`
+	SecretEnv string `yaml:"secret_env" doc:"Name of the environment variable or stored credential holding the HMAC secret, used when secret is empty."`
+	// Verify selects how a delivery proves it knows the secret (GitHub
+	// #1133, forge-provider-design.md §10.1.3).
+	Verify           string `yaml:"verify" since:"2026.12.5" doc:"How deliveries are verified: hmac (the default) checks an HMAC-SHA256 of the body in X-Vornik-Signature or X-Hub-Signature-256; standard_webhooks checks the webhook-signature header of the Standard Webhooks scheme, which GitLab sends when the hook has a signing token (the secret is that whsec_ token), and refuses a delivery more than 5 minutes old; gitlab_token compares the X-Gitlab-Token header with the secret, for a GitLab instance that cannot sign. A token proves the sender knows the secret but, unlike a signature, not that the body is unaltered."`
 	EventIDPath      string `yaml:"event_id_path" doc:"Path in the event JSON to its unique id, used to drop repeated deliveries. When it resolves to nothing, the delivery header id is used, then a hash of the body."`
 	TaskTypeTemplate string `yaml:"task_type_template" doc:"Task type of created tasks, with ${path} references filled from the event JSON (for example issue-${issue.number}). Empty gives \"webhook event\"."`
 	WorkflowID       string `yaml:"workflow_id" doc:"Workflow for tasks the source creates. Empty uses the project's defaultWorkflowId."`
@@ -742,6 +782,9 @@ type ProjectWebhookSource struct {
 	// change request (an opened PR/MR) to a distinct workflow — e.g. a review
 	// flow — while issues use WorkflowID. Empty = every delivery uses WorkflowID.
 	// Provider-neutral: keys off the classified forge_job, not an event name.
+	// ReplyWorkflowID answers a comment that mentions the bot but names no
+	// command (GitHub #1134, forge-provider-design.md §10.3a).
+	ReplyWorkflowID         string `yaml:"reply_workflow_id" since:"2026.12.5" doc:"Workflow that answers a comment mentioning the bot without a command; its last step posts the answer in the comment's thread. Only authors with Developer standing (on GitLab) get an answer. Empty filters such mentions, as before."`
 	ChangeRequestWorkflowID string `yaml:"change_request_workflow_id" doc:"Workflow that receives deliveries the forge classifier flags as a change request, such as an opened PR or MR, while issues use workflow_id. Empty sends every delivery to workflow_id."`
 
 	// CIWorkflowID routes a completed CI run
@@ -762,7 +805,7 @@ type ProjectWebhookSource struct {
 	// repository. A delivery for a repository outside the scope is filtered
 	// before classification (GitHub #407).
 	// see LLD § https://docs.vornik.io "Generic webhook sources: repository scope (2026-10-16, GitHub #407)"
-	Repos []string `yaml:"repos,omitempty" doc:"Repository scope as owner/repo entries, compared case-insensitively with the delivery's repository.full_name. Unset uses the project's forge repositories; [\"*\"] allows every repository, and deliveries outside the scope are filtered before classification."`
+	Repos []string `yaml:"repos,omitempty" doc:"Repository scope as owner/repo entries (or a GitLab group/subgroup/project path), compared case-insensitively with the delivery's repository.full_name, or for GitLab its project.path_with_namespace. Unset uses the project's forge repositories; [\"*\"] allows every repository, and deliveries outside the scope are filtered before classification."`
 }
 
 // ProjectGitHubApp configures the per-project GitHub App
@@ -966,6 +1009,7 @@ func (g ProjectGitHub) toForge() forge.GitHubConfig {
 type ProjectForge struct {
 	Provider string        `yaml:"provider" doc:"Forge provider to use for this project: github, gitlab, or gitea."` // github | gitlab | gitea
 	GitHub   ProjectGitHub `yaml:"github"`
+	GitLab   ProjectGitLab `yaml:"gitlab" since:"2026.12.5"`
 
 	// MentionHandle is the bot handle comment commands are addressed to,
 	// WITHOUT the leading @ ("vornik-companion"). Empty falls back to
@@ -1005,9 +1049,59 @@ type ProjectForge struct {
 	// github-app-channel design, "The review measures itself"). Unset floors
 	// measure only: the canary reports and never fails.
 	Canary ProjectForgeCanary `yaml:"canary" since:"2026.11.8"`
-	// GitLab ProjectGitLab `yaml:"gitlab"` // future sibling
-	// Gitea  ProjectGitea  `yaml:"gitea"`  // future sibling
 }
+
+// ProjectGitLab is the forge.gitlab block (GitHub #1133,
+// forge-provider-design.md §10.2).
+type ProjectGitLab struct {
+	BaseURL      string   `yaml:"base_url" since:"2026.12.5" doc:"GitLab instance URL. Empty uses https://gitlab.com; set it for a self-managed instance."`
+	TokenEnv     string   `yaml:"token_env" since:"2026.12.5" doc:"Name of the variable in the daemon's secrets that holds a project or group access token with the api and write_repository scopes. Empty uses GITLAB_TOKEN."`
+	AllowedCIDRs []string `yaml:"allowed_cidrs" since:"2026.12.5" doc:"Private address ranges the GitLab client may reach, for a self-managed instance on a private network. Every other private, loopback and link-local address stays refused."`
+}
+
+// Defaults for the forge.gitlab block.
+const (
+	defaultGitLabBaseURL  = "https://gitlab.com"
+	defaultGitLabTokenEnv = "GITLAB_TOKEN"
+)
+
+// toForge resolves the block's defaults.
+func (g ProjectGitLab) toForge() forge.GitLabConfig {
+	c := forge.GitLabConfig{
+		BaseURL:      strings.TrimRight(strings.TrimSpace(g.BaseURL), "/"),
+		TokenEnv:     strings.TrimSpace(g.TokenEnv),
+		AllowedCIDRs: append([]string(nil), g.AllowedCIDRs...),
+	}
+	if c.BaseURL == "" {
+		c.BaseURL = defaultGitLabBaseURL
+	}
+	if c.TokenEnv == "" {
+		c.TokenEnv = defaultGitLabTokenEnv
+	}
+	return c
+}
+
+// validate returns the field and message of the block's first error.
+func (g ProjectGitLab) validate() (field, msg string) {
+	if b := strings.TrimSpace(g.BaseURL); b != "" {
+		u, err := url.Parse(b)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {
+			return "forge.gitlab.base_url", "must be an http(s) URL with a host and no user info, e.g. https://gitlab.example.org"
+		}
+	}
+	if e := strings.TrimSpace(g.TokenEnv); e != "" && !envNameRE.MatchString(e) {
+		return "forge.gitlab.token_env", "must be a variable name (letters, digits and _)"
+	}
+	// The same rule as companion_push.allowed_cidrs: only private ranges
+	// may be opened, never loopback, link-local or public ones.
+	if _, err := companionpush.ParseAllowedCIDRs(g.AllowedCIDRs); err != nil {
+		return "forge.gitlab.allowed_cidrs", err.Error()
+	}
+	return "", ""
+}
+
+// envNameRE is a portable environment variable name.
+var envNameRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // ProjectForgeCI configures CI-outcome ingestion.
 //
@@ -1232,6 +1326,9 @@ func (p *Project) ResolveForge() (forge.Config, bool) {
 					cfg.GitHub = ic
 				}
 			}
+		}
+		if prov == forge.ProviderGitLab {
+			cfg.GitLab = p.Forge.GitLab.toForge()
 		}
 		return cfg, true
 	}
@@ -2652,8 +2749,17 @@ func (p *Project) Validate(filename string) error {
 	if err := p.Trading.AnalysisEvidence.Validate(); err != nil {
 		return ProjectValidationError{File: filename, Field: "trading.analysis_evidence", Message: err.Error()}
 	}
+	if p.Trading.EntryPolicy.Sleeve && p.Trading.Mode != "paper" {
+		return ProjectValidationError{File: filename, Field: "trading.entry_policy.sleeve", Message: "needs trading.mode: paper (sleeves give up the account-wide exposure cap)"}
+	}
+	if err := p.Trading.HoldRefresh.Validate(p.Trading.EntryPolicy); err != nil {
+		return ProjectValidationError{File: filename, Field: "trading.hold_refresh", Message: err.Error()}
+	}
 	if a := p.Trading.Rules.Authority; a != "" && a != "shadow" && a != "engine" {
 		return ProjectValidationError{File: filename, Field: "trading.rules.authority", Message: "must be shadow (the default) or engine"}
+	}
+	if p.Trading.Rules.RecoveryTrial && (p.Trading.Mode != "paper" || !p.Trading.Rules.EngineDecides()) {
+		return ProjectValidationError{File: filename, Field: "trading.rules.recovery_trial", Message: "needs trading.mode: paper and trading.rules.authority: engine"}
 	}
 	if v := p.Trading.Regime.BlockLongAtScore; v != nil && *v != -1 && *v != -2 {
 		return ProjectValidationError{File: filename, Field: "trading.regime.block_long_at_score", Message: "must be -1 (every RISK_OFF read) or -2 (strong RISK_OFF only)"}
@@ -2734,10 +2840,15 @@ func (p *Project) Validate(filename string) error {
 	// at boot rather than at first publish. The back-compat path (no forge block,
 	// top-level github:) is already validated by the github_app rules above.
 	if prov := strings.TrimSpace(p.Forge.Provider); prov != "" {
-		switch prov {
-		case forge.ProviderGitHub, forge.ProviderGitLab, forge.ProviderGitea:
-		default:
-			return ProjectValidationError{File: filename, Field: "forge.provider", Message: fmt.Sprintf("unknown provider %q (want github|gitlab|gitea)", prov)}
+		// Only a provider this binary implements (GitHub #1133): a
+		// named-but-unbuilt one used to validate and fail at the first event.
+		if !forge.Built(prov) {
+			return ProjectValidationError{File: filename, Field: "forge.provider", Message: fmt.Sprintf("provider %q is not built into this binary (built: %s)", prov, strings.Join(forge.BuiltProviders(), ", "))}
+		}
+		if prov == forge.ProviderGitLab {
+			if field, msg := p.Forge.GitLab.validate(); field != "" {
+				return ProjectValidationError{File: filename, Field: field, Message: msg}
+			}
 		}
 		if prov == forge.ProviderGitHub {
 			g := p.Forge.GitHub
@@ -2873,6 +2984,23 @@ func (p *Project) Validate(filename string) error {
 				Message: "secret or secret_env is required so HMAC verification has something to compare against",
 			}
 		}
+		switch src.Verify {
+		case "", WebhookVerifyHMAC, WebhookVerifyGitLabToken:
+		case WebhookVerifyStandardWebhooks:
+			if sec := strings.TrimSpace(src.Secret); sec != "" && !ValidStandardWebhookSecret(sec) {
+				return ProjectValidationError{
+					File:    filename,
+					Field:   fmt.Sprintf("webhooks.sources[%d].secret", i),
+					Message: "a standard_webhooks secret is the signing token: whsec_ followed by a base64 key",
+				}
+			}
+		default:
+			return ProjectValidationError{
+				File:    filename,
+				Field:   fmt.Sprintf("webhooks.sources[%d].verify", i),
+				Message: fmt.Sprintf("unknown verify mode %q (want %s, %s or %s)", src.Verify, WebhookVerifyHMAC, WebhookVerifyStandardWebhooks, WebhookVerifyGitLabToken),
+			}
+		}
 		if f := strings.TrimSpace(src.Filter); f != "" && !strings.Contains(f, "${") {
 			return ProjectValidationError{
 				File:    filename,
@@ -3006,11 +3134,51 @@ func loadProjects(dir string, index *TreeIndex) (map[string]*Project, error) {
 		index.source("project", project.ID, filepath.Join("projects", name))
 	}
 
+	if err := checkSleeves(projects); err != nil {
+		return nil, err
+	}
 	if err := attachProjectBriefs(projectsDir, projects); err != nil {
 		return nil, err
 	}
 
 	return projects, nil
+}
+
+// checkSleeves holds the sleeve rules that span projects (GitHub #1160;
+// trading strategy catalogue design §3): no symbol in two sleeves, and no
+// project with an enabled entry policy outside a sleeve beside one, because
+// a sleeve's gates cannot see that project's positions.
+func checkSleeves(projects map[string]*Project) error {
+	ids := make([]string, 0, len(projects))
+	for id := range projects {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	owner := map[string]string{}
+	var plain string
+	for _, id := range ids {
+		ep := projects[id].Trading.EntryPolicy
+		if !ep.Enabled {
+			continue
+		}
+		if !ep.Sleeve {
+			plain = id
+			continue
+		}
+		for _, s := range ep.AllowedSymbols {
+			sym := strings.ToUpper(strings.TrimSpace(s))
+			if other, taken := owner[sym]; taken && other != id {
+				return ProjectValidationError{File: id, Field: "trading.entry_policy.allowed_symbols",
+					Message: fmt.Sprintf("%s is in the sleeves of both %s and %s; a symbol belongs to one sleeve", sym, other, id)}
+			}
+			owner[sym] = id
+		}
+	}
+	if plain != "" && len(owner) > 0 {
+		return ProjectValidationError{File: plain, Field: "trading.entry_policy.sleeve",
+			Message: "another project is a sleeve, so every project with an enabled entry policy must be one"}
+	}
+	return nil
 }
 
 // WarnUnknownAPIProviders logs a WARNING (never an error) for every

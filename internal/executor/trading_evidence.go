@@ -102,6 +102,9 @@ func (e *Executor) examineTradingEvidence(ctx context.Context, in *StepOutcome) 
 		}
 		calls = append(calls, trading.ToolCall{Name: entry.ToolName, Input: entry.ToolInput, Output: entry.ToolOutput, OK: entry.Outcome == outcomeOK})
 	}
+	// A sleeve project sees only its own positions (#1160): the gate here and
+	// the rule engine downstream both read the book from these calls.
+	calls = trading.SleeveView(calls, p.Trading.EntryPolicy)
 	refusal := trading.CheckAnalysisEvidence(in.ResultBytes, calls, p.Trading.AnalysisEvidence, p.Trading.EntryPolicy.AllowedSymbols, p.Trading.ProtectedSymbols)
 	if refusal == nil {
 		return calls, p, nil

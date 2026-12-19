@@ -43,7 +43,9 @@ func TestPushGuardBypassOnlyInTests_1115(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if strings.Contains(string(b), "DialForTest") {
+		// Kicked is the other test seam of companionpush (GitHub #1150 B3-F9):
+		// it consumes a pending kick, so a production caller would swallow one.
+		if strings.Contains(string(b), "DialForTest") || strings.Contains(string(b), "companionpush.Kicked(") {
 			offenders = append(offenders, rel)
 		}
 		return nil
@@ -55,7 +57,7 @@ func TestPushGuardBypassOnlyInTests_1115(t *testing.T) {
 		t.Fatalf("examined only %d non-test Go files; the walk is broken", examined)
 	}
 	if len(offenders) > 0 {
-		t.Fatalf("non-test code references companionpush.DialForTest (it bypasses the reach guard): %v", offenders)
+		t.Fatalf("non-test code references companionpush.DialForTest (it bypasses the reach guard) or calls companionpush.Kicked (it swallows a kick): %v", offenders)
 	}
-	t.Logf("examined %d non-test Go files; none references DialForTest", examined)
+	t.Logf("examined %d non-test Go files; none references DialForTest or calls Kicked", examined)
 }

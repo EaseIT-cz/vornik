@@ -102,3 +102,28 @@ type unwiredLedgerProbe struct{}
 func (unwiredLedgerProbe) ValidateSeries(context.Context) (TradingSeriesReport, error) {
 	return TradingSeriesReport{}, nil
 }
+
+// GitHub #1160: the sleeve orphan pass states what it checked, clean or not,
+// and names the accounts it could not check.
+func TestVerifyTradingSeries_StatesTheSleeveCounts_1160(t *testing.T) {
+	res := verifyTradingSeries(context.Background(), Deps{Trading: sleeveProbeStub{rep: TradingSeriesReport{
+		LedgerWired: true, SleeveAccounts: 1, SleeveSymbols: 3, SleeveSkipped: []string{"a+b: no snapshot with positions in the window"}}}})
+	if !res.OK || !strings.Contains(res.Detail, "sleeves: 3 held symbols checked in 1 accounts; not checked: a+b: no snapshot") {
+		t.Fatalf("detail = %q", res.Detail)
+	}
+	res = verifyTradingSeries(context.Background(), Deps{Trading: sleeveProbeStub{rep: TradingSeriesReport{LedgerWired: true}}})
+	if strings.Contains(res.Detail, "sleeves") {
+		t.Fatalf("an install with no sleeve says nothing about sleeves: %q", res.Detail)
+	}
+	res = verifyTradingSeries(context.Background(), Deps{Trading: sleeveProbeStub{rep: TradingSeriesReport{LedgerWired: true, SleeveAccounts: 1, SleeveSymbols: 2,
+		Findings: []TradingSeriesFinding{{ProjectID: "a+b", Code: "sleeve_orphan", Severity: "warn", Detail: "MSFT (qty 3) is in no sleeve's allowed_symbols"}}}}})
+	if res.OK || !strings.Contains(res.Remediation, "sleeve_orphan") {
+		t.Fatalf("an orphan fails the check and names its repair: %+v", res)
+	}
+}
+
+type sleeveProbeStub struct{ rep TradingSeriesReport }
+
+func (s sleeveProbeStub) ValidateSeries(context.Context) (TradingSeriesReport, error) {
+	return s.rep, nil
+}

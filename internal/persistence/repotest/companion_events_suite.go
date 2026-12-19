@@ -38,6 +38,8 @@ func RunCompanionEventsSuite(t *testing.T, db *sql.DB, events persistence.Compan
 	t.Run("Revoking_or_deleting_a_key_deletes_its_subscription", func(t *testing.T) { subscriptionGoesWithKey(t, h) })
 	t.Run("Kinds_and_a_held_url_change_nothing_else", func(t *testing.T) { subscriptionKindsAndHold(t, h) })
 	t.Run("Rotating_a_key_carries_its_subscription", func(t *testing.T) { subscriptionCarriedByRotation(t, h) })
+	t.Run("A_request_finds_the_row_waiting_on_it_1150", func(t *testing.T) { subscriptionByRequest(t, h) })
+	t.Run("A_malformed_row_is_skipped_not_fatal_1150", func(t *testing.T) { subscriptionMalformedSkipped(t, h) })
 }
 
 // eventsAfter reads every event after cursor whose subject is in subjects.
@@ -204,7 +206,7 @@ func subscriptionSteps(t *testing.T, h companionEventsHarness) {
 		TokenFrom: "hook_token", Kinds: []string{"approval", "run"}, State: persistence.CompanionSubscriptionPendingApproval,
 		ApprovalRequestID: "apr-1"}))
 	s := getSub(t, h, key)
-	if s.URL != "https://hooks.example/a" || s.TokenFrom != "hook_token" || s.Token != "" || len(s.Kinds) != 2 ||
+	if s.URL != "https://hooks.example/a" || s.TokenFrom != "hook_token" || len(s.Kinds) != 2 ||
 		s.State != "pending_approval" || s.ApprovalRequestID != "apr-1" || s.Cursor != 0 || s.CreatedAt.IsZero() ||
 		s.LastDeliveredAt != nil || s.FailingSince != nil {
 		t.Fatalf("row = %+v", s)
@@ -250,8 +252,8 @@ func subscriptionSteps(t *testing.T, h companionEventsHarness) {
 
 	// Upsert replaces in place: one row per key, id and created_at kept.
 	wantOK(t, "Upsert again", h.Subs.Upsert(ctx, persistence.CompanionSubscription{APIKeyID: key, URL: "https://hooks.example/a",
-		Token: "tok", Kinds: []string{"inbox"}, Cursor: 9, State: "active"}))
-	if s2 := getSub(t, h, key); s2.ID != s.ID || !s2.CreatedAt.Equal(s.CreatedAt) || s2.Token != "tok" || s2.TokenFrom != "" ||
+		Kinds: []string{"inbox"}, Cursor: 9, State: "active"}))
+	if s2 := getSub(t, h, key); s2.ID != s.ID || !s2.CreatedAt.Equal(s.CreatedAt) || s2.TokenFrom != "" ||
 		len(s2.Kinds) != 1 || s2.Kinds[0] != "inbox" || s2.State != "active" {
 		t.Fatalf("after the second Upsert: %+v (first %+v)", s2, s)
 	}
@@ -306,7 +308,7 @@ func subscriptionGoesWithKey(t *testing.T, h companionEventsHarness) {
 	ctx := context.Background()
 	subscribe := func(key string) {
 		wantOK(t, "Upsert", h.Subs.Upsert(ctx, persistence.CompanionSubscription{APIKeyID: key, URL: "https://hooks.example/k",
-			Token: "secret-bearer", Kinds: []string{"approval"}, State: "active"}))
+			TokenFrom: "secret://ns/BEARER", Kinds: []string{"approval"}, State: "active"}))
 	}
 	gone := func(what, key string) {
 		t.Helper()
@@ -337,7 +339,7 @@ func subscriptionGoesWithKey(t *testing.T, h companionEventsHarness) {
 	wantOK(t, "DeleteRetired", h.Keys.DeleteRetired(ctx, "proj-sub", expired, time.Now().UTC()))
 	gone("DeleteRetired", expired)
 
-	if s := getSub(t, h, bystander); s.Token != "secret-bearer" {
+	if s := getSub(t, h, bystander); s.TokenFrom != "secret://ns/BEARER" {
 		t.Errorf("another key's subscription changed: %+v", s)
 	}
 }
@@ -415,5 +417,61 @@ func subscriptionCarriedByRotation(t *testing.T, h companionEventsHarness) {
 	got, err := h.Keys.GetByID(ctx, prior.ID)
 	if err != nil || got.RevokedAt == nil {
 		t.Fatalf("prior key = %+v, %v; want revoked", got, err)
+	}
+}
+
+// GitHub #1150 C1-F4: GetByRequest finds the row by its first request or a
+// held URL's request, and ErrNotFound otherwise.
+func subscriptionByRequest(t *testing.T, h companionEventsHarness) {
+	ctx := context.Background()
+	first := seedKey(t, h, uniqueID("subr1"))
+	wantOK(t, "Upsert", h.Subs.Upsert(ctx, persistence.CompanionSubscription{APIKeyID: first, URL: "https://a.example/",
+		Kinds: []string{"run"}, State: "pending_approval", ApprovalRequestID: "apr-first-1150"}))
+	held := seedKey(t, h, uniqueID("subr2"))
+	wantOK(t, "Upsert", h.Subs.Upsert(ctx, persistence.CompanionSubscription{APIKeyID: held, URL: "https://a.example/",
+		Kinds: []string{"run"}, State: "active"}))
+	hit, err := h.Subs.HoldPendingURL(ctx, held, "https://b.example/", "apr-held-1150")
+	wantHit(t, "HoldPendingURL", hit, err, true)
+	for req, want := range map[string]string{"apr-first-1150": first, "apr-held-1150": held} {
+		s, err := h.Subs.GetByRequest(ctx, req)
+		if err != nil || s.APIKeyID != want {
+			t.Fatalf("GetByRequest(%s) = %+v, %v; want key %s", req, s, err, want)
+		}
+	}
+	for _, req := range []string{"apr-none-1150", ""} {
+		if _, err := h.Subs.GetByRequest(ctx, req); !errors.Is(err, persistence.ErrNotFound) {
+			t.Fatalf("GetByRequest(%q): want ErrNotFound, got %v", req, err)
+		}
+	}
+}
+
+// GitHub #1150 C3-D9: one row whose kinds do not parse failed ListByState
+// for every subscription. It is skipped, the others are returned, and the
+// error names it.
+func subscriptionMalformedSkipped(t *testing.T, h companionEventsHarness) {
+	ctx := context.Background()
+	state := "disabled" // a state no other case lists, so the count is exact
+	good := seedKey(t, h, uniqueID("subm1"))
+	bad := seedKey(t, h, uniqueID("subm2"))
+	for _, k := range []string{good, bad} {
+		wantOK(t, "Upsert", h.Subs.Upsert(ctx, persistence.CompanionSubscription{APIKeyID: k, URL: "https://a.example/",
+			Kinds: []string{"run"}, State: state}))
+	}
+	if _, err := h.DB.ExecContext(ctx, `UPDATE companion_subscriptions SET kinds = 'not json' WHERE api_key_id = $1`, bad); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := h.Subs.ListByState(ctx, state)
+	if !errors.Is(err, persistence.ErrMalformedSubscription) {
+		t.Fatalf("want ErrMalformedSubscription, got %v", err)
+	}
+	found := false
+	for _, r := range rows {
+		if r.APIKeyID == bad {
+			t.Fatal("the malformed row must be skipped")
+		}
+		found = found || r.APIKeyID == good
+	}
+	if !found {
+		t.Fatalf("the good row must still be listed: %+v", rows)
 	}
 }

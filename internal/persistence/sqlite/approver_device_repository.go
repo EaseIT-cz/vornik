@@ -684,10 +684,30 @@ func (r *ApproverDeviceRepository) ExpirePending(ctx context.Context, now time.T
 // expired it, then one expired event per row in the same transaction
 // (GitHub #1115, design section C.1).
 func (r *ApproverDeviceRepository) ExpirePendingRows(ctx context.Context, now time.Time) ([]persistence.AgentApprovalRequestRow, error) {
+	// Bounded batches, each its own transaction (GitHub #1150 C4-F5).
+	var all []persistence.AgentApprovalRequestRow
+	for {
+		batch, err := r.expirePendingBatch(ctx, now, persistence.ExpireBatchSize)
+		all = append(all, batch...)
+		if err != nil {
+			return all, err
+		}
+		if len(batch) < persistence.ExpireBatchSize {
+			return all, nil
+		}
+	}
+}
+
+// expirePendingBatch expires at most limit pending requests past their
+// expiry, oldest first, and writes their events, in one transaction.
+func (r *ApproverDeviceRepository) expirePendingBatch(ctx context.Context, now time.Time, limit int) ([]persistence.AgentApprovalRequestRow, error) {
 	var out []persistence.AgentApprovalRequestRow
 	err := persistence.RunInTx(ctx, r.db, func(x persistence.DBTX) error {
 		out = nil
-		rows, err := x.QueryContext(ctx, `UPDATE agent_approval_requests SET status = 'expired' WHERE status = 'pending' AND expires_at <= ? RETURNING `+approvalRequestCols, sqliteTime(now))
+		rows, err := x.QueryContext(ctx, `UPDATE agent_approval_requests SET status = 'expired'
+			WHERE id IN (SELECT id FROM agent_approval_requests WHERE status = 'pending' AND expires_at <= ?
+				ORDER BY expires_at, id LIMIT ?)
+			AND status = 'pending' RETURNING `+approvalRequestCols, sqliteTime(now), limit)
 		if err != nil {
 			return err
 		}

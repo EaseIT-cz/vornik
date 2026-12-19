@@ -1083,16 +1083,19 @@ func (c *Container) initDatabase() error {
 		return fmt.Errorf("failed to open database: %w", err)
 	}
 
-	// Run pending migrations. Historical behaviour: log and continue
-	// on migration failure rather than fail boot — the existing
-	// schema is usually still serviceable. A backend whose open already
-	// migrated (SQLite: storage.Open migrates or fails) is not migrated a
-	// second time: that pass was a schema no-op, and 21 % of the unit-test
-	// package's race profile (#418, storage-abstraction design, "The second
-	// SQLite migrate at boot", 2026-10-17).
+	// Run pending migrations. A failed migration stops boot, as SQLite's
+	// eager migrate in storage.Open already did (GitHub #1146;
+	// 07-state-and-persistence.md, amendment 2026-12-17): serving on a schema
+	// the code does not match fails writes while reporting ready, and the
+	// runner's refusal of a newer schema (#581 D1) is one of these errors.
+	// The unit restarts the daemon, so a transient failure is retried.
+	// A backend whose open already migrated (SQLite) is not migrated a second
+	// time: that pass was a schema no-op, and 21 % of the unit-test package's
+	// race profile (#418, storage-abstraction design, "The second SQLite
+	// migrate at boot", 2026-10-17).
 	if !backend.MigratedAtOpen {
 		if err := backend.Migrate(context.Background()); err != nil {
-			c.Logger.Warn().Err(err).Msg("database migration failed (continuing with existing schema)")
+			return fmt.Errorf("database migration failed: %w", err)
 		}
 	}
 

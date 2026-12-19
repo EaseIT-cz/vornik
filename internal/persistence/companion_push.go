@@ -51,6 +51,25 @@ type ActionPushDue struct {
 }
 
 // CompanionPushOutbox reads what is due and records what was delivered.
+// PushAbandonedPrefix marks a push the pusher gave up on after 10 failed
+// passes: pushed_state = PushAbandonedPrefix + name. The outbox no longer
+// lists it as due, so it stays abandoned across restarts; a new name (a new
+// state or question) is due again (GitHub #1149).
+const PushAbandonedPrefix = "abandoned:"
+
+// AbandonedPush is one push the pusher gave up on (GitHub #1149): a task
+// push when ActionID is empty, else an action push. URL is the target, for
+// naming its host only.
+type AbandonedPush struct {
+	TaskID, ActionID, Name, URL string
+}
+
+// AbandonedPushLister lists abandoned pushes for the doctor (GitHub #1149):
+// at most limit rows, task id order, and the total across both tables.
+type AbandonedPushLister interface {
+	AbandonedPushes(ctx context.Context, limit int) ([]AbandonedPush, int, error)
+}
+
 type CompanionPushOutbox interface {
 	// DueTaskPushes lists companion tasks with a push config, terminal
 	// (COMPLETED, FAILED, CANCELLED) or waiting (AWAITING_INPUT,
@@ -62,6 +81,10 @@ type CompanionPushOutbox interface {
 	// status is neither waiting nor terminal (they resumed), so a later park
 	// is pushed again (#1114, step 1b). Returns how many it cleared.
 	ClearResumedSteeringPushes(ctx context.Context) (int64, error)
+	// ClearSteeringPush sets one task's pushed_state to NULL when it holds
+	// a steering name, pushed or abandoned, so its new park is pushed even
+	// when no pass saw it resume (GitHub #1150 B3-F4).
+	ClearSteeringPush(ctx context.Context, taskID string) error
 	// MarkTaskPushed sets the config's pushed_state to state if it still
 	// equals prev (nil = NULL). True when this call set it.
 	MarkTaskPushed(ctx context.Context, taskID string, prev *string, state string) (bool, error)

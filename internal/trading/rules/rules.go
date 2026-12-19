@@ -55,7 +55,13 @@ type Policy struct {
 	MinSPYReturn3 float64
 	// MinSMA50BufferATR: an open's close is at least this many ATR above
 	// its SMA50, the exit line (#826).
-	MinSMA50BufferATR     float64
+	MinSMA50BufferATR float64
+	// SPYGate selects the trend part of the market brake: "" is SPYTrendOK;
+	// the recovery gates drop its SMA200 conditions (#1158).
+	SPYGate string
+	// Recovery sizes the opens only a recovery gate admits (#1158). Its zero
+	// value sizes them like any other open.
+	Recovery              RecoverySizing
 	MaxPositionsPerRegion int
 	CorrelatedGroups      [][]string
 	// BlockLongAtScore: a RISK_OFF region blocks longs at this score or
@@ -104,6 +110,33 @@ func RiskOffBlocksLong(label string, score *int, blockAt int) bool {
 // of the market). A NaN fails every comparison, so it blocks.
 func SPYTrendOK(spy Scorecard) bool {
 	return spy.LastClose > spy.SMA200 && spy.SMA50 > spy.SMA200 && spy.LastClose > spy.SMA20
+}
+
+// RecoverySizing is the stop and the share of the planned risk a recovery
+// open takes. A field at 0 keeps the ordinary value.
+type RecoverySizing struct {
+	StopATRMultiple float64
+	RiskFraction    float64
+}
+
+// The recovery gates drop SPYTrendOK's SMA200 conditions (GitHub #1158).
+const (
+	SPYGateRecovery20 = "recovery20" // close above SMA20
+	SPYGateRecovery50 = "recovery50" // close above SMA20 and SMA50
+)
+
+// spyTrend applies the policy's gate. An unknown value blocks, and so does a
+// NaN, which fails every comparison.
+func spyTrend(spy Scorecard, gate string) bool {
+	switch gate {
+	case "":
+		return SPYTrendOK(spy)
+	case SPYGateRecovery20:
+		return spy.LastClose > spy.SMA20
+	case SPYGateRecovery50:
+		return spy.LastClose > spy.SMA20 && spy.LastClose > spy.SMA50
+	}
+	return false
 }
 
 // DailyWindow checks close above SMA20 and at least MinSMA50BufferATR x

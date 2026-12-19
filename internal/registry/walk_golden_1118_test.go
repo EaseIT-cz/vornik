@@ -26,5 +26,5 @@ func TestWalkLeaves_ProjectGoldenKeysUnchanged_1118(t *testing.T) {
 		got = append(got, k)
 	})
 	assert.Equal(t, want, got)
-	assert.Len(t, got, 233)
+	assert.Len(t, got, 245) // 233 at #1118; trading.rules.recovery_trial (#1158); the sleeve and trading.hold_refresh (#1160); forge.gitlab.{base_url,token_env,allowed_cidrs} (#1133)
 }

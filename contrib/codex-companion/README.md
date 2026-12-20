@@ -178,6 +178,17 @@ codex mcp add vornik \
 
 `VORNIK_COMPANION_TOKEN` intentionally has no fallback.
 
+Codex asks for approval before every MCP tool call (measured with Codex
+0.162.0). To let Vornik's tools run without a prompt each time (and at all
+under `codex exec`, which refuses any call that needs approval), add, after
+`codex mcp add` and before the first session:
+
+```toml
+# ~/.codex/config.toml
+[mcp_servers.vornik]
+default_tools_approval_mode = "approve"
+```
+
 ## Use
 
 Inside Codex, call the vornik MCP tools directly:

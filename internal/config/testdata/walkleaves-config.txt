@@ -141,6 +141,8 @@ retention.project_gists_days
 retention.upgrade_dump_keep
 retention.upgrade_dump_grace_days
 retention.upgrade_dump_dir
+retention.backup_dir
+retention.backup_keep
 ai_disclosure.text
 ai_disclosure.publication_text
 ai_disclosure.url

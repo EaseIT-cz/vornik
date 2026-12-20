@@ -41,6 +41,12 @@ func SubstringSearchWithEpochsScopedForTest(ctx context.Context, r *Repository, 
 	return r.substringSearchWithEpochsTemporal(ctx, projectID, query, limit, nil, time.Time{}, time.Time{}, ScopeFilter{RepoScope: repoScope, Strict: strict})
 }
 
+// SubstringSearchWithEpochsActiveForTest calls S3 with an active epoch set
+// and no scope (#1201).
+func SubstringSearchWithEpochsActiveForTest(ctx context.Context, r *Repository, projectID, query string, limit int, activeEpochs []string) ([]SearchResult, error) {
+	return r.substringSearchWithEpochsTemporal(ctx, projectID, query, limit, activeEpochs, time.Time{}, time.Time{}, ScopeFilter{})
+}
+
 // SubstringSearchFilteredForTest calls S9 with a full ScopeFilter (#550).
 func SubstringSearchFilteredForTest(ctx context.Context, r *Repository, projectID, query string, limit int, sf ScopeFilter) ([]SearchResult, error) {
 	return r.substringSearch(ctx, projectID, query, limit, sf)

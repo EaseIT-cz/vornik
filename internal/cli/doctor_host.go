@@ -39,6 +39,9 @@ var doctorHostChecks = func(ctx context.Context, daemonRevision string) []doctor
 	if env.upgradeDumps != nil {
 		checker = checker.WithUpgradeDumps(*env.upgradeDumps)
 	}
+	if env.scheduledBackups != nil {
+		checker = checker.WithScheduledBackups(*env.scheduledBackups)
+	}
 	for _, c := range checker.Run(ctx) {
 		out = append(out, doctorCheck{Name: c.Name, Status: c.Status, Message: c.Message, Items: c.Items, Fixed: c.Fixed})
 	}
@@ -59,6 +62,8 @@ type doctorHostEnv struct {
 	runtime        *hostdoctor.RuntimeEnv
 	// upgradeDumps is the retention.upgrade_dump_* policy (GitHub #394).
 	upgradeDumps *retention.UpgradeDumpPolicy
+	// scheduledBackups is the retention.backup_* policy (GitHub #1203).
+	scheduledBackups *retention.ScheduledBackupPolicy
 }
 
 var (
@@ -82,6 +87,8 @@ func loadDoctorHostEnv() doctorHostEnv {
 			doctorHostEnvVal.runtime = &rt
 			_, dumps := retention.GlobalFromConfig(cfg.Retention)
 			doctorHostEnvVal.upgradeDumps = &dumps
+			backups := retention.ScheduledBackupFromConfig(cfg.Retention)
+			doctorHostEnvVal.scheduledBackups = &backups
 		}
 	})
 	return doctorHostEnvVal

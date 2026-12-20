@@ -953,6 +953,8 @@ mkdir -p "$UNIT_DIR"
 install -m 0644 "$DIR/deployments/podman/systemd/vornik.service" "$UNIT_DIR/vornik.service"
 systemctl --user daemon-reload
 systemctl --user enable --now vornik.service || die "Failed to start vornik.service. Check: journalctl --user -u vornik -e"
+# Daily scheduled backup (#1203); never replaces an existing unit, never fails.
+bash "$DIR/deployments/podman/install-backup-timer.sh" "$UNIT_DIR" "$CONFIG_DIR" "$BIN_DIR" || true
 
 # Optional HTTPS front door (#839): Caddy terminates TLS for the daemon.
 if [ -n "${VORNIK_PUBLIC_HOSTNAME:-}" ]; then

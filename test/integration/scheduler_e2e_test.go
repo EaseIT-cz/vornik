@@ -105,15 +105,10 @@ func TestScheduler_DrivenTaskCompletion(t *testing.T) {
 	`, taskID, projectID)
 	require.NoError(t, err)
 
-	// Wait for scheduler to pick up and complete the task
-	var finalStatus string
-	for i := 0; i < 50; i++ { // 5 seconds max
-		time.Sleep(100 * time.Millisecond)
-		err := db.QueryRow(`SELECT status FROM tasks WHERE id = $1`, taskID).Scan(&finalStatus)
-		if err == nil && (finalStatus == "COMPLETED" || finalStatus == "FAILED") {
-			break
-		}
-	}
+	// Wait for scheduler to pick up and complete the task: while the row keeps
+	// changing, not for a fixed time (GitHub #1204).
+	finalStatus, err := waitForTaskFinal(db, taskID, []string{"COMPLETED", "FAILED"}, taskStallWindow, taskWaitCap)
+	require.NoError(t, err)
 
 	// Verify task completed
 	require.Equal(t, "COMPLETED", finalStatus, "Task should be completed by scheduler")
@@ -203,15 +198,11 @@ func TestScheduler_TaskRetry(t *testing.T) {
 
 	t.Cleanup(func() { cleanupIntegrationProject(t, db, projectID) })
 
-	// Wait for task to be retried and eventually fail
-	var finalStatus string
-	for i := 0; i < 100; i++ { // 10 seconds max
-		time.Sleep(100 * time.Millisecond)
-		err := db.QueryRow(`SELECT status FROM tasks WHERE id = $1`, taskID).Scan(&finalStatus)
-		if err == nil && finalStatus == "FAILED" {
-			break
-		}
-	}
+	// Wait for task to be retried and eventually fail: while the row keeps
+	// changing, not for a fixed time. Under disk load the two attempts took
+	// more than the old 10 s budget, every step correct (GitHub #1204).
+	finalStatus, err := waitForTaskFinal(db, taskID, []string{"FAILED"}, taskStallWindow, taskWaitCap)
+	require.NoError(t, err)
 
 	// Task should be failed after max attempts
 	require.Equal(t, "FAILED", finalStatus)

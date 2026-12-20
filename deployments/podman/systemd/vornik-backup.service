@@ -1,0 +1,18 @@
+# Vornik scheduled backup (GitHub #1203; scheduled backups design §4).
+#
+# Installed with vornik-backup.timer by install-backup-timer.sh (the
+# quickstart and the updater), only when neither unit exists. It runs
+# `vornikctl backup --scheduled`: a restorable archive in retention.backup_dir
+# (default ~/vornik-backups), checked, then the oldest scheduled archives
+# beyond retention.backup_keep (default 7) pruned. Manual archives are never
+# pruned. Turn it off with:
+#   systemctl --user disable --now vornik-backup.timer
+[Unit]
+Description=Vornik scheduled backup
+After=vornik.service
+
+[Service]
+Type=oneshot
+Nice=19
+IOSchedulingClass=idle
+ExecStart=/bin/bash -c '. "@CONFIG_DIR@/shell-env.sh" && exec "@BIN_DIR@/vornikctl" backup --scheduled'

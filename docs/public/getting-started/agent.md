@@ -15,9 +15,13 @@ Some steps stay with you:
 - **Your LLM key.** You type it where the agent tells you. The agent never
   shows it in chat (ground rule 2 below).
 
-Every call below goes to your own daemon on `localhost`. Call
-`setup/apply` only on `localhost`, never through a public hostname: on an install
-with authentication off it answers any caller that reaches it.
+If you already have a Vornik (a managed instance, or one on another machine),
+your agent asks you first and connects to it instead of installing ("Connect
+to an existing Vornik", at the end of Runbook A).
+
+Every setup call below targets your own daemon on `localhost`, never a public
+hostname: with authentication off an install answers any caller that reaches
+it.
 
 Paths such as `deployments/podman/quickstart.sh` are in the public repository,
 [github.com/EaseIT-cz/vornik](https://github.com/EaseIT-cz/vornik). On macOS or
@@ -75,9 +79,24 @@ projects.
 
 ## Runbook A — zero → hello world
 
-### A0. Check what is already here
+### A0. Ask first, then check what is already here
 
-Before anything else, ask the local daemon whether Vornik is set up:
+Before anything else, ask your user:
+
+> Do you already have a Vornik: one your company or a provider runs for you
+> (a managed instance, for example `https://<name>.vornik.cloud`), or one on
+> another machine?
+
+| answer | you |
+|---|---|
+| yes | follow "Connect to an existing Vornik" at the end of this runbook with the address your user gives; do not install |
+| no, or not sure | check this machine, below |
+
+Do not read an absent local daemon as proof your user has no Vornik: theirs
+may live on another machine. If the check below finds nothing and your user
+was not sure, ask again before you install.
+
+Then ask the local daemon whether Vornik is set up:
 
 ```bash
 [ -r ~/.config/vornik/shell-env.sh ] && . ~/.config/vornik/shell-env.sh
@@ -255,3 +274,50 @@ vornikctl task tail <taskId> -p assistant-project    # the answer, after "--- pe
 answer after `--- persisted ---` (`task get` does not show it). Show your
 user the answer and the chat UI:
 `http://localhost:8080/ui/projects/assistant-project/chat`.
+
+### Connect to an existing Vornik (managed or on another machine)
+
+Use this instead of A1 to A5 when your user already has a Vornik. Its
+operator runs it: never run the installer, `setup/*` calls or restarts
+against it. Set its address, then check it answers:
+
+```bash
+VORNIK_URL="https://<the address your user gave>"
+curl -fsS "$VORNIK_URL/readyz"
+# → {"status":"ready",...}
+```
+
+**If not:** stop and show your user the response; a managed instance's
+operator fixes it.
+
+1. **A key.** Your user signs in to the console at `$VORNIK_URL/ui/companion`
+   and chooses **Create a companion key**. It is shown once. They give it to
+   the plugin or their shell profile themselves, never in chat (ground rule
+   2, above).
+2. **Connect your client:**
+   - **Claude Code:** `claude plugin marketplace add EaseIT-cz/vornik`, then
+     `claude plugin install vornik-companion@vornik`. When the plugin asks,
+     your user enters the address and the key.
+   - **Codex:** your user puts `export VORNIK_URL=...` and
+     `export VORNIK_COMPANION_TOKEN=...` in their shell profile and opens a
+     new shell (or sources the profile), then:
+
+     ```bash
+     codex mcp add vornik --url "$VORNIK_URL/api/v1/mcp/companion" \
+       --bearer-token-env-var VORNIK_COMPANION_TOKEN
+     ```
+
+     Before the first session, add to `~/.codex/config.toml` (Codex asks
+     before every MCP call otherwise, and `codex exec` refuses them;
+     measured with Codex 0.162.0):
+
+     ```toml
+     [mcp_servers.vornik]
+     default_tools_approval_mode = "approve"
+     ```
+   - **claude.ai or chatgpt.com:** no key. Add a custom connector with the
+     URL `$VORNIK_URL/api/v1/mcp/companion` and sign in to Vornik when asked.
+3. **Check:** in a new session, ask the assistant to call Vornik's `whoami`.
+   It names your user's project. If it answers 401 or 403, the key is wrong
+   or revoked: your user creates a new one at `/ui/companion`; do not retry
+   the same key.

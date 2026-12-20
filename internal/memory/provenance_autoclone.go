@@ -86,6 +86,10 @@ type AutoClones struct {
 	pending   int // creations reserved but not finished, counted against MaxClones
 	createSem chan struct{}
 	fetchSem  chan struct{}
+	// beforeCounted, when set, runs after a new clone is complete and
+	// before it becomes countable (its last-used marker): a test seam for
+	// the reservation window (GitHub #1209).
+	beforeCounted func()
 }
 
 func (a *AutoClones) init() {
@@ -200,13 +204,26 @@ func (a *AutoClones) Ensure(ctx context.Context, projectID, scope string) (strin
 		a.refuse(projectID, scope, "a clone limit, or a failed clone with this credential remembered for an hour", "see the doctor's clone count and the provenance root's size")
 		return "", ProvReasonCloneFailed
 	}
+	// A clone counts toward the limit only once its last-used marker exists
+	// (isClone). Released before that marker is written, a finished clone is
+	// neither pending nor listed, and a concurrent reserve sees a free slot
+	// (GitHub #1209). So the reservation is held until touchLastUsed, and the
+	// deferred release frees it once even if anything in between panics.
+	released := false
+	releaseOnce := func() {
+		if !released {
+			released = true
+			a.release()
+		}
+	}
+	defer releaseOnce()
 	err := a.create(ctx, dir, t, header)
-	a.release()
 	if err == nil {
 		err = writeCredentialMarker(dir, marker)
 	}
 	if err != nil {
 		_ = os.RemoveAll(dir)
+		releaseOnce()
 		a.mu.Lock()
 		a.failed[failKey] = a.now()
 		a.mu.Unlock()
@@ -214,7 +231,11 @@ func (a *AutoClones) Ensure(ctx context.Context, projectID, scope string) (strin
 		a.refuse(projectID, scope, "the clone failed: "+firstErrLine(err), "check the forge's base_url and credential, and that the repository exists")
 		return "", ProvReasonCloneFailed
 	}
+	if a.beforeCounted != nil {
+		a.beforeCounted()
+	}
 	touchLastUsed(dir)
+	releaseOnce()
 	a.mu.Lock()
 	a.fetched[key] = a.now()
 	a.mu.Unlock()

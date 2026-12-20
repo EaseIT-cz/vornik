@@ -1608,6 +1608,12 @@ func applyMiddleware(handler http.Handler, cfg *config.Config, server *Server) h
 		handler = companionRootAlias(server.companionOAuthState)(handler)
 	}
 
+	// 4. A browser page load of "/" goes to the console instead of a
+	// password popup (GitHub #1195). Outermost; it matches only GET/HEAD
+	// browser page loads, which the connectors the alias serves never
+	// send, so the order changes no outcome.
+	handler = rootBrowserRedirect(handler)
+
 	return handler
 }
 

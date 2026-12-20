@@ -237,7 +237,17 @@ func TestAgentsMD_RunbookASendsTheInstallKey_938(t *testing.T) {
 		}
 	}
 	a1 := strings.Index(runbook, "### A2.")
-	blocks := regexp.MustCompile("(?s)```bash\n(.*?)```").FindAllStringSubmatch(runbook[a1:], -1)
+	if a1 < 0 {
+		t.Fatal("Runbook A has no A2 step")
+	}
+	// The local install's blocks end where "Connect to an existing Vornik"
+	// begins: that section talks to someone else's instance, where there is
+	// no local shell-env.sh or operator key (#1207).
+	local := runbook[a1:]
+	if i := strings.Index(local, connectExistingHeading); i >= 0 {
+		local = local[:i]
+	}
+	blocks := regexp.MustCompile("(?s)```bash\n(.*?)```").FindAllStringSubmatch(local, -1)
 	if len(blocks) == 0 {
 		t.Fatal("no command blocks after A1")
 	}
@@ -302,5 +312,38 @@ func TestAgentsMD940_A2TurnsOnKeywordOnlyMemory(t *testing.T) {
 	}
 	if strings.Contains(a2, `{"enabled":false}`) {
 		t.Error("A2 still commits memory disabled")
+	}
+}
+
+const connectExistingHeading = "### Connect to an existing Vornik"
+
+// #1207 (found at review, 2026-12-20: before the first managed customer's
+// onboarding): Runbook A installed whenever localhost had no daemon, so an
+// agent for a customer with a managed instance would install a second
+// Vornik. A0 asks first, and the connect section never touches setup or the
+// operator's key.
+func TestAgentsMD_AsksAboutAnExistingVornikBeforeInstalling_1207(t *testing.T) {
+	runbook := section(t, readRepoFile(t, "AGENTS.md"), "## Runbook A", "## ")
+	ask := strings.Index(runbook, "Do you already have a Vornik")
+	local := strings.Index(runbook, "localhost:8080/api/v1/setup/status")
+	if ask < 0 || local < 0 || ask > local {
+		t.Fatalf("A0 must ask whether a Vornik already exists before it checks localhost (ask at %d, local check at %d)", ask, local)
+	}
+	i := strings.Index(runbook, connectExistingHeading)
+	if i < 0 {
+		t.Fatalf("Runbook A has no %q section, so the agent page has no connect path", connectExistingHeading)
+	}
+	connect := runbook[i:]
+	for _, forbidden := range []string{"shell-env.sh", "VORNIK_API_KEY", "/setup/", "quickstart.sh", "sk-vornik-"} {
+		if strings.Contains(connect, forbidden) {
+			t.Errorf("the connect section names %q: it must not use the local install's key, setup calls or the installer against someone else's instance", forbidden)
+		}
+	}
+	page, err := renderAgentStart(readRepoFile(t, "AGENTS.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(page, connectExistingHeading) {
+		t.Error("the agent page (agents.vornik.io) does not carry the connect section")
 	}
 }

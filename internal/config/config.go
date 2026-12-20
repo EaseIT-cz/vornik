@@ -1953,6 +1953,14 @@ type RetentionConfig struct {
 	UpgradeDumpKeep      int    `yaml:"upgrade_dump_keep" doc:"Upgrade database dumps kept at most, newest first (0 = 2)."`
 	UpgradeDumpGraceDays int    `yaml:"upgrade_dump_grace_days" doc:"Days an upgrade database dump is kept after its upgrade succeeded (0 = 14)."`
 	UpgradeDumpDir       string `yaml:"upgrade_dump_dir" doc:"Directory holding the vornik-upgrade-backup-* directories (empty = the daemon user's home)."`
+	// BackupDir and BackupKeep govern `vornikctl backup --scheduled`, which
+	// the installer's daily timer runs: archives named
+	// vornik-scheduled-<UTC>.tgz go into BackupDir (empty → ~/vornik-backups)
+	// and the oldest beyond BackupKeep (0 → 7, at least 2) are deleted. The
+	// doctor's backups check reads the same two keys. GitHub #1203; scheduled
+	// backups design §4.
+	BackupDir  string `yaml:"backup_dir" since:"2027.1.0" doc:"Directory for scheduled backups (empty = ~/vornik-backups). Only vornik-scheduled-*.tgz archives in it are ever pruned."`
+	BackupKeep int    `yaml:"backup_keep" since:"2027.1.0" doc:"Scheduled backups kept, newest first (0 = 7; at least 2)."`
 }
 
 // ServerConfig holds HTTP server configuration.

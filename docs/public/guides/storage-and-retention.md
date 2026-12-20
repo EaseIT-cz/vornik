@@ -282,6 +282,47 @@ PostgreSQL. Three differences:
 
 ## Backup and restore
 
+### Scheduled backups
+
+From 2027.1.0 the installer and the updater set up a daily backup. A user
+timer, `vornik-backup.timer`, runs `vornikctl backup --scheduled` at 03:30 at
+low CPU and disk priority. Each run:
+
+- writes a restorable archive named `vornik-scheduled-<date>.tgz` into
+  `retention.backup_dir` (default `~/vornik-backups`), mode 0600;
+- checks the archive reads to the end before keeping it;
+- deletes the oldest scheduled archives beyond `retention.backup_keep`
+  (default 7, at least 2).
+
+Only `vornik-scheduled-*` archives are ever deleted: a backup you make by hand
+is kept until you remove it. If either unit file already exists, the
+installer leaves both alone. `vornikctl doctor` reports the newest archive's
+age, and warns when it is more than 26 hours old.
+
+```yaml
+retention:
+  backup_dir: /srv/vornik-backups   # empty = ~/vornik-backups
+  backup_keep: 14                   # 0 = 7
+```
+
+The archive holds the secret store's key, so treat it as you treat the host.
+Nothing copies it off the machine. To keep a copy elsewhere, sync the
+directory, for example `rsync -a ~/vornik-backups/ backup-host:vornik/`.
+
+To turn scheduled backups off: `systemctl --user disable --now
+vornik-backup.timer` (the doctor then reports them as turned off, not as a
+problem). On a machine without systemd user units, such as macOS, schedule the
+same command yourself, for example with cron:
+
+```text
+30 3 * * * . ~/.config/vornik/shell-env.sh && ~/.local/bin/vornikctl backup --scheduled
+```
+
+To test a restore without touching the live system, restore an archive into a
+scratch database and compare row counts with the live one.
+
+### Backing up by hand
+
 `vornikctl backup` captures a complete snapshot you can restore later.
 
 ```bash
@@ -319,6 +360,12 @@ error: target database is not empty (1 project, 47 tasks)
 
 If you genuinely intend to re-apply into a populated database, add
 `--allow-non-empty`.
+
+A restore onto a fresh install, whose daemon has already created its schema,
+is refused too. Add `--clean`: it drops Vornik's objects in the same
+transaction as the restore, so a failed restore still changes nothing. The
+archived `config.yaml` and `configs/` are not applied; compare them with your
+current configuration and merge what you need.
 
 !!! warning "Stop the daemon before restoring"
     Restoring into a database the daemon is actively using has undefined

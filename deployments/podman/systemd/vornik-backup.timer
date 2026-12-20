@@ -1,0 +1,11 @@
+# Daily Vornik scheduled backup (GitHub #1203). See vornik-backup.service.
+[Unit]
+Description=Daily Vornik scheduled backup at 03:30
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+RandomizedDelaySec=10m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

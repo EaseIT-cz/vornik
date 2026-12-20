@@ -885,7 +885,7 @@ func (r *Repository) SampleChunksForViz(ctx context.Context, projectID string, a
 		  AND lifecycle_state = 'published'
 		  AND validation_status NOT IN ('refuted','superseded')
 		  AND ` + r.expiryClause(projectID, "") + " AND " + persistence.ChunkNotRestrictedSQL("project_memory_chunks.id") + `
-		  AND (epoch_id IS NULL OR epoch_id = ANY($2::text[]))
+		  AND ` + epochVisibleSQL("epoch_id", "$2") + `
 		  ` + embedFilter + `
 		ORDER BY random()
 		LIMIT $3`
@@ -2317,11 +2317,24 @@ WHERE s.id IS NOT NULL OR k.id IS NOT NULL
 ORDER BY score DESC, c.id LIMIT $3`, scopeClause)
 }
 
+// epochVisibleSQL is the epoch half of every epoch-aware search filter
+// (GitHub #1201; rag-ingest-pipeline-design §7.3, amendment 2026-12-20). A
+// chunk is visible when it has no epoch, when its epoch is active, or when
+// its epoch's record no longer exists (a restore that left the epochs
+// behind, a deleted epoch): "loss-of-epoch demotes the chunk", it never
+// hides it. Only a chunk of a rolled-back epoch, whose record exists but is
+// not active, is excluded. col is the chunk's epoch_id column, param the
+// placeholder holding the active epoch ids.
+func epochVisibleSQL(col, param string) string {
+	return "(" + col + " IS NULL OR " + col + " = ANY(" + param + "::text[])" +
+		" OR NOT EXISTS (SELECT 1 FROM corpus_epochs ce WHERE ce.id = " + col + "))"
+}
+
 // HybridSearchWithEpochs is the Phase-3 epoch-aware search. When
 // epochsEnabled is false, behaves exactly like HybridSearch
 // (backwards-compatible). When true, the WHERE clause adds:
 //
-//	AND (c.epoch_id IS NULL OR c.epoch_id = ANY($epochs))
+//	AND epochVisibleSQL(c.epoch_id, $epochs) (no epoch, an active one, or a lost one; #1201)
 //	AND  c.lifecycle_state = 'published'
 //	AND  c.validation_status NOT IN ('refuted','superseded')
 //
@@ -2380,7 +2393,7 @@ semantic AS (
       AND lifecycle_state = 'published'
       AND validation_status NOT IN ('refuted','superseded')
       AND `+r.expiryClause(projectID, "")+" AND "+persistence.ChunkNotRestrictedSQL("project_memory_chunks.id")+`
-      AND (epoch_id IS NULL OR epoch_id = ANY($5::text[]))
+      AND `+epochVisibleSQL("epoch_id", "$5")+`
       AND ($6::timestamptz IS NULL OR COALESCE(event_time, created_at) >= $6::timestamptz)
       AND ($7::timestamptz IS NULL OR COALESCE(event_time, created_at) <= $7::timestamptz)
       %[1]s
@@ -2398,7 +2411,7 @@ keyword AS (
       AND lifecycle_state = 'published'
       AND validation_status NOT IN ('refuted','superseded')
       AND `+r.expiryClause(projectID, "")+" AND "+persistence.ChunkNotRestrictedSQL("project_memory_chunks.id")+`
-      AND (epoch_id IS NULL OR epoch_id = ANY($5::text[]))
+      AND `+epochVisibleSQL("epoch_id", "$5")+`
       AND ($6::timestamptz IS NULL OR COALESCE(event_time, created_at) >= $6::timestamptz)
       AND ($7::timestamptz IS NULL OR COALESCE(event_time, created_at) <= $7::timestamptz)
       %[1]s
@@ -2555,7 +2568,7 @@ WHERE c.project_id = $1 AND (c.tsv @@ q.strict_q OR c.tsv @@ q.relaxed_q)
   AND c.lifecycle_state = 'published'
   AND c.validation_status NOT IN ('refuted','superseded')
   AND `+r.expiryClause(projectID, "c.")+" AND "+persistence.ChunkNotRestrictedSQL("c.id")+`
-  AND (c.epoch_id IS NULL OR c.epoch_id = ANY($4::text[]))
+  AND `+epochVisibleSQL("c.epoch_id", "$4")+`
   AND ($5::timestamptz IS NULL OR COALESCE(c.event_time, c.created_at) >= $5::timestamptz)
   AND ($6::timestamptz IS NULL OR COALESCE(c.event_time, c.created_at) <= $6::timestamptz)
   %s
@@ -2902,7 +2915,7 @@ WHERE c.project_id = $1 AND c.content ILIKE '%%' || $2 || '%%' ESCAPE '\'
   AND c.lifecycle_state = 'published'
   AND c.validation_status NOT IN ('refuted','superseded')
   AND `+r.expiryClause(projectID, "c.")+" AND "+persistence.ChunkNotRestrictedSQL("c.id")+`
-  AND (c.epoch_id IS NULL OR c.epoch_id = ANY($4::text[]))
+  AND `+epochVisibleSQL("c.epoch_id", "$4")+`
   AND ($5::timestamptz IS NULL OR COALESCE(c.event_time, c.created_at) >= $5::timestamptz)
   AND ($6::timestamptz IS NULL OR COALESCE(c.event_time, c.created_at) <= $6::timestamptz)
   %s

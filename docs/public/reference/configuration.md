@@ -299,6 +299,8 @@ vornik reads its configuration from `config.yaml`. The keys below are the custom
 | `retention.upgrade_dump_keep` | int | — | Upgrade database dumps kept at most, newest first (0 = 2). | — |
 | `retention.upgrade_dump_grace_days` | int | — | Days an upgrade database dump is kept after its upgrade succeeded (0 = 14). | — |
 | `retention.upgrade_dump_dir` | string | — | Directory holding the vornik-upgrade-backup-* directories (empty = the daemon user's home). | — |
+| `retention.backup_dir` | string | — | Directory for scheduled backups (empty = ~/vornik-backups). Only vornik-scheduled-*.tgz archives in it are ever pruned. | — |
+| `retention.backup_keep` | int | — | Scheduled backups kept, newest first (0 = 7; at least 2). | — |
 
 ## ai_disclosure
 

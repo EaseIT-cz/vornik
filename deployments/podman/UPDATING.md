@@ -173,6 +173,12 @@ updater, which has no gate: read that release's box yourself.
    `vornikctl retention upgrade-dumps --dir "$HOME" --apply`. See
    [Database dumps are pruned](#database-dumps-are-pruned) below. A failure
    here is a warning; the upgrade has already succeeded.
+8. **Scheduled backups** (since 2027.1.0, #1203) — runs
+   `install-backup-timer.sh`, which installs and enables the daily
+   `vornik-backup.timer` when neither `vornik-backup.service` nor
+   `vornik-backup.timer` exists in `~/.config/systemd/user`. An existing unit
+   is left alone, and a failure is a warning. What the backup does, and how to
+   turn it off: the storage and retention guide, "Scheduled backups".
 
 If a running/leased task is in flight, the script warns before the cutover
 (the restart interrupts it) — pass `--yes` to proceed anyway in automation.

@@ -19,8 +19,10 @@ import (
 // is a POST with no Authorization header (which then gets the Bearer
 // challenge). Every check, the token's resource binding and the confinement
 // included, then runs on the companion path as for a request sent there.
-// Nothing else at "/" changes: GET without a token keeps the Ollama banner,
-// and a Basic credential or a companion key keeps today's answer.
+// Nothing else at "/" changes here: GET without a token gets 401 with the
+// Basic challenge (the Ollama banner needs a key), and a Basic credential
+// or a companion key keeps today's answer. A browser page load of "/" is
+// redirected to /ui/ by rootBrowserRedirect (#1195), which wraps this.
 func companionRootAlias(state func() (bool, string)) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -50,6 +50,27 @@ VORNIK_CORRECT_ARGS_EOF
 python3 - "$ARGS_FILE" <<'PYEOF'
 import sys, os, json, urllib.request, urllib.error
 
+# TLS context (GitHub #1202): Python's default store, or, when that store is
+# empty (a python.org build on macOS that never ran Install Certificates),
+# certifi or a system CA bundle. Verification is never turned off.
+_tls = None
+_tls_root = "${CLAUDE_PLUGIN_ROOT}"
+if _tls_root.startswith("$"):
+    _tls_root = os.environ.get("CLAUDE_PLUGIN_ROOT", "")
+if _tls_root:
+    sys.path.insert(0, os.path.join(_tls_root, "scripts"))
+# The ImportError clause must come first: after a failed import the name
+# vornik_tls is unbound, and Python evaluates except clauses in order.
+try:
+    import vornik_tls
+    _tls = vornik_tls.context()
+except ImportError:
+    _tls = None  # helper not found: Python's default context, as before
+    print("note: the plugin's TLS helper was not found under '" + _tls_root + "/scripts'; using Python's default certificates", file=sys.stderr)
+except vornik_tls.NoTrustStore as _e:
+    print("error: " + str(_e))
+    sys.exit(1)
+
 # Args arrive via a file written by a single-quoted heredoc so the shell never
 # parses quotes, parens, backticks, or em-dashes inside them — the same hardening
 # /upload and /rag-ingest use. We build the JSON body with json.dumps (which
@@ -144,13 +165,13 @@ body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
 # The plugin names itself: Cloudflare (error 1010) refuses Python's default
 # "Python-urllib" signature, which blocked every call behind it (GitHub #628).
 # Keep the version equal to plugin.json; scripts/user_agent_test.sh checks it.
-VORNIK_UA = "vornik-companion/0.52.2 (claude-code)"
+VORNIK_UA = "vornik-companion/0.52.3 (claude-code)"
 req = urllib.request.Request(
     url, data=json.dumps(body).encode("utf-8"),
     headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json",
              "User-Agent": VORNIK_UA})
 try:
-    with urllib.request.urlopen(req, timeout=30) as resp:
+    with urllib.request.urlopen(req, timeout=30, context=_tls) as resp:
         raw = resp.read()
 except urllib.error.HTTPError as e:
     print(f"error: daemon returned HTTP {e.code}")

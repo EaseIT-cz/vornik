@@ -137,6 +137,7 @@ vornikctl backup [flags]
 | `--export` | `false` | the owner export: no secrets/, the config redacted, and the rows of every secret-material table (keys, tokens, sessions) left out of the dump; restores to an instance whose secrets are set up again |
 | `--out` |  | output archive path (default auto-generated) |
 | `--restorable` | `false` | also include the secrets/ directory beside the config file (the secret store's key, the env files), so the archive restores on another host; the archive is then as sensitive as those secrets |
+| `--scheduled` | `false` | what the installer's daily timer runs: a restorable vornik-scheduled-<UTC>.tgz in retention.backup_dir, checked before it is kept; the oldest beyond retention.backup_keep are pruned, and only vornik-scheduled-* archives ever are |
 
 ## vornikctl bench
 

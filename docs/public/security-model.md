@@ -203,7 +203,10 @@ flowchart TB
   token works only at the companion endpoint; a request to the bare origin
   (`/`) carrying one, or a `POST /` with no credential, is served as the
   companion endpoint before authentication, so every check runs as there
-  (an app connected with the instance's bare address). A
+  (an app connected with the instance's bare address). A browser page load
+  of `/` (a `GET` or `HEAD` that is a navigation) is redirected to the
+  console at `/ui/` before authentication; the redirect reads no credential,
+  sets no cookie and is not cached. A
   connected app
   is revoked in the console from a person's own account page, for apps on
   connector keys only they hold (any other key gets the same "not found",

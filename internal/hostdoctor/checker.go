@@ -114,6 +114,13 @@ type Checker struct {
 	// clock seam; nil ⇒ time.Now.
 	upgradeDumps *retention.UpgradeDumpPolicy
 	nowFunc      func() time.Time
+
+	// scheduledBackups is the policy checkBackups reports against
+	// (WithScheduledBackups); nil means the defaults. backupUnitDir is the
+	// systemd user unit directory checkBackups reads the timer's state from; empty ⇒
+	// ~/.config/systemd/user (a test seam).
+	scheduledBackups *retention.ScheduledBackupPolicy
+	backupUnitDir    string
 }
 
 // New builds a Checker for the host. daemonRevision is the daemon's build
@@ -139,5 +146,6 @@ func (h *Checker) Run(ctx context.Context) []Check {
 		h.checkImageFreshness(ctx),
 		h.checkSandboxTools(ctx),
 		h.checkUpgradeDumps(ctx),
+		h.checkBackups(ctx),
 	}
 }

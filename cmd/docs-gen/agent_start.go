@@ -28,9 +28,13 @@ Some steps stay with you:
 - **Your LLM key.** You type it where the agent tells you. The agent never
   shows it in chat (ground rule 2 below).
 
-Every call below goes to your own daemon on ` + "`localhost`" + `. Call
-` + "`setup/apply`" + ` only on ` + "`localhost`" + `, never through a public hostname: on an install
-with authentication off it answers any caller that reaches it.
+If you already have a Vornik (a managed instance, or one on another machine),
+your agent asks you first and connects to it instead of installing ("Connect
+to an existing Vornik", at the end of Runbook A).
+
+Every setup call below targets your own daemon on ` + "`localhost`" + `, never a public
+hostname: with authentication off an install answers any caller that reaches
+it.
 
 Paths such as ` + "`deployments/podman/quickstart.sh`" + ` are in the public repository,
 [github.com/EaseIT-cz/vornik](https://github.com/EaseIT-cz/vornik). On macOS or

@@ -64,6 +64,11 @@ func TestIntegration_RunBackup_ProducesValidArchive(t *testing.T) {
 			t.Errorf("archive missing %q; entries: %v", want, keys(names))
 		}
 	}
+	// The scheduled run checks every archive before keeping it (#1203, code
+	// review 5589 F2): the real writer's output must pass that check.
+	if err := verifyBackupArchive(outPath); err != nil {
+		t.Errorf("a real archive fails the scheduled run's check: %v", err)
+	}
 }
 
 // backupIntListTar returns the set of entry names in a .tgz archive.

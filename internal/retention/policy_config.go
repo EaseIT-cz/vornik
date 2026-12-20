@@ -76,3 +76,10 @@ func GlobalFromConfig(rc config.RetentionConfig) (GlobalPolicy, UpgradeDumpPolic
 			GraceDays: rc.UpgradeDumpGraceDays,
 		}
 }
+
+// ScheduledBackupFromConfig is the one mapping from the `retention:` block to
+// the scheduled-backup policy (GitHub #1203), shared by `vornikctl backup
+// --scheduled` and the backups doctor check.
+func ScheduledBackupFromConfig(rc config.RetentionConfig) ScheduledBackupPolicy {
+	return ScheduledBackupPolicy{Dir: rc.BackupDir, Keep: rc.BackupKeep}
+}

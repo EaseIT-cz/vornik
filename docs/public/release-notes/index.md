@@ -1,7 +1,7 @@
 ---
 sources:
     - path: docs/release-notes
-      sha256: bfe08730b865055dab4bc0c970c0f2bf3f50545ed244904bfd84c7db86f5855a
+      sha256: c542c622d3dd16c48f61c688cca0748e38e2126d88072420b3b74acf20efc960
 ---
 # Release Notes
 
@@ -16,6 +16,20 @@ behavior changes, and notable fixes. Internal-only changes are omitted.
     new behavior; those are called out below.
 
 ---
+
+## 2027.1.0 — Coanda
+
+*Draft: this release is not out yet; sections are added as work lands.*
+
+### Upgrade requirements
+
+- **Upgrading installs a daily backup.** The updater adds a timer that writes a restorable archive every night into `~/vornik-backups` and keeps 7. An existing `vornik-backup` unit is left alone. Turn it off with `systemctl --user disable --now vornik-backup.timer`.
+
+### New features
+
+- **Backups run every day.** The installer and the updater add a daily backup that is checked before it is kept; `vornikctl doctor` warns when the newest is more than a day old.
+
+- **Opening your Vornik address in a browser goes to the sign-in page** instead of a password popup. Ollama-compatible clients that check the address with their key still get "Ollama is running", and connected apps are unchanged.
 
 ## 2026.12.6 — Cifa
 

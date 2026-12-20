@@ -31,6 +31,7 @@ var (
 	restoreClean         bool
 	backupRestorable     bool
 	backupExport         bool
+	backupScheduled      bool
 )
 
 var backupCmd = &cobra.Command{
@@ -91,6 +92,7 @@ See https://docs.vornik.io "Backup and Restore" for the full matrix.
 
 func init() {
 	backupCmd.Flags().StringVar(&backupOut, "out", "", "output archive path (default auto-generated)")
+	backupCmd.Flags().BoolVar(&backupScheduled, "scheduled", false, "what the installer's daily timer runs: a restorable vornik-scheduled-<UTC>.tgz in retention.backup_dir, checked before it is kept; the oldest beyond retention.backup_keep are pruned, and only vornik-scheduled-* archives ever are")
 	restoreCmd.Flags().StringVar(&restoreIn, "from", "", "archive path (required)")
 	restoreCmd.Flags().BoolVar(&restoreForce, "force", false, "required — confirms the daemon is stopped and the DB can be overwritten")
 	restoreCmd.Flags().BoolVar(&restoreAllowNonEmpty, "allow-non-empty", false, "permit restore into a DB with existing project/task rows")
@@ -110,124 +112,51 @@ func runBackup(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
+	if backupScheduled {
+		if backupOut != "" || backupExport || backupRestorable {
+			return errors.New("--scheduled sets its own output and is always restorable: drop --out, --export and --restorable")
+		}
+		return runScheduledBackup(cmd.OutOrStdout(), cfg, configPath, time.Now())
+	}
 
 	outPath := backupOut
 	if outPath == "" {
 		outPath = fmt.Sprintf("vornik-backup-%s.tgz", time.Now().Format("20060102-150405"))
 	}
 
+	return writeBackupArchive(cfg, configPath, outPath, "", backupRestorable, backupExport)
+}
+
+// writeBackupArchive stages the database dump, artifacts, workspaces and
+// config under stagingParent (empty = TMPDIR) and writes the archive to
+// outPath (0600). restorable adds the secrets/ directory; export writes the
+// owner export instead. Shared by the plain command and --scheduled (#1203).
+func writeBackupArchive(cfg *config.Config, configPath, outPath, stagingParent string, restorable, export bool) error {
 	// Stage everything into a temp dir, then tar it up. pg_dump goes in
 	// first because it's the most likely to fail (missing tool, bad creds)
 	// and we want to fail fast before touching anything else.
-	staging, err := os.MkdirTemp("", "vornik-backup-*")
+	staging, err := os.MkdirTemp(stagingParent, "vornik-backup-*")
 	if err != nil {
 		return fmt.Errorf("create staging dir: %w", err)
 	}
 	defer func() { _ = os.RemoveAll(staging) }()
 
-	// 1. pg_dump
-	dumpPath := filepath.Join(staging, "db.sql")
-	// Use a short-lived 0600 .pgpass file instead of PGPASSWORD in the env:
-	// PGPASSWORD leaks into /proc/<pid>/environ where any process running as
-	// the same user can read it, and into ps output on some platforms.
-	pgpassPath, cleanup, err := writePGPassFile(&cfg.Database)
-	if err != nil {
-		return fmt.Errorf("write pgpass: %w", err)
+	if err := stageDatabaseDump(cfg, staging, export); err != nil { // 1
+		return err
 	}
-	defer cleanup()
-	pgEnv := append(os.Environ(), "PGPASSFILE="+pgpassPath)
-	pgArgs := []string{
-		"-h", cfg.Database.Host,
-		"-p", fmt.Sprint(cfg.Database.Port),
-		"-U", cfg.Database.User,
-		"-d", cfg.Database.Name,
-		"--no-owner", "--no-privileges",
-		"-f", dumpPath,
+	if err := stageArtifacts(cfg.Storage.ArtifactsPath, staging); err != nil { // 2
+		return err
 	}
-	if backupExport {
-		pgArgs = append(pgArgs, exportExcludeTableData()...)
+	if err := stageWorkspaces(cfg.Runtime.ProjectWorkspacePath, staging, export); err != nil { // 3
+		return err
 	}
-	pgCmd := exec.Command("pg_dump", pgArgs...)
-	pgCmd.Env = pgEnv
-	if out, err := pgCmd.CombinedOutput(); err != nil {
-		if strings.Contains(string(out), "aborting because of server version mismatch") {
-			hint := "Install a matching or newer PostgreSQL client and put its pg_dump first on PATH."
-			// PostgreSQL reports `server version: 16.15 (...)`; never use
-			// the adjacent pg_dump version as the required package version.
-			if version := regexp.MustCompile(`server version: ([1-9][0-9]*)\.`).FindSubmatch(out); len(version) > 1 {
-				hint += fmt.Sprintf(" On Debian/Ubuntu, install postgresql-client-%s (the PostgreSQL apt repository may be required).", version[1])
-			}
-			return fmt.Errorf("pg_dump failed: %w\n%s\n%s", err, out, hint)
-		}
-		return fmt.Errorf("pg_dump failed: %w\n%s", err, out)
-	}
-	fmt.Printf("✔ database dumped (%d bytes)\n", fileSize(dumpPath))
-	if backupExport {
-		n, err := scrubDumpFile(dumpPath)
-		if err != nil {
-			return fmt.Errorf("scrub the dump: %w", err)
-		}
-		fmt.Printf("✔ dump scrubbed by value: %d line(s) changed\n", n)
-	}
-
-	// 2. artifacts dir (optional — may not exist on fresh deployments).
-	artifactsSrc := cfg.Storage.ArtifactsPath
-	if artifactsSrc != "" {
-		if info, err := os.Stat(artifactsSrc); err == nil && info.IsDir() {
-			artifactsDst := filepath.Join(staging, "artifacts")
-			if err := copyDir(artifactsSrc, artifactsDst); err != nil {
-				return fmt.Errorf("copy artifacts: %w", err)
-			}
-			fmt.Printf("✔ artifacts copied from %s\n", artifactsSrc)
-		} else {
-			fmt.Printf("  (skipping artifacts: %s not found)\n", artifactsSrc)
-		}
-	}
-
-	// 3. project workspaces dir (optional — base dir for per-project git repos).
-	workspacesSrc := cfg.Runtime.ProjectWorkspacePath
-	if workspacesSrc != "" {
-		if info, err := os.Stat(workspacesSrc); err == nil && info.IsDir() {
-			workspacesDst := filepath.Join(staging, "workspaces")
-			if err := copyDir(workspacesSrc, workspacesDst); err != nil {
-				return fmt.Errorf("copy project workspaces: %w", err)
-			}
-			fmt.Printf("✔ project workspaces copied from %s\n", workspacesSrc)
-			if backupExport {
-				removed, rewritten, err := scrubWorkspaceCredentials(workspacesDst)
-				if err != nil {
-					return fmt.Errorf("scrub workspace credentials: %w", err)
-				}
-				fmt.Printf("✔ workspace credentials left out: %d file(s) removed, %d git remote config(s) stripped of userinfo\n", removed, rewritten)
-			}
-		} else {
-			fmt.Printf("  (skipping project workspaces: %s not found)\n", workspacesSrc)
-		}
-	}
-
-	// 4. config snapshot: main file + configs/ sibling tree; for an export,
-	// redacted (#581 D5).
-	if configPath != "" && backupExport {
-		if err := stageExportConfig(configPath, staging); err != nil {
-			return err
-		}
-	} else if configPath != "" {
-		if err := copyFile(configPath, filepath.Join(staging, "config.yaml")); err != nil {
-			return fmt.Errorf("copy config: %w", err)
-		}
-		fmt.Printf("✔ config file copied\n")
-
-		if dir := resolveConfigsDir(configPath); dir != "" {
-			if err := copyDir(dir, filepath.Join(staging, "configs")); err != nil {
-				return fmt.Errorf("copy configs dir: %w", err)
-			}
-			fmt.Printf("✔ configs dir copied from %s\n", dir)
-		}
+	if err := stageConfig(configPath, staging, export); err != nil { // 4
+		return err
 	}
 
 	// 4b. --restorable (GitHub #581 D4): secrets/, at 0600, so the sealed
 	// secrets open on a replacement host.
-	if backupRestorable {
+	if restorable {
 		if configPath == "" {
 			return errors.New("--restorable: no config file path, so no secrets/ directory beside it")
 		}
@@ -252,6 +181,125 @@ func runBackup(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("archive: %w", err)
 	}
 	fmt.Printf("\nbackup written: %s (%d bytes)\n", outPath, fileSize(outPath))
+	return nil
+}
+
+// stageDatabaseDump runs pg_dump into staging/db.sql; for an export it leaves
+// out the excluded tables' data and scrubs the dump by value.
+func stageDatabaseDump(cfg *config.Config, staging string, export bool) error {
+	dumpPath := filepath.Join(staging, "db.sql")
+	// Use a short-lived 0600 .pgpass file instead of PGPASSWORD in the env:
+	// PGPASSWORD leaks into /proc/<pid>/environ where any process running as
+	// the same user can read it, and into ps output on some platforms.
+	pgpassPath, cleanup, err := writePGPassFile(&cfg.Database)
+	if err != nil {
+		return fmt.Errorf("write pgpass: %w", err)
+	}
+	defer cleanup()
+	pgEnv := append(os.Environ(), "PGPASSFILE="+pgpassPath)
+	pgArgs := []string{
+		"-h", cfg.Database.Host,
+		"-p", fmt.Sprint(cfg.Database.Port),
+		"-U", cfg.Database.User,
+		"-d", cfg.Database.Name,
+		"--no-owner", "--no-privileges",
+		"-f", dumpPath,
+	}
+	if export {
+		pgArgs = append(pgArgs, exportExcludeTableData()...)
+	}
+	pgCmd := exec.Command("pg_dump", pgArgs...)
+	pgCmd.Env = pgEnv
+	if out, err := pgCmd.CombinedOutput(); err != nil {
+		return pgDumpError(err, out)
+	}
+	fmt.Printf("✔ database dumped (%d bytes)\n", fileSize(dumpPath))
+	if export {
+		n, err := scrubDumpFile(dumpPath)
+		if err != nil {
+			return fmt.Errorf("scrub the dump: %w", err)
+		}
+		fmt.Printf("✔ dump scrubbed by value: %d line(s) changed\n", n)
+	}
+	return nil
+}
+
+// pgDumpError names the fix for a client/server version mismatch.
+func pgDumpError(err error, out []byte) error {
+	if strings.Contains(string(out), "aborting because of server version mismatch") {
+		hint := "Install a matching or newer PostgreSQL client and put its pg_dump first on PATH."
+		// PostgreSQL reports `server version: 16.15 (...)`; never use
+		// the adjacent pg_dump version as the required package version.
+		if version := regexp.MustCompile(`server version: ([1-9][0-9]*)\.`).FindSubmatch(out); len(version) > 1 {
+			hint += fmt.Sprintf(" On Debian/Ubuntu, install postgresql-client-%s (the PostgreSQL apt repository may be required).", version[1])
+		}
+		return fmt.Errorf("pg_dump failed: %w\n%s\n%s", err, out, hint)
+	}
+	return fmt.Errorf("pg_dump failed: %w\n%s", err, out)
+}
+
+// stageArtifacts copies the artifacts directory, when it exists (a fresh
+// deployment may have none).
+func stageArtifacts(src, staging string) error {
+	if src == "" {
+		return nil
+	}
+	if info, err := os.Stat(src); err != nil || !info.IsDir() {
+		fmt.Printf("  (skipping artifacts: %s not found)\n", src)
+		return nil
+	}
+	if err := copyDir(src, filepath.Join(staging, "artifacts")); err != nil {
+		return fmt.Errorf("copy artifacts: %w", err)
+	}
+	fmt.Printf("✔ artifacts copied from %s\n", src)
+	return nil
+}
+
+// stageWorkspaces copies the project workspaces directory, when it exists;
+// an export leaves workspace credentials out.
+func stageWorkspaces(src, staging string, export bool) error {
+	if src == "" {
+		return nil
+	}
+	if info, err := os.Stat(src); err != nil || !info.IsDir() {
+		fmt.Printf("  (skipping project workspaces: %s not found)\n", src)
+		return nil
+	}
+	dst := filepath.Join(staging, "workspaces")
+	if err := copyDir(src, dst); err != nil {
+		return fmt.Errorf("copy project workspaces: %w", err)
+	}
+	fmt.Printf("✔ project workspaces copied from %s\n", src)
+	if !export {
+		return nil
+	}
+	removed, rewritten, err := scrubWorkspaceCredentials(dst)
+	if err != nil {
+		return fmt.Errorf("scrub workspace credentials: %w", err)
+	}
+	fmt.Printf("✔ workspace credentials left out: %d file(s) removed, %d git remote config(s) stripped of userinfo\n", removed, rewritten)
+	return nil
+}
+
+// stageConfig snapshots the main config file and its configs/ tree; for an
+// export, redacted (#581 D5).
+func stageConfig(configPath, staging string, export bool) error {
+	if configPath == "" {
+		return nil
+	}
+	if export {
+		return stageExportConfig(configPath, staging)
+	}
+	if err := copyFile(configPath, filepath.Join(staging, "config.yaml")); err != nil {
+		return fmt.Errorf("copy config: %w", err)
+	}
+	fmt.Printf("✔ config file copied\n")
+	if dir := resolveConfigsDir(configPath); dir != "" {
+		if err := copyDir(dir, filepath.Join(staging, "configs")); err != nil {
+			return fmt.Errorf("copy configs dir: %w", err)
+		}
+		fmt.Printf("✔ configs dir copied from %s\n", dir)
+	}
 	return nil
 }
 

@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -74,6 +75,17 @@ type modelsResponse struct {
 // configured. Returns 503 CHAT_NOT_CONFIGURED when no chat provider
 // is wired, mirroring the chat-completions proxy's behaviour.
 func (s *Server) ListModels(w http.ResponseWriter, r *http.Request) {
+	s.listModels(w, r, false)
+}
+
+// ListClientModels serves GET /v1/models, the OpenAI-compatible list clients
+// read: ListModels narrowed to chat.router.client_list_providers (GitHub
+// #1228). /api/v1/models, which the console reads, stays complete.
+func (s *Server) ListClientModels(w http.ResponseWriter, r *http.Request) {
+	s.listModels(w, r, true)
+}
+
+func (s *Server) listModels(w http.ResponseWriter, r *http.Request, narrow bool) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -124,27 +136,8 @@ func (s *Server) ListModels(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	flat := make([]modelEntry, 0, 32)
-	for provider, models := range result.Providers {
-		for _, m := range models {
-			entry := modelEntry{
-				ID:       m.ID,
-				Provider: provider,
-				Source:   m.Source,
-				OwnedBy:  m.OwnedBy,
-				Created:  m.Created,
-			}
-			if table != nil {
-				if p, known := table.Lookup(m.ID); known {
-					entry.Priced = true
-					entry.InputUSDPerMillion = p.InputUSDPerMillion
-					entry.OutputUSDPerMillion = p.OutputUSDPerMillion
-					entry.ReasoningMultiplier = p.ReasoningMultiplier
-				}
-			}
-			flat = append(flat, entry)
-		}
-	}
+	s.storeChatCatalogue(result) // GitHub #1228: chat calls reuse this aggregate
+	flat := s.modelRows(result, table, narrow)
 
 	// Stable sort: provider first (so the operator-facing CLI groups
 	// rows naturally), model ID second.
@@ -193,4 +186,50 @@ func (s *Server) ListModels(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewEncoder(w).Encode(resp); err != nil {
 		s.logger.Warn().Err(err).Msg("models endpoint: response encode failed")
 	}
+}
+
+// clientListsProvider reports whether the client model lists show provider:
+// every provider when chat.router.client_list_providers is empty (GitHub
+// #1228).
+func (s *Server) clientListsProvider(provider string) bool {
+	return len(s.clientListProviders) == 0 || slices.Contains(s.clientListProviders, provider)
+}
+
+// storeChatCatalogue hands a list request's aggregate to the chat router, so
+// the client chat endpoints serve listed models without listing again.
+func (s *Server) storeChatCatalogue(res chat.ListModelsResult) {
+	if r, ok := chat.FindInChain[*chat.Router](s.chatProvider); ok {
+		r.StoreCatalogue(res)
+	}
+}
+
+// modelRows flattens an aggregate into list rows with their prices, keeping
+// only the client-listed providers when narrow (GitHub #1228).
+func (s *Server) modelRows(result chat.ListModelsResult, table *pricing.Table, narrow bool) []modelEntry {
+	flat := make([]modelEntry, 0, 32)
+	for provider, models := range result.Providers {
+		if narrow && !s.clientListsProvider(provider) {
+			continue
+		}
+		for _, m := range models {
+			entry := modelEntry{
+				ID:       m.ID,
+				Provider: provider,
+				Source:   m.Source,
+				OwnedBy:  m.OwnedBy,
+				Created:  m.Created,
+			}
+			if table != nil {
+				if p, known := table.Lookup(m.ID); known {
+					entry.Priced = true
+					entry.InputUSDPerMillion = p.InputUSDPerMillion
+					entry.OutputUSDPerMillion = p.OutputUSDPerMillion
+					entry.ReasoningMultiplier = p.ReasoningMultiplier
+				}
+			}
+			flat = append(flat, entry)
+		}
+	}
+
+	return flat
 }

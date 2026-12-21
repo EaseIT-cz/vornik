@@ -182,6 +182,11 @@ func (s *Server) CompanionMCPHandler(w http.ResponseWriter, r *http.Request) {
 
 	// MCP 2026-07-28: a request carrying the protocol version in _meta is
 	// served statelessly; initialize always stays legacy (LLD 25 F9).
+	// GitHub #1227: a call ticket is one tools/call of its tool, before any
+	// other route (modern MCP included) is considered.
+	if refuseOutsideTicket(w, r, req) {
+		return
+	}
 	if req.Method != "initialize" {
 		if meta := mcpModernMeta(req.Params); meta != nil {
 			s.serveModernMCP(w, r, req, meta)
@@ -248,6 +253,7 @@ func (s *Server) CompanionMCPHandler(w http.ResponseWriter, r *http.Request) {
 // and the schemas double as live documentation.
 func companionToolDefs() []mcpToolDef {
 	return append([]mcpToolDef{
+		callTicketToolDef(), // GitHub #1227
 		{
 			Name: "delegate",
 			Description: "Queue an async task on vornik. Returns immediately with a task_id, a numeric " +
@@ -855,6 +861,8 @@ func (s *Server) handleCompanionToolCall(w http.ResponseWriter, r *http.Request,
 		result, toolErr = s.companionToolArtifact(ctx, key, params.Name, params.Arguments)
 	case "delegate":
 		result, toolErr = s.companionToolDelegate(ctx, key, params.Arguments)
+	case "call_ticket":
+		result, toolErr = s.companionToolCallTicket(ctx, key)
 	case "status":
 		result, toolErr = s.companionToolStatus(ctx, key, params.Arguments)
 	case "result":

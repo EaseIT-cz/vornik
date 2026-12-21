@@ -126,6 +126,7 @@ func scanBundleCalls(t *testing.T) map[string]string {
 		"contrib/claude-code-companion/commands/*.md",
 		"contrib/claude-code-companion/hooks/*.sh",
 		"contrib/claude-code-companion/scripts/*.sh",
+		"contrib/claude-code-companion/scripts/*_cmd.py", // GitHub #1227: /upload and /rag-ingest moved here
 		"contrib/codex-companion/skills/*/SKILL.md",
 		"contrib/codex-companion/scripts/*.sh",
 	}
@@ -140,7 +141,7 @@ func scanBundleCalls(t *testing.T) map[string]string {
 			for i, line := range strings.Split(string(raw), "\n") {
 				var m []string
 				switch {
-				case strings.HasSuffix(f, ".py"):
+				case strings.HasSuffix(f, ".py") && strings.Contains(rel, "hermes-companion"):
 					m = bundleCallPy.FindStringSubmatch(line)
 				case isSh && strings.Contains(string(raw), "tools/call"):
 					m = bundleCallSh.FindStringSubmatch(line)

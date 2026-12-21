@@ -321,6 +321,7 @@ func (c *Container) initHTTPServer() error {
 		// design 27): the trust store joins the auth chain.
 		api.WithCompanionOIDCTrusts(c.repos.CompanionOIDCTrusts),
 		api.WithCompanionOAuth(c.repos.CompanionOAuth),
+		api.WithCompanionCallTickets(c.repos.CompanionCallTickets),
 		// Per-IP backstop (hardening sub-item 2). Same instance is
 		// shared with the UI subtree's middleware below so a flood
 		// targeting one surface can't sidestep the limit via the
@@ -1291,6 +1292,7 @@ func (c *Container) initHTTPServer() error {
 		// POST /api/v1/chat/completions so agent containers can route
 		// their LLM traffic through the daemon's configured provider.
 		apiOpts = append(apiOpts, api.WithChatProvider(c.ChatClient))
+		apiOpts = append(apiOpts, api.WithClientListProviders(c.Config.Chat.Router.ClientListProviders)) // #1228
 
 		// Explain endpoint: deterministic renderer over the same
 		// data sources the (now removed) LLM explainer used. Free

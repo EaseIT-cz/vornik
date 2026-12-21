@@ -71,6 +71,7 @@ var companionTaskTools = map[string]bool{
 	"list_artifacts": true,
 	"read_artifact":  true,
 	"delegate":       true,
+	"call_ticket":    true, // GitHub #1227: a ticket is for delegate
 	"task_logs":      true,
 	"task_explain":   true,
 	"daemon_log":     true,

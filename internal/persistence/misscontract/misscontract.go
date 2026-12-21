@@ -97,6 +97,7 @@ var Contract = map[string]MissBehavior{
 	"ExecutionRepository.GetByTaskID":                    MissErrNotFound, // *Execution
 	"StepPromptRepository.Get":                           MissErrNotFound, // *StepPrompt — a pruned or never-landed part
 	"BrokerActionRepository.Get":                         MissErrNotFound, // *BrokerAction
+	"CompanionCallTickets.ConsumeCallTicket":             MissErrNotFound, // *CompanionCallTicket (GitHub #1227): unknown, used or expired
 	"CompanionOAuthRepository.ActiveOAuthAccessToken":    MissErrNotFound, // *OAuthToken — not live is a miss (#673)
 	"CompanionOAuthRepository.ConsumeOAuthCode":          MissErrNotFound, // *OAuthCode — a used code returns it with ErrOAuthConsumed
 	"CompanionOAuthRepository.ConsumeOAuthDeviceCode":    MissErrNotFound, // *OAuthDeviceCode (GitHub #1024): pending or denied reads as missing; a claimed one returns it with ErrOAuthConsumed

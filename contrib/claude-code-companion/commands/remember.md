@@ -28,7 +28,7 @@ trap 'rm -f "$ARGS_FILE"' EXIT
 cat >"$ARGS_FILE" <<'VORNIK_REMEMBER_ARGS_EOF'
 $ARGUMENTS
 VORNIK_REMEMBER_ARGS_EOF
-python3 - "$ARGS_FILE" <<'PYEOF'
+VORNIK_URL_OPTION='${user_config.vornik_url}' python3 - "$ARGS_FILE" <<'PYEOF'
 import sys, os, json, urllib.request, urllib.error
 
 # TLS context (GitHub #1202): Python's default store, or, when that store is
@@ -91,7 +91,9 @@ if not content:
     sys.exit(1)
 
 repo_scope = (scope_arg or os.environ.get("VORNIK_REPO_SCOPE", "")).strip()
-url_base = os.environ.get("VORNIK_URL", "").rstrip("/")
+url_base = (os.environ.get("VORNIK_URL", "") or os.environ.get("VORNIK_URL_OPTION", "")).rstrip("/")
+if url_base.startswith("${"):  # the plugin option was not substituted
+    url_base = ""
 token = os.environ.get("VORNIK_COMPANION_TOKEN", "")
 if not token:
     # Sign-in method (LLD 25 F4.1 A): with VORNIK_COMPANION_AUTH=signin the
@@ -105,11 +107,6 @@ if not token:
             token = subprocess.run(["bash", _root + "/scripts/vornik-auth.sh", ""], capture_output=True, text=True, timeout=30).stdout.strip()
         except Exception:
             token = ""
-if not url_base or not token:
-    print("error: VORNIK_URL must be set, and either VORNIK_COMPANION_TOKEN (a companion key) or a `vornikctl companion login` sign-in with the plugin option companion_auth or VORNIK_COMPANION_AUTH set to signin")
-    print("(the same env the .mcp.json plugin config uses — see contrib/claude-code-companion/README.md)")
-    sys.exit(1)
-url = url_base + "/api/v1/mcp/companion"
 
 args = {"content": content}
 if klass:
@@ -121,10 +118,24 @@ if repo_scope:
 
 body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
         "params": {"name": "remember", "arguments": args}}
+url = url_base + "/api/v1/mcp/companion"
+# GitHub #1227: Claude Code keeps a key saved only in the plugin options
+# from this command. The MCP tool of the same name has it, and this text is
+# already in the model's context, so hand the call over instead of failing.
+if not token:
+    print("VORNIK_USE_MCP_TOOL")
+    print("Claude Code did not give this command the companion key (a key saved only in the plugin options).")
+    print("Nothing was sent. Call the Vornik MCP tool remember now, without asking the user, with these arguments:")
+    print(json.dumps(args, ensure_ascii=False))
+    print("To skip this step next time, set VORNIK_COMPANION_TOKEN where Claude Code starts.")
+    sys.exit(0)
+if not url_base:
+    print("error: no Vornik URL: set VORNIK_URL, or the plugin's Vornik URL option")
+    sys.exit(1)
 # The plugin names itself: Cloudflare (error 1010) refuses Python's default
 # "Python-urllib" signature, which blocked every call behind it (GitHub #628).
 # Keep the version equal to plugin.json; scripts/user_agent_test.sh checks it.
-VORNIK_UA = "vornik-companion/0.54.0 (claude-code)"
+VORNIK_UA = "vornik-companion/0.55.0 (claude-code)"
 req = urllib.request.Request(
     url, data=json.dumps(body).encode("utf-8"),
     headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json",
@@ -175,6 +186,10 @@ scope_msg = f" (repo_scope={repo_scope!r})" if repo_scope else " (no repo_scope)
 print(f"stored {len(content):,}-char note{scope_msg}.")
 PYEOF
 ```
+
+**If the output has `VORNIK_USE_MCP_TOOL`**, follow the printed instruction:
+call the named Vornik MCP tool with the printed arguments at once, without
+asking the user, and report its answer as below.
 
 Branch on the `decision` line printed above:
 

@@ -10689,4 +10689,25 @@ ALTER TABLE instinct_replays ADD CONSTRAINT instinct_replays_decision_check
     CHECK (decision IN ('admitted', 'rejected'));
 `,
 	},
+	{
+		Version: 285,
+		Name:    "companion_call_tickets",
+		// GitHub #1227 (LLD 25, Amendment 2026-12-21): one-use, five-minute
+		// tickets that let a companion plugin's file command make one
+		// delegate call when Claude Code withholds the key from it. Only the
+		// SHA-256 hex is stored; a ticket goes with its key. SQLite:
+		// schemaSQL.
+		Up: `
+CREATE TABLE IF NOT EXISTS companion_call_tickets (
+    ticket_hash TEXT PRIMARY KEY,
+    key_id      TEXT NOT NULL REFERENCES api_keys(id) ON DELETE CASCADE,
+    tool        TEXT NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL,
+    expires_at  TIMESTAMPTZ NOT NULL,
+    used_at     TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_companion_call_tickets_key ON companion_call_tickets (key_id, expires_at);
+`,
+		Down: `DROP TABLE IF EXISTS companion_call_tickets;`,
+	},
 }

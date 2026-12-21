@@ -1134,6 +1134,8 @@ type Server struct {
 	// companionOAuth holds the companion endpoint's OAuth clients, codes and
 	// tokens (GitHub #673, LLD 25 F2).
 	companionOAuth persistence.CompanionOAuthRepository
+	// companionCallTickets stores one-use call tickets (GitHub #1227).
+	companionCallTickets persistence.CompanionCallTickets
 	// oauthAfterClaim, when set, runs between a token request's winning
 	// claim and the mint: a test seam that makes the reuse race of GitHub
 	// #1026 deterministic. Nil in production.
@@ -1521,6 +1523,9 @@ type Server struct {
 	// LLM the dispatcher is configured with (typically Claude via the
 	// `claude` CLI) without knowing how the provider is implemented.
 	chatProvider chat.Provider
+	// clientListProviders narrows the client model lists (/api/tags,
+	// /v1/models) to these sub-providers; empty lists all (GitHub #1228).
+	clientListProviders []string
 	// modelChecker and managedCatalogue check a model before a save writes
 	// it (GitHub #881). Nil: not checked; not managed.
 	modelChecker     *modelcheck.Checker
@@ -3136,6 +3141,11 @@ func WithMemoryCacheStats(p MemoryCacheStatsProvider) ServerOption {
 // server so the internal chat-completions proxy can forward agent
 // requests through it. When nil, POST /api/v1/chat/completions returns
 // 503 CHAT_NOT_CONFIGURED.
+// WithClientListProviders narrows the client model lists (GitHub #1228).
+func WithClientListProviders(names []string) ServerOption {
+	return func(s *Server) { s.clientListProviders = names }
+}
+
 func WithChatProvider(p chat.Provider) ServerOption {
 	return func(s *Server) {
 		s.chatProvider = p

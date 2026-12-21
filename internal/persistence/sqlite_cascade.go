@@ -64,6 +64,8 @@ var SQLiteCascadeGraph = []FKEdge{
 	{Child: "companion_oauth_codes", Column: "client_id", Parent: "companion_oauth_clients", Action: FKCascade},
 	{Child: "companion_oauth_tokens", Column: "key_id", Parent: "api_keys", Action: FKCascade},
 	{Child: "companion_oauth_tokens", Column: "client_id", Parent: "companion_oauth_clients", Action: FKCascade},
+	// api_keys (GitHub #1227, migration 285): a call ticket goes with its key.
+	{Child: "companion_call_tickets", Column: "key_id", Parent: "api_keys", Action: FKCascade},
 	// api_keys (GitHub #1115, migration 281): a key's event subscription
 	// holds a target URL and a bearer, so it goes with the key.
 	{Child: "companion_subscriptions", Column: "api_key_id", Parent: "api_keys", Action: FKCascade},

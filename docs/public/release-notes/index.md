@@ -1,7 +1,7 @@
 ---
 sources:
     - path: docs/release-notes
-      sha256: a3792f3c2ef7e473e4a68d67e6f0624eb7bf2e53137a366a7e185fd309cc3f87
+      sha256: 9d7301456d20e9567ae4b804d1fe9e8a49a66c5b494cdc75e296531d391f1e81
 ---
 # Release Notes
 
@@ -38,9 +38,15 @@ behavior changes, and notable fixes. Internal-only changes are omitted.
 
 ### Fixes
 
+- **People who use a project, not only administrators, can open and edit its workflows and swarms.** They change the text the agents read: names, descriptions and prompts. Their first save gives the project its own copy, so a shared workflow stays as it was for every other project.
+
+- **A companion key saved in the Claude Code plugin's settings works for every command.** `/upload` and `/rag-ingest` get a one-use ticket from Vornik and send your files with it; `/remember` and `/memory-correct` go through Vornik's tools. You no longer need to export the key by hand. Update the plugin to 0.55.0.
+
+- **Every model Vornik offers to an Ollama or OpenAI-compatible client, such as Home Assistant, now works when you pick it.** A model only a provider's catalogue offered used to fail. To shorten the list, set `chat.router.client_list_providers` to the providers you want shown; models from the others are still served by name.
+
 - **Research reports cite only sources the assistant actually read**, instead of web links it could not open.
 
-- **Every assistant connected to Vornik gets the same, complete advice on when and how to hand it work.** Update the companion plugin (Claude Code 0.54.0, Codex 0.47.0, Cursor 0.4.0, OpenCode 0.3.0).
+- **Every assistant connected to Vornik gets the same, complete advice on when and how to hand it work.** Update the companion plugin (Claude Code 0.55.0, Codex 0.47.0, Cursor 0.4.0, OpenCode 0.3.0).
 
 - **Agents can run under Podman's `keep-id:uid=N,gid=M` user namespace.** The configuration no longer refuses it, and agents run as the user it names.
 

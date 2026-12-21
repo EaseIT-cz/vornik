@@ -490,6 +490,16 @@ func (f *retentionFixture) companionOAuth() {
 	mark("ofam-young", f.daysAgo(6), true)
 
 	active := client("oc-active", f.daysAgo(40), f.seedTime(f.daysAgo(1)), true)
+	// Call tickets (GitHub #1227): expired over a day ago go, used or not;
+	// younger ones stay.
+	ticket := func(name string, expires time.Time, keep bool) {
+		h := uniqueID(name)
+		f.seed("companion_call_tickets", "ticket_hash", h, keep, `INSERT INTO companion_call_tickets
+			(ticket_hash, key_id, tool, created_at, expires_at) VALUES ($1, $2, 'delegate', $3, $3)`,
+			h, key, f.seedTime(expires))
+	}
+	ticket("tk-old", f.daysAgo(2), false)
+	ticket("tk-young", f.now.Add(-time.Hour), true)
 	// Device codes (GitHub #1024): expired over a day ago go; younger stay.
 	device("odev-old", active, f.daysAgo(2), false)
 	device("odev-young", active, f.now.Add(-time.Hour), true)
@@ -525,6 +535,9 @@ func (f *retentionFixture) companionOAuth() {
 	counts, err := f.sweeper().SweepGlobal(ctx, retention.GlobalPolicy{})
 	if err != nil {
 		t.Errorf("SweepGlobal: %v", err)
+	}
+	if counts.CallTickets != 1 {
+		t.Errorf("call tickets removed = %d, want 1", counts.CallTickets)
 	}
 	if counts.OAuthRevokedFamilies != 1 {
 		t.Errorf("revocation marks removed = %d, want 1", counts.OAuthRevokedFamilies)

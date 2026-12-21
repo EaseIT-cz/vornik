@@ -11,6 +11,7 @@ import (
 
 // Names is every companion tool, in the endpoint's order.
 var Names = []string{
+	"call_ticket", // GitHub #1227
 	"delegate",
 	"status",
 	"task_logs",

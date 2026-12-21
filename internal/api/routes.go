@@ -694,7 +694,7 @@ func NewRouter(server *Server, cfg *config.Config) *Router {
 			// sub-provider that supports it. Lives next to the proxy so
 			// "is this provider wired" is the same gate for both.
 			mux.HandleFunc("/api/v1/models", server.ListModels)
-			mux.HandleFunc("/v1/models", server.ListModels)
+			mux.HandleFunc("/v1/models", server.ListClientModels) // narrowed for clients (#1228)
 
 			// Ollama compat layer (2026-05-16). Translation handlers
 			// covering the endpoints Ollama-native clients (Open WebUI,
@@ -1576,6 +1576,9 @@ func serverAuthOptions(server *Server) []AuthConfigOption {
 	}
 	if server != nil && server.companionOAuth != nil && server.apiKeyRepo != nil {
 		opts = append(opts, WithCompanionOAuthTokens(server.companionOAuth, server.apiKeyRepo, server.companionOAuthState))
+	}
+	if server != nil && server.companionCallTickets != nil && server.apiKeyRepo != nil {
+		opts = append(opts, WithAuthCompanionCallTickets(server.companionCallTickets, server.apiKeyRepo))
 	}
 	if server != nil && server.rateLimitMetrics != nil {
 		opts = append(opts, WithAuthRateLimitMetrics(server.rateLimitMetrics))

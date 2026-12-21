@@ -69,6 +69,11 @@ type Router struct {
 	defaultModel string
 	def          Provider
 	defRoute     string
+	// serving holds the wrapped instance of each enabled kind that has no
+	// route (WithRouterServing); catalogue is the one synchronised field,
+	// shared by every holder of the router (GitHub #1228).
+	serving   map[string]Provider
+	catalogue *modelCatalogue
 }
 
 // RouterOption configures a Router.
@@ -130,7 +135,7 @@ func NewRouter(fallback Provider, routes []Route, opts ...RouterOption) (*Router
 			return nil, fmt.Errorf("chat.Router: routes[%d] (prefix=%q) has nil Provider", i, r.Prefix)
 		}
 	}
-	out := &Router{routes: routes, fallback: fallback, logger: zerolog.Nop()}
+	out := &Router{routes: routes, fallback: fallback, logger: zerolog.Nop(), catalogue: &modelCatalogue{}}
 	for _, opt := range opts {
 		opt(out)
 	}

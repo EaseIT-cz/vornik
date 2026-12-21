@@ -230,6 +230,15 @@ from the plugin's options:
 
   A hosted instance's companion page (`/ui/companion`) leads you through
   this.
+- **A key kept only in the options reaches the commands through a ticket.**
+  Claude Code gives a sensitive option to the MCP connection, never to a
+  slash command. So with no `VORNIK_COMPANION_TOKEN`, `/upload` and
+  `/rag-ingest` ask Vornik for a one-use call ticket with the `call_ticket`
+  tool, valid for one `delegate` call within 5 minutes, and send your files
+  with it on a second run. `/remember` and `/memory-correct` pass the call
+  to the MCP tool of the same name. The ticket is visible to the assistant
+  and, for a moment, in one command line; set `VORNIK_COMPANION_TOKEN` to
+  skip the step.
 - **The slash commands.** `/upload`, `/rag-ingest`, `/remember` and
   `/memory-correct` run in Claude's shell, which gets no option values. So
   the SessionStart hook passes a value from the options on to that shell

@@ -400,6 +400,7 @@ vornik reads its configuration from `config.yaml`. The keys below are the custom
 | `chat.provider` | string | — | http (OpenAI-compatible) or router (multi-provider). | — |
 | `chat.cli_binary` | string | — | Path of the CLI binary when the chat provider is a CLI backend. Empty finds it on PATH. Ignored by the router provider, whose sub-providers each set their own. | — |
 | `chat.router.default` | string | — | Sub-provider used when no route matches. Required for router. | — |
+| `chat.router.client_list_providers` | list | — | Sub-providers whose models the client model lists show (Ollama /api/tags and OpenAI /v1/models), for example [ollama_cloud, http]. Empty lists every provider. The console's /api/v1/models stays complete, and a model from another provider is still served by name. Each name must be an enabled sub-provider. | — |
 | `chat.router.model_fallbacks` | map | — | Non-swarm per-model fallback map (primary model -> fallback model), used when the primary's circuit is open or it returns a 429, 5xx or timeout. Give chat.model an entry on another provider. Empty disables non-swarm fallback. | — |
 | `chat.router.claude_cli.enabled` | bool | `false` | Turns this sub-provider on. When false, routes that point at it are dropped at start with a warning. Default false. | — |
 | `chat.router.claude_cli.binary` | string | — | Absolute path of the CLI binary. Empty finds it on PATH; a systemd user service has a minimal PATH, so an absolute path is safer. | — |

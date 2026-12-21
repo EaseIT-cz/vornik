@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -928,11 +929,22 @@ func (c *Container) initChatRouter(cfg config.ChatConfig) error {
 	// #1017): a call that carries no level gets the model's. Unconditional,
 	// inside the health gate when that is on, so the chain is
 	// (gate ->) reasoning default -> bounded queue -> sub-provider.
+	// GitHub #1228: an enabled kind with no route gets a serving instance,
+	// wrapped below like a route's provider, so a client call pinned to it by
+	// listing passes the same reasoning defaults and health gate. It has no
+	// queue, as an unrouted call has none.
+	serving := servingInstancesForUnroutedKinds(subs, routes, defaultKind)
+	if err := checkClientListProviders(rcfg.ClientListProviders, subs); err != nil {
+		return err
+	}
 	if defaults := reasoningDefaults(c.Config); len(defaults) > 0 {
 		for i := range routes {
 			routes[i].Provider = chat.NewReasoningDefaultProvider(routes[i].Provider, defaults)
 		}
 		fallback = chat.NewReasoningDefaultProvider(fallback, defaults)
+		for k, p := range serving {
+			serving[k] = chat.NewReasoningDefaultProvider(p, defaults)
+		}
 	}
 
 	// Model-health circuit breaker (LLD 2026-07-11-model-health): wrap each
@@ -955,6 +967,9 @@ func (c *Container) initChatRouter(cfg config.ChatConfig) error {
 			routes[i].Provider = wrap(routes[i].Provider, routes[i].Name)
 		}
 		fallback = wrap(fallback, "fallback")
+		for k, p := range serving {
+			serving[k] = wrap(p, k) // the one registry: one breaker per (kind, model)
+		}
 		c.Logger.Info().Msg("chat: model-health circuit breaker enabled")
 	}
 
@@ -964,6 +979,8 @@ func (c *Container) initChatRouter(cfg config.ChatConfig) error {
 		// enumerate every enabled provider — even ones that aren't
 		// referenced by an explicit route.
 		chat.WithRouterSubs(subs),
+		// The serving instances of enabled kinds with no route (#1228).
+		chat.WithRouterServing(serving),
 		// Label the fallback so the unrouted-model dispatch path
 		// can decide whether to forward the request's model name.
 		// bedrock/http/vertex honour the request; CLI kinds ignore
@@ -1261,4 +1278,37 @@ func reasoningTemplateVariables(cfg *config.Config) map[string]string {
 		out[model] = limit.ReasoningTemplateVariable
 	}
 	return out
+}
+
+// servingInstancesForUnroutedKinds returns the bare sub-provider of each
+// enabled kind that neither a route nor router.default serves (GitHub
+// #1228). The caller wraps them as it wraps routes.
+func servingInstancesForUnroutedKinds(subs map[string]chat.Provider, routes []chat.Route, defaultKind string) map[string]chat.Provider {
+	routed := map[string]bool{defaultKind: true}
+	for _, r := range routes {
+		routed[r.Name] = true
+	}
+	out := map[string]chat.Provider{}
+	for kind, sub := range subs {
+		if !routed[kind] && sub != nil {
+			out[kind] = sub
+		}
+	}
+	return out
+}
+
+// checkClientListProviders refuses a client_list_providers name that is not
+// an enabled sub-provider, naming the enabled ones (GitHub #1228).
+func checkClientListProviders(names []string, subs map[string]chat.Provider) error {
+	for _, n := range names {
+		if _, ok := subs[n]; !ok {
+			enabled := make([]string, 0, len(subs))
+			for k := range subs {
+				enabled = append(enabled, k)
+			}
+			sort.Strings(enabled)
+			return fmt.Errorf("chat.router.client_list_providers: %q is not an enabled sub-provider (enabled: %s)", n, strings.Join(enabled, ", "))
+		}
+	}
+	return nil
 }

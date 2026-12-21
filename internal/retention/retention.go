@@ -560,6 +560,9 @@ type GlobalCounts struct {
 	// oauthTokenGraceDays old (GitHub #1026, LLD 25): a mark guards only a
 	// mint already in flight when it was written.
 	OAuthRevokedFamilies int
+	// CallTickets counts companion call tickets expired over
+	// oauthCodeGraceDays (GitHub #1227, LLD 25 Amendment 2026-12-21).
+	CallTickets int
 	// A2APushConfigs counts push targets (URL and bearer token) removed:
 	// their task purged, or the task and every broker action of it settled,
 	// over pushConfigGraceDays ago (GitHub #1127).
@@ -901,6 +904,8 @@ func (s *Sweeper) runGlobal(ctx context.Context, p GlobalPolicy, previewOnly, ho
 		s.pruneOAuthClients, &counts.OAuthClients, &firstErr)
 	s.runGlobalPrune(ctx, "companion_oauth_revoked_families", days(oauthTokenGraceDays, oauthTokenGraceDays), previewOnly,
 		s.pruneOAuthRevokedFamilies, &counts.OAuthRevokedFamilies, &firstErr)
+	s.runGlobalPrune(ctx, "companion_call_tickets", days(oauthCodeGraceDays, oauthCodeGraceDays), previewOnly,
+		s.pruneCallTickets, &counts.CallTickets, &firstErr)
 
 	// Push targets and their bearer tokens (GitHub #1127): fixed grace, no
 	// config knob.
@@ -1140,6 +1145,7 @@ var globalCleanupTables = map[string]bool{
 	"companion_oauth_tokens":           true,
 	"companion_oauth_clients":          true,
 	"companion_oauth_revoked_families": true,
+	"companion_call_tickets":           true, // GitHub #1227
 	// Push targets and their bearer tokens (GitHub #1127).
 	"a2a_push_configs": true,
 	"api_keys":         true,
@@ -1235,6 +1241,12 @@ func (s *Sweeper) pruneOAuthDeviceCodes(ctx context.Context, threshold time.Time
 func (s *Sweeper) pruneOAuthTokens(ctx context.Context, threshold time.Time, previewOnly bool) (int, error) {
 	return s.pruneGlobalByThreshold(ctx, "companion_oauth_tokens",
 		`expires_at < $1 OR (revoked_at IS NOT NULL AND revoked_at < $1)`, threshold, previewOnly)
+}
+
+// pruneCallTickets hard-deletes companion call tickets expired before the
+// cutoff, used or not (GitHub #1227). A live ticket is never touched.
+func (s *Sweeper) pruneCallTickets(ctx context.Context, threshold time.Time, previewOnly bool) (int, error) {
+	return s.pruneGlobalByThreshold(ctx, "companion_call_tickets", `expires_at < $1`, threshold, previewOnly)
 }
 
 // pruneOAuthRevokedFamilies hard-deletes family revocation marks written

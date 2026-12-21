@@ -402,7 +402,11 @@ func (s *Server) collectModelsForOllama(ctx context.Context) []ollamaModelRow {
 	// chat.router.model_fallbacks is set) hides the router and this endpoint
 	// silently lists nothing. See chat.Unwrapper.
 	if result, answered := chat.AggregateModels(ctx, s.chatProvider); answered {
+		s.storeChatCatalogue(result) // GitHub #1228
 		for prov, ms := range result.Providers {
+			if !s.clientListsProvider(prov) { // chat.router.client_list_providers
+				continue
+			}
 			push(prov, ms)
 		}
 	}
@@ -460,12 +464,9 @@ func (s *Server) OllamaChat(w http.ResponseWriter, r *http.Request) {
 	// pass-through; images are dropped because the OpenAI-shaped
 	// chat surface routes them via the multipart upload path the
 	// agent harness owns, not via inline base64 strings.
-	provider := s.chatProvider
-	if req.Model != "" {
-		if o, ok := provider.(chat.ModelOverridable); ok {
-			provider = o.WithModel(req.Model)
-		}
-	}
+	// GitHub #1228: a listed model no route claims goes to the provider
+	// that lists it; an explicit route still wins.
+	provider := chat.ForModel(r.Context(), s.chatProvider, req.Model)
 	internal := translateOllamaMessagesToInternal(req.Messages)
 
 	model := req.Model
@@ -606,12 +607,9 @@ func (s *Server) OllamaGenerate(w http.ResponseWriter, r *http.Request) {
 		stream = *req.Stream
 	}
 
-	provider := s.chatProvider
-	if req.Model != "" {
-		if o, ok := provider.(chat.ModelOverridable); ok {
-			provider = o.WithModel(req.Model)
-		}
-	}
+	// GitHub #1228: a listed model no route claims goes to the provider
+	// that lists it; an explicit route still wins.
+	provider := chat.ForModel(r.Context(), s.chatProvider, req.Model)
 
 	internal := make([]chat.Message, 0, 2)
 	if req.System != "" {

@@ -28,9 +28,10 @@ fails=0
 pass() { echo "ok   - $1"; }
 fail() { echo "FAIL - $1" >&2; fails=$((fails+1)); }
 
-awk '/^```!$/{f=1; next} f&&/^```$/{exit} f{print}' "$cmd" > "$tmp/block.sh"
+# The Python lives in scripts/ (GitHub #1227): substitute the plugin root as Claude Code does.
+awk '/^```!$/{f=1; next} f&&/^```$/{exit} f{print}' "$cmd" | sed "s#\${CLAUDE_PLUGIN_ROOT}#$here/..#g" > "$tmp/block.sh"
 [ -s "$tmp/block.sh" ] || { echo "FAIL - could not extract the fenced block" >&2; exit 1; }
-awk '/^```!$/{f=1; next} f&&/^```$/{exit} f{print}' "$upload_cmd" > "$tmp/upload_block.sh"
+awk '/^```!$/{f=1; next} f&&/^```$/{exit} f{print}' "$upload_cmd" | sed "s#\${CLAUDE_PLUGIN_ROOT}#$here/..#g" > "$tmp/upload_block.sh"
 [ -s "$tmp/upload_block.sh" ] || { echo "FAIL - could not extract the /upload block" >&2; exit 1; }
 
 mkrepo() { # mkrepo <dir> <remote-url>
@@ -184,7 +185,7 @@ fi
   ARGS="$tmp/one/docs/public/index.md" python3 -c 'import os,sys; sys.stdout.write(open(sys.argv[1]).read().replace(chr(36)+"ARGUMENTS", os.environ["ARGS"]))' "$tmp/block.sh" > "$tmp/run.sh"
   bash "$tmp/run.sh"
 ) > "$tmp/out" 2>&1
-if grep -q "^error: VORNIK_URL" "$tmp/out" && ! grep -q "^repo_scope:" "$tmp/out"; then
+if grep -qE "^error: (VORNIK_URL|no Vornik URL)" "$tmp/out" && ! grep -q "^repo_scope:" "$tmp/out"; then
   pass "a missing environment fails before any plan is printed"
 else
   fail "a plan was printed although nothing could be sent: $(cat "$tmp/out")"

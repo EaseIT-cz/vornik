@@ -95,8 +95,15 @@ func (s *Server) prepareChatProxyCall(w http.ResponseWriter, r *http.Request, d 
 	// the request's model field and use their configured default.
 	provider := s.chatProvider
 	if req.Model != "" {
-		if o, ok := provider.(chat.ModelOverridable); ok {
-			provider = o.WithModel(req.Model)
+		if IsAgentKey(ctx) {
+			// Agents route exactly as before (GitHub #1228, review 310a B3):
+			// their recovery owns model failures.
+			if o, ok := provider.(chat.ModelOverridable); ok {
+				provider = o.WithModel(req.Model)
+			}
+		} else {
+			// A client gets a listed model from the provider that lists it.
+			provider = chat.ForModel(ctx, provider, req.Model)
 		}
 	}
 

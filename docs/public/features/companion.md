@@ -3,9 +3,9 @@ sources:
     - path: internal/api/companion_artifacts.go
       sha256: 3ad6022ea09f444eace44d417596dd259bd5a603307401b1309161255aa2110f
     - path: internal/api/companion_mcp.go
-      sha256: f74ad7a473af0312d52e1a03cca1dccc93ef3d42e6a248160de434b29276097f
+      sha256: 4b888a0aa7e72a657bf88be80f5d5deed673728daf2c4d6c74dc9219fba34f74
     - path: contrib/claude-code-companion/.claude-plugin/plugin.json
-      sha256: 6f264135641a2713adb850ff5cac86ae55b902faf947d80958ffee3b930dd17c
+      sha256: e585530b4bc238dfdc1749cd5cfcd486f80b9d1d22a0da49061982da35c840ee
     - path: contrib/codex-companion/.codex-plugin/plugin.json
       sha256: 8a4e61534cfc15bb85dad102478e7dd3b2f337be64f9dee08b9da31cfba5c5a8
 ---
@@ -45,6 +45,7 @@ The companion exposes these MCP tools. Each refuses an argument it does not decl
 | `whoami` | show this key's project, the repo scope your calls resolve to right now, the database this daemon writes (so a destructive tool can verify its target instead of trusting a name you typed), the instance's role (`instance_role`: `production`, `test` or `dev` as the operator set it in config, or `unspecified`; models are told to trust it over the database, project or host name, and not to infer a role from those names when it is `unspecified`), and this project's embedding readiness — how much of its memory is semantically searchable, plus the embed-queue depth, so a caller can wait for ingest to finish instead of querying a half-indexed corpus. Also reports the daemon's build revision and its resolved embedding model, which a benchmark needs to attribute a run to a release and to an embedding space. And the key's spend: `budget_spent_usd` (lifetime, the figure the key's budget cap is checked against) and, for a capped key, `budget_remaining_usd`. A missing `budget_spent_usd` means the spend could not be read, never zero. |
 | `report_problem` | build an anonymized problem report + prefilled issue URL for you to review and submit |
 | `delegate` | queue an async task on vornik; returns a task id and a poll hint. For a broker workflow that proposes no writes, `max_age_seconds` (up to 900) reuses your own run of the same workflow with the same inputs started at most that long ago, instead of running it again (`reused: true`, `as_of`) |
+| `call_ticket` | a one-use ticket for one `delegate` call by this key, valid for 5 minutes. The Claude Code plugin's `/upload` and `/rag-ingest` ask for one when Claude Code keeps the key from them (a key saved only in the plugin's options); they send the files with it. A ticket cannot call any other tool or mint another ticket; a key holds at most 10 unused |
 | `status` | check a delegated task's status and attempt number; after a failed attempt it also names the step that failed and its error class, so you can see a retry is running. Outside a broker project a failed task's last error is included, redacted: a line that holds a secret reads `[withheld: secret]` (`result` returns it the same way). While the task runs it carries `progress`: the running step, its position (step 2 of 3) and when it started. A task held because an interrupted config change is waiting for the operator carries `paused`: the journal id, since when, and who resolves it (the operator, on their approver device or on the host; the assistant cannot); for a task your key started, `spent_usd` gives what its steps cost |
 | `task_logs` | read and follow a task's live log (steps, tool calls, attempts), redacted, page by page with a cursor; a call can wait up to 25 s for the next event, returns at most 64 KiB, and reports `complete` when the task has finished. A retried task moves to its newest attempt by itself |
 | `task_explain` | why a task failed: its failure class, each step's outcome, the failure-class playbook (cause and suggestions) and the last error, redacted. No model is called |

@@ -1,6 +1,7 @@
 {
   "_comment": "GENERATED from internal/api/companion_strict_args.go companionToolArgs by TestCompanionDeclaredArgsManifest; regenerate with UPDATE_DECLARED_ARGS=1 go test ./internal/api -run TestCompanionDeclaredArgsManifest. Read by contrib/hermes-companion/tests/helpers.py.",
   "tools": {
+    "call_ticket": [],
     "cancel": [
       "task_id",
       "reason"

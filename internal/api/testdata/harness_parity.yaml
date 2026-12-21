@@ -127,4 +127,5 @@ capabilities:
       hermes:      {file: contrib/hermes-companion/skills/vornik-admin/SKILL.md, says: "describe_installation"}
 
 exempt:
+  - {tool: call_ticket, reason: "Claude Code plugin only (GitHub #1227): its /upload and /rag-ingest ask for a ticket when Claude Code keeps the key from them; Codex and Hermes read the key from the environment and never need one"}
   - {tool: report_problem, reason: "operator-facing: the report-problem skills of claude-code and codex drive vornikctl report rather than this tool; a Hermes user reports through the operator"}

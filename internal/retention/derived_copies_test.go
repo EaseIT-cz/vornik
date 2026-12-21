@@ -26,7 +26,7 @@ func expectDerivedCopiesAbsent(mock sqlmock.Sqlmock) {
 // #673 slice 4a), then a2a_push_configs (GitHub #1127) and companion_events
 // (GitHub #1115); these sqlmock cases are not about them.
 func expectOAuthTablesAbsent(mock sqlmock.Sqlmock) {
-	for _, table := range []string{"companion_oauth_codes", "companion_oauth_device_codes", "companion_oauth_tokens", "companion_oauth_clients", "companion_oauth_revoked_families", "a2a_push_configs", "companion_events"} {
+	for _, table := range []string{"companion_oauth_codes", "companion_oauth_device_codes", "companion_oauth_tokens", "companion_oauth_clients", "companion_oauth_revoked_families", "companion_call_tickets", "a2a_push_configs", "companion_events"} {
 		mock.ExpectQuery(regexp.QuoteMeta("SELECT to_regclass('public." + table + "')")).
 			WillReturnRows(sqlmock.NewRows([]string{"present"}).AddRow(false))
 	}

@@ -132,6 +132,14 @@ done
 # install changes nothing), only on a new session, and only of a closed shape
 # inside single quotes, so the line can never carry shell code. Nothing here
 # prints a value.
+#
+# GitHub #1227 (LLD 25, Amendment 2026-12-21; measured on Claude Code
+# 2.1.353): the URL option reaches this hook, but the key option is
+# "sensitive" and does not, so the key branch below never fires for a key
+# saved only in the options. The file commands then get a one-use call
+# ticket through the MCP connection instead (scripts/vornik_ticket.py). The
+# branch stays: if a later Claude Code hands the option to hooks, it removes
+# the ticket step with no change here.
 ENV_FILE_NOTICE=0
 if [[ $VORNIK_HOOK_REFRESH -eq 0 && -n "${CLAUDE_ENV_FILE:-}" ]]; then
   if [[ $URL_FROM_OPTION -eq 1 ]]; then
@@ -259,7 +267,7 @@ MCP_URL="$VORNIK_URL/api/v1/mcp/companion"
 # client by its signature (error 1010), which blocked every /upload (GitHub
 # #628). Keep the version equal to plugin.json; scripts/user_agent_test.sh
 # checks it.
-VORNIK_UA="vornik-companion/0.54.0 (claude-code)"
+VORNIK_UA="vornik-companion/0.55.0 (claude-code)"
 
 # build_digest emits the digest's markdown to stdout. Wrapped in a
 # function so the caller can capture it once at the end and emit the

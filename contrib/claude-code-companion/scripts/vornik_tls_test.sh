@@ -76,8 +76,10 @@ PY
 # markdown cannot be run here, so the helper's behaviour above is the real
 # coverage.
 fail=0
+# /upload and /rag-ingest keep their Python in scripts/ (GitHub #1227).
 for c in upload rag-ingest remember memory-correct; do
 	f="$here/../commands/$c.md"
+	case "$c" in upload) f="$here/upload_cmd.py" ;; rag-ingest) f="$here/rag_ingest_cmd.py" ;; esac
 	if grep -q 'import vornik_tls' "$f" && grep -q 'context=_tls' "$f"; then echo "ok   /$c uses the shared TLS helper"; else echo "FAIL /$c does not use the shared TLS helper"; fail=1; fi
 done
 exit $fail

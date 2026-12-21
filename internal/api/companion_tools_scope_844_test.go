@@ -84,6 +84,6 @@ func TestCompanionToolsScope844_WriteBackProfile(t *testing.T) {
 		"whoami", "report_problem", "recall", "recent_memory", "memory_list", "list_scopes",
 		"skill_search", "skill_get", "skill_list", "remember", "memory_correct",
 		"delegate", "status", "result", "task_logs", "task_explain", "cancel", "reply", "list", "catalog",
-		"list_artifacts", "read_artifact",
+		"list_artifacts", "read_artifact", "call_ticket",
 	}, got)
 }

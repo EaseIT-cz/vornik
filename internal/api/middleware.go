@@ -145,6 +145,10 @@ type AuthConfig struct {
 	// on every request: whether the surface is on, and its public origin.
 	// APIKeyByID resolves a token's key. Nil leaves the backend out.
 	CompanionOAuthTokens auth.CompanionOAuthTokens
+	// CompanionCallTickets enables one-use call tickets on the companion
+	// endpoint (GitHub #1227); APIKeyByID resolves a ticket's key. Nil leaves
+	// the backend out.
+	CompanionCallTickets auth.CompanionCallTicketConsumer
 	CompanionOAuthState  func() (enabled bool, publicURL string)
 
 	// APIKeyToucher fires an async last_used_at update on every
@@ -276,6 +280,12 @@ func authBackends(config AuthConfig) []auth.Backend {
 			Tokens: config.CompanionOAuthTokens, Keys: config.APIKeyByID, Admit: dbKeys,
 			Enabled:  func() bool { on, _ := state(); return on },
 			Resource: func() string { _, base := state(); return base + companionMCPPath },
+		}))
+	}
+	// A call ticket (GitHub #1227) has an opinion only on a vo_tk_ bearer.
+	if config.CompanionCallTickets != nil && config.APIKeyByID != nil {
+		backends = append(backends, auth.NewCompanionTicketBackend(auth.CompanionTicketBackendConfig{
+			Tickets: config.CompanionCallTickets, Keys: config.APIKeyByID, Admit: dbKeys,
 		}))
 	}
 	backends = append(backends, dbKeys, auth.NewStaticKeysBackend(config.StaticAPIKeys))

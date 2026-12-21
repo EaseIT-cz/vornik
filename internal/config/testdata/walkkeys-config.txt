@@ -251,6 +251,7 @@ chat.enabled
 chat.provider
 chat.cli_binary
 chat.router.default
+chat.router.client_list_providers
 chat.router.model_fallbacks
 chat.router.claude_cli.enabled
 chat.router.claude_cli.binary

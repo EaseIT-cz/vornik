@@ -7,7 +7,7 @@ sources:
     - path: internal/memory/reranker.go
       sha256: 88e93ebb3925fd546e7d93be65ab66367d278ef2e685d748d6d0804f0b367d5a
     - path: internal/config/config.go
-      sha256: 21345157a0e7c6fe6d9508237bd2a54e125b410a45d260377f308aafb1b5a717
+      sha256: 0bdc4d84eea7bf3eb027a768a2f4cb5df2959beeb21c978bcb2fca17d3821e4b
 ---
 # Reference architecture
 

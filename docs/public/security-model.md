@@ -7,7 +7,7 @@ sources:
     - path: internal/forge/github/github.go
       sha256: c00e1e6dad37687ff9fa16e7f6967d6517a54d2b08758f29d63335101d2aa9ba
     - path: internal/api/middleware.go
-      sha256: 4450ef0f564e6339b752f6b7b2d3f04644989e2a715f9e9e5963fdeadc2cf24e
+      sha256: 36efda43d9212c90a49fad6622024dd530e00bef5dac6e3fabe6d35bf2e48929
     - path: internal/api/admin_class_auth.go
       sha256: 36e173ba9a7493648425f87fd474154343694f8f0ab5e2c772ad81dfa3b5f455
     - path: internal/spawn/spawn.go
@@ -265,6 +265,17 @@ flowchart TB
   What it does not cover: a prompt can ask an agent to do anything its
   tools allow, so a project user who edits prompts directs their project's
   agents as fully as one who submits tasks.
+- **A companion call ticket is one tool call.** A companion key can mint a
+  ticket (`call_ticket`) that stands for it for one `delegate` call, once,
+  within 5 minutes; a key holds at most 10 unused. A ticket reaches only the
+  companion endpoint, and only that one call: listing tools, minting another
+  ticket or any other tool is refused, and it is spent at authentication, so
+  a refused request spends it too. Only its SHA-256 is stored, and no log
+  carries it. It exists for the Claude Code plugin's file commands, which
+  Claude Code gives no key.
+  What it does not cover: the ticket passes through the assistant's context
+  and, for a moment, one local command line; whoever reads it first can make
+  that one call.
 - **Agent keys reach only the agent route set**, on every listener (TCP and
   the unix socket), and cannot post as the operator.
 - **A database key's flags bind it on every route.** A key minted with

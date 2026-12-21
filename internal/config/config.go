@@ -2899,6 +2899,12 @@ type ChatRouterConfig struct {
 	// Required when Provider=="router".
 	Default string `yaml:"default" doc:"Sub-provider used when no route matches. Required for router."`
 
+	// ClientListProviders narrows the model lists clients read, Ollama's
+	// /api/tags and the OpenAI-compatible /v1/models, to these sub-providers
+	// (GitHub #1228). The console's /api/v1/models stays complete, and a model
+	// from another provider is still served by name.
+	ClientListProviders []string `yaml:"client_list_providers" doc:"Sub-providers whose models the client model lists show (Ollama /api/tags and OpenAI /v1/models), for example [ollama_cloud, http]. Empty lists every provider. The console's /api/v1/models stays complete, and a model from another provider is still served by name. Each name must be an enabled sub-provider."`
+
 	// ModelFallbacks maps a primary model to a fallback ("twin") model for the
 	// NON-swarm chat paths (dispatcher/autonomy/wizard + pinned workers). When a
 	// primary's circuit is open, the router-level FallbackProvider retries once

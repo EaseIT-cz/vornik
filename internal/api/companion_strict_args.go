@@ -104,6 +104,7 @@ var companionToolArgs = map[string]func() any{
 	"list_artifacts":   func() any { return &artifactListArgs{} },
 	"read_artifact":    func() any { return &artifactReadArgs{} },
 	"delegate":         func() any { return &delegateArgs{} },
+	"call_ticket":      func() any { return &struct{}{} }, // GitHub #1227: no arguments
 	"status":           func() any { return &taskIDArg{} },
 	"result":           func() any { return &resultArgs{} },
 	"cancel":           func() any { return &cancelArgs{} },

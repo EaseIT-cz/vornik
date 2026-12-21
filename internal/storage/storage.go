@@ -346,6 +346,9 @@ type Repositories struct {
 	// CompanionOAuth holds the companion endpoint's OAuth clients, codes and
 	// tokens (GitHub #673, LLD 25 F2).
 	CompanionOAuth persistence.CompanionOAuthRepository
+	// CompanionCallTickets holds one-use companion call tickets (GitHub
+	// #1227); the OAuth repository implements it on both drivers.
+	CompanionCallTickets persistence.CompanionCallTickets
 	// GitHubAppBindings holds the App's installation bindings (GitHub #800).
 	GitHubAppBindings persistence.GitHubAppBindingRepository
 	// AgentGrants holds what a device approved for agent namespaces:
@@ -569,6 +572,7 @@ func buildSQLiteRepositories(db *sql.DB) *Repositories {
 		GitHubAppManifestStates: sqlite.NewGitHubAppManifestStateRepository(db),
 		CompanionOIDCTrusts:     sqlite.NewCompanionOIDCTrustRepository(db),
 		CompanionOAuth:          sqlite.NewCompanionOAuthRepository(db),
+		CompanionCallTickets:    sqlite.NewCompanionOAuthRepository(db),
 		GitHubAppBindings:       sqlite.NewGitHubAppBindingRepository(db),
 		AgentGrants:             sqlite.NewAgentGrantRepository(db),
 		AgentAdminRefusals:      sqlite.NewAgentAdminRefusalRepository(db),
@@ -772,6 +776,7 @@ func Build(dbtx persistence.DBTX) *Repositories {
 		GitHubAppManifestStates:        postgres.NewGitHubAppManifestStateRepository(dbtx),
 		CompanionOIDCTrusts:            postgres.NewCompanionOIDCTrustRepository(dbtx),
 		CompanionOAuth:                 postgres.NewCompanionOAuthRepository(dbtx),
+		CompanionCallTickets:           postgres.NewCompanionOAuthRepository(dbtx),
 		GitHubAppBindings:              postgres.NewGitHubAppBindingRepository(dbtx),
 		AgentGrants:                    postgres.NewAgentGrantRepository(dbtx),
 		AgentAdminRefusals:             postgres.NewAgentAdminRefusalRepository(dbtx),

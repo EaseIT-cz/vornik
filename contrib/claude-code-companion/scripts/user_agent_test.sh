@@ -148,7 +148,7 @@ done
 # Python: each urllib.request.Request( in a command must pass VORNIK_UA, and
 # each command defines VORNIK_UA as exactly $want.
 sites=0
-for f in "$root"/commands/*.md; do
+for f in "$root"/commands/*.md "$root"/scripts/*_cmd.py; do  # *_cmd.py: GitHub #1227
   n="$(grep -c 'urllib.request.Request(' "$f")"
   [ "$n" -eq 0 ] && continue
   sites=$((sites+n))

@@ -795,6 +795,16 @@ CREATE TABLE IF NOT EXISTS companion_oauth_tokens (
 CREATE INDEX IF NOT EXISTS idx_companion_oauth_tokens_family ON companion_oauth_tokens (family_id);
 CREATE INDEX IF NOT EXISTS idx_companion_oauth_tokens_client ON companion_oauth_tokens (client_id);
 CREATE INDEX IF NOT EXISTS idx_companion_oauth_tokens_key ON companion_oauth_tokens (key_id);
+-- GitHub #1227: companion call tickets (migration 285).
+CREATE TABLE IF NOT EXISTS companion_call_tickets (
+    ticket_hash TEXT PRIMARY KEY,
+    key_id      TEXT NOT NULL REFERENCES api_keys(id) ON DELETE CASCADE,
+    tool        TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    expires_at  TEXT NOT NULL,
+    used_at     TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_companion_call_tickets_key ON companion_call_tickets (key_id, expires_at);
 
 -- Postgres migration 256: GitHub App-manifest states (GitHub #802,
 -- github-app-channel design, "One-click App creation", Data).

@@ -48,6 +48,7 @@ var TableCensus = map[string]TableCensusEntry{
 	"companion_oauth_device_codes":     {SecretMaterial, "OAuth device authorization code hashes, one use, 10 minutes (GitHub #1024); outside the export"},
 	"companion_oauth_revoked_families": {OwnerData, ""},
 	"companion_oauth_codes":            {SecretMaterial, "OAuth authorization code hashes, one use, 60 s (GitHub #673); outside the export"},
+	"companion_call_tickets":           {SecretMaterial, "one-use call ticket hashes standing for a companion key for five minutes (GitHub #1227); outside the export"},
 	"companion_oauth_tokens":           {SecretMaterial, "OAuth access and refresh token hashes standing for a companion key (GitHub #673); outside the export"},
 	"companion_events":                 {OwnerData, ""},
 	"companion_events_floor":           {OwnerData, ""},

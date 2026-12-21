@@ -49,7 +49,9 @@ for f in "$here"/../commands/*.md; do
 done
 
 # --- THE DISGUISE: /upload's markers. Extract the fenced block and run it.
-awk '/^```!$/{f=1; next} f&&/^```$/{exit} f{print}' "$cmd" > "$tmp/block.sh"
+# The Python lives in scripts/ (GitHub #1227): substitute the plugin root as
+# Claude Code does.
+awk '/^```!$/{f=1; next} f&&/^```$/{exit} f{print}' "$cmd" | sed "s#\${CLAUDE_PLUGIN_ROOT}#$here/..#g" > "$tmp/block.sh"
 [ -s "$tmp/block.sh" ] || { echo "FAIL - could not extract the fenced block" >&2; exit 1; }
 
 grep -q 'VORNIK_UPLOAD_BEGIN' "$tmp/block.sh" || fail "block does not print a begin marker"

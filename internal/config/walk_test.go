@@ -58,7 +58,7 @@ func TestWalkLeaves_GoldenKeysUnchanged_1118(t *testing.T) {
 		WalkLeaves(reflect.ValueOf(DefaultConfig()).Elem(), fn)
 	})
 	assert.Equal(t, want, got, "WalkLeaves on DefaultConfig() must yield the golden keys in order")
-	assert.Len(t, got, 542) // 538 at #1118; -1 for #1120 (chat.system_prompt); +1 for #1045 (instance_role); +2 for #1069 (instinct.admission.replay_verified, max_replays); +2 for #1203 (retention.backup_dir, backup_keep)
+	assert.Len(t, got, 543) // 538 at #1118; -1 for #1120 (chat.system_prompt); +1 for #1045 (instance_role); +2 for #1069 (instinct.admission.replay_verified, max_replays); +2 for #1203 (retention.backup_dir, backup_keep); +1 for #1228 (chat.router.client_list_providers)
 }
 
 // The golden file is the output of a one-off measuring program written before
@@ -74,7 +74,7 @@ func TestWalkKeys_MatchesIndependentEnumeration_1118(t *testing.T) {
 	assert.Empty(t, missing, "keys the measuring program found that WalkKeys does not")
 	assert.Empty(t, extra, "keys WalkKeys yields that the measuring program did not")
 	assert.Equal(t, want, got, "same keys in the same (declaration, depth-first) order")
-	assert.Len(t, got, 702) // 693 at #1118; +2 for #1112 (member_default.tools, member_projects[].tools); -1 for #1120 (chat.system_prompt); +2 for #1109 (remember_default_ttl_days on both); +1 for #1045 (instance_role); +2 for #1069 (instinct.admission.replay_verified, max_replays); +1 for #1142 (companion.author_attribution); +2 for #1203 (retention.backup_dir, backup_keep)
+	assert.Len(t, got, 703) // 693 at #1118; +2 for #1112 (member_default.tools, member_projects[].tools); -1 for #1120 (chat.system_prompt); +2 for #1109 (remember_default_ttl_days on both); +1 for #1045 (instance_role); +2 for #1069 (instinct.admission.replay_verified, max_replays); +1 for #1142 (companion.author_attribution); +2 for #1203 (retention.backup_dir, backup_keep); +1 for #1228 (chat.router.client_list_providers)
 }
 
 // Fixture types for the walk rules.

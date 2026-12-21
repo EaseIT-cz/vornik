@@ -4379,6 +4379,20 @@ func (r RuntimeConfig) DependencyCacheDir() string {
 	return filepath.Join(filepath.Dir(filepath.Clean(ws)), "deps")
 }
 
+// applyWorkspaceDefault fills runtime.project_workspace_path with the one
+// resolution, ProjectWorkspaceDir, when the config leaves it empty (GitHub
+// #1206). The executor resolved this path itself; about twenty other readers
+// (the Artifacts page, git over HTTP, backups, doctor) read the raw key. On a
+// system install the unit sets VORNIK_DATA_DIR and the generated config omits
+// the key, so tasks ran while those readers reported no workspace. Filled at
+// load, every reader sees the executor's path, and provenance records it as
+// derived.
+func (r *RuntimeConfig) applyWorkspaceDefault() {
+	if r.ProjectWorkspacePath == "" {
+		r.ProjectWorkspacePath = r.ProjectWorkspaceDir()
+	}
+}
+
 // ProjectWorkspaceDir is the effective base directory for per-project
 // workspaces: runtime.project_workspace_path when set, otherwise
 // $VORNIK_DATA_DIR/workspaces, otherwise "". The executor's staging guard,

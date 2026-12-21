@@ -231,8 +231,10 @@ runtime:
   # project_workspace_path: base directory for per-project persistent workspaces.
   # Each project gets {path}/{projectID}/ mounted at /app/workspace/project/ inside
   # the container. Agents access it via the "project/" prefix from their workdir.
-  # Defaults to $VORNIK_DATA_DIR/workspaces when empty.
-  project_workspace_path: ""
+  # Defaults to $VORNIK_DATA_DIR/workspaces when empty. Set here, as
+  # storage.artifacts_path is, so vornikctl run from any shell (backup,
+  # restore, doctor) sees the daemon's path without VORNIK_DATA_DIR (#1206).
+  project_workspace_path: /var/lib/vornik/workspaces
 
   # agent_llm: LLM endpoint injected into agent containers as environment
   # variables. Every field falls back to the corresponding chat.* value

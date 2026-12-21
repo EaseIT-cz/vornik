@@ -10,8 +10,6 @@ package service
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"time"
 
 	"vornik.io/vornik/internal/autonomy"
@@ -137,12 +135,9 @@ func (c *Container) initAutonomy() {
 
 	// Resolve the workspace path using the same logic as the executor so the
 	// autonomy manager can check for PROJECT_CONTEXT.md on the host filesystem.
-	workspacePath := c.Config.Runtime.ProjectWorkspacePath
-	if workspacePath == "" {
-		if dataDir := os.Getenv("VORNIK_DATA_DIR"); dataDir != "" {
-			workspacePath = filepath.Join(dataDir, "workspaces")
-		}
-	}
+	// One resolution (#1206): the loader already fills the key from
+	// VORNIK_DATA_DIR; this keeps a hand-built config on the same rule.
+	workspacePath := c.Config.Runtime.ProjectWorkspaceDir()
 
 	taskRepo := c.repos.Tasks
 	execRepo := c.repos.Executions

@@ -49,12 +49,17 @@ func TestHeldRetries492_RejectedAttemptsKeepTheirBudget(t *testing.T) {
 	// the test stops (GitHub #1011, phase 1 failed under load 2026-12-04).
 	firstDone := assert.Eventually(t, func() bool {
 		for _, id := range ids {
+			// Executions first, then the status (requeuedAfterAnAttempt,
+			// GitHub #1210): the other order can mark a task seen while its
+			// first attempt is still running, and seen, the map above, is
+			// never unset afterwards.
+			n := countExecutions(t, execs, id)
 			got, err := tasks.Get(ctx, id)
 			require.NoError(t, err)
 			if got.Status == persistence.TaskStatusFailed {
 				return true // fail fast below with the reason
 			}
-			if got.Status == persistence.TaskStatusQueued && countExecutions(t, execs, id) >= 1 {
+			if n >= 1 && got.Status == persistence.TaskStatusQueued {
 				seen[id] = true
 			}
 		}
@@ -219,9 +224,13 @@ func TestHeldRetries492_FailedAttemptReleaseRetried_1055(t *testing.T) {
 	// 10 s against a 60 s lease: without the retry only lease recovery could
 	// requeue the task, and not before the lease ends.
 	released := assert.Eventually(t, func() bool {
-		got, err := tasks.Get(ctx, "task_492_a")
-		require.NoError(t, err)
-		return got.Status == persistence.TaskStatusQueued && countExecutions(t, execs, "task_492_a") >= 1
+		return requeuedAfterAnAttempt(
+			func() int { return countExecutions(t, execs, "task_492_a") },
+			func() persistence.TaskStatus {
+				got, err := tasks.Get(ctx, "task_492_a")
+				require.NoError(t, err)
+				return got.Status
+			})
 	}, 10*time.Second, 2*time.Millisecond, "the failed attempt's release never landed")
 	if !released {
 		logTaskStates1011(t, tasks, execs, ids, nil)
@@ -236,6 +245,21 @@ func TestHeldRetries492_FailedAttemptReleaseRetried_1055(t *testing.T) {
 	assert.Equal(t, 1, busy.failed, "the seam must have failed the release once")
 	busy.mu.Unlock()
 	assert.Equal(t, 0, rt.StartCalls(), "the open circuit admits no container")
+}
+
+// requeuedAfterAnAttempt reports a task back in QUEUED after at least one
+// execution. It reads the executions BEFORE the status (GitHub #1210): a task
+// is created QUEUED, so reading the status first could see that initial
+// QUEUED, and the count, read later, the execution the attempt then created:
+// "requeued" while the task was still LEASED. Read in this order, a QUEUED
+// status is a write after the lease (the lease precedes the execution row,
+// 04-queue-manager §6): in the 1055 test, within 10 s of a 60 s lease, only
+// the failed attempt's release.
+func requeuedAfterAnAttempt(executions func() int, status func() persistence.TaskStatus) bool {
+	if executions() < 1 {
+		return false
+	}
+	return status() == persistence.TaskStatusQueued
 }
 
 func allTerminal(t *testing.T, tasks *sqlite.TaskRepository, ids []string) bool {

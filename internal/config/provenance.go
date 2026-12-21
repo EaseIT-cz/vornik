@@ -332,6 +332,7 @@ func LoadFromPathWithProvenance(path string, opts ...LoadOption) (*Config, *Prov
 	recordChanged(cfg, prov, func(c *Config) { c.Composer.applyDefaults() }, derivedBy("composer.applyDefaults"))
 	recordChanged(cfg, prov, func(c *Config) { c.Identity.applyDefaults() }, derivedBy("identity.applyDefaults"))
 	recordChanged(cfg, prov, func(c *Config) { c.ConfigAssistant.applyDefaults() }, derivedBy("config_assistant.applyDefaults"))
+	recordChanged(cfg, prov, func(c *Config) { c.Runtime.applyWorkspaceDefault() }, derivedBy("runtime.applyWorkspaceDefault"))
 
 	validate := cfg.Validate
 	if o.bootstrap {

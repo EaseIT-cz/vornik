@@ -86,6 +86,15 @@ var textExtensions = map[string]struct{}{
 	".csv":  {},
 }
 
+// projectWorkspaceUnsetMessage is the Artifacts page's answer when there is
+// no project workspace root. Since #1206 the loader derives the root from
+// VORNIK_DATA_DIR when the config omits it, so this message appears only when
+// neither is set. It names both settings, and how to see where each key
+// comes from, instead of a file name that is right for one install kind only.
+const projectWorkspaceUnsetMessage = "No project workspace directory is configured, so there are no artifacts to show. " +
+	"Set runtime.project_workspace_path in the daemon's config file (vornikctl config show --provenance shows where each key comes from), " +
+	"or set VORNIK_DATA_DIR for the daemon, then restart it."
+
 // WithProjectWorkspaceRoot wires the base directory under which
 // per-project persistent workspaces live. The artifact-management
 // page resolves files as `<root>/<projectID>/artifacts/<relPath>`
@@ -108,7 +117,7 @@ func WithProjectWorkspaceRoot(path string) ServerOption {
 // task has ever run.
 func (s *Server) ProjectArtifacts(w http.ResponseWriter, r *http.Request, projectID string) {
 	if s.projectWorkspaceRoot == "" {
-		http.Error(w, "Project workspace path not configured. Set runtime.project_workspace_path in vornik.yaml to enable this page.", http.StatusServiceUnavailable)
+		http.Error(w, projectWorkspaceUnsetMessage, http.StatusServiceUnavailable)
 		return
 	}
 	if err := validateProjectIDComponent(projectID); err != nil {

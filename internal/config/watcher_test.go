@@ -99,13 +99,7 @@ func TestWatcher_OnChange(t *testing.T) {
 	err = os.WriteFile(configFile, []byte("key: newvalue\n"), 0644)
 	require.NoError(t, err)
 
-	// Wait for detection
-	time.Sleep(200 * time.Millisecond)
-
-	mu.Lock()
-	contains := assert.Contains(t, changedFiles, configFile)
-	mu.Unlock()
-	assert.True(t, contains)
+	waitForChanged(t, &mu, &changedFiles, configFile)
 }
 
 func TestWatcher_ScanDetectsDeletedFile(t *testing.T) {
@@ -135,12 +129,27 @@ func TestWatcher_AddRemovePath(t *testing.T) {
 }
 
 func TestWatcher_RestartAfterStop(t *testing.T) {
+	restartThenDetect(t, 20*time.Millisecond)
+}
+
+// GitHub #1211 (found at unit, 2026-12-21: CI full run 50698143589 on a
+// 2-vCPU runner): the restart test waited a fixed 80 ms for a change the
+// watcher polls for every 20 ms, and on the loaded runner no poll landed in
+// time. A poll slower than that fixed window makes the old wait fail every
+// time; waiting for the callback passes it, and a watcher that never
+// restarts still fails at the bound.
+func TestWatcher_RestartDetectsChangeWithASlowPoll_1211(t *testing.T) {
+	restartThenDetect(t, 300*time.Millisecond)
+}
+
+func restartThenDetect(t *testing.T, interval time.Duration) {
+	t.Helper()
 	tmpDir := t.TempDir()
 	configFile := filepath.Join(tmpDir, "config.yaml")
 	require.NoError(t, os.WriteFile(configFile, []byte("key: value\n"), 0o644))
 
 	w := NewWatcher([]string{tmpDir},
-		WithWatchInterval(20*time.Millisecond),
+		WithWatchInterval(interval),
 		WithWatchLogger(zerolog.Nop()),
 	)
 
@@ -164,11 +173,24 @@ func TestWatcher_RestartAfterStop(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 
 	require.NoError(t, os.WriteFile(configFile, []byte("key: restarted\n"), 0o644))
-	time.Sleep(80 * time.Millisecond)
+	waitForChanged(t, &mu, &changedFiles, configFile)
+}
 
-	mu.Lock()
-	defer mu.Unlock()
-	assert.Contains(t, changedFiles, configFile)
+// waitForChanged waits until the watcher's callback has reported file, not a
+// fixed time (GitHub #1211): a slow poll on a loaded machine passes, and a
+// watcher that never reports fails at the bound.
+func waitForChanged(t *testing.T, mu *sync.Mutex, changed *[]string, file string) {
+	t.Helper()
+	assert.Eventually(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, f := range *changed {
+			if f == file {
+				return true
+			}
+		}
+		return false
+	}, 10*time.Second, 10*time.Millisecond, "the watcher never reported %s", file)
 }
 
 func TestConfigReloader_Reload(t *testing.T) {

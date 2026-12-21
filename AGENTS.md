@@ -274,10 +274,18 @@ curl -fsS "$VORNIK_URL/readyz"
 **If not:** stop and show your user the response; a managed instance's
 operator fixes it.
 
-1. **A key.** Your user signs in to the console at `$VORNIK_URL/ui/companion`
-   and chooses **Create a companion key**. It is shown once. They give it to
-   the plugin or their shell profile themselves, never in chat (ground rule
-   2, above).
+1. **A key** (not needed for claude.ai or chatgpt.com, which sign in). Ask
+   your user which applies:
+   - **A managed instance, and they are its owner:** they sign in to the
+     console at `$VORNIK_URL/ui/companion` and choose **Create a companion
+     key**.
+   - **Anyone else** (a self-hosted Vornik, or a managed instance they do
+     not own): the person who runs that Vornik creates it on the server with
+     `vornikctl companion grant` (Runbook B2) and hands it over privately.
+     The console does not offer this to them yet.
+
+   The key is shown once. Your user gives it to the plugin or their shell
+   profile themselves, never in chat (ground rule 2, above).
 2. **Connect your client:**
    - **Claude Code:** `claude plugin marketplace add EaseIT-cz/vornik`, then
      `claude plugin install vornik-companion@vornik`. When the plugin asks,
@@ -303,8 +311,8 @@ operator fixes it.
      URL `$VORNIK_URL/api/v1/mcp/companion` and sign in to Vornik when asked.
 3. **Check:** in a new session, ask the assistant to call Vornik's `whoami`.
    It names your user's project. If it answers 401 or 403, the key is wrong
-   or revoked: your user creates a new one at `/ui/companion`; do not retry
-   the same key.
+   or revoked: your user gets a new one the way they got the first (step 1);
+   do not retry the same key.
 
 ---
 

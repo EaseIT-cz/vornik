@@ -251,6 +251,20 @@ flowchart TB
 - **Per-project scoping** on every project resource. A project-scoped key
   that asks for another project's object gets "not found", not "forbidden",
   so existence does not leak.
+- **A project user edits text through a project copy.** A console user
+  who is not an administrator reads the swarm and workflows their projects
+  use, and nothing else: another project's definition answers "not found".
+  They may change only text the agents read: display names, descriptions
+  and prompts. Routing, roles, tools, models, limits and every other field
+  are taken from the definition, whatever the form sends. The first save
+  writes a copy that their project owns and points the project at it; the
+  shared definition and every other project are unchanged, and no other
+  project may reference the copy. A save that does not load is undone.
+  Each save is audited, and repeated failures pause that project's saves
+  for ten minutes.
+  What it does not cover: a prompt can ask an agent to do anything its
+  tools allow, so a project user who edits prompts directs their project's
+  agents as fully as one who submits tasks.
 - **Agent keys reach only the agent route set**, on every listener (TCP and
   the unix socket), and cannot post as the operator.
 - **A database key's flags bind it on every route.** A key minted with

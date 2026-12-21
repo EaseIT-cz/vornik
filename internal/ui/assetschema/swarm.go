@@ -20,6 +20,11 @@ package assetschema
 //   - plausibilityRules — a list of conditional rule objects.
 //   - runtime.envVars — a free-form string map.
 
+// SwarmDeferredPaths are registry.Swarm top-level leaves with no form
+// field: a project copy's ownership (GitHub #1225), written by the project
+// user's save and never by a form, since changing it reassigns the copy.
+var SwarmDeferredPaths = []string{"owner_project", "copied_from"}
+
 // SwarmSchema returns the curated form schema for a swarm asset.
 func SwarmSchema() AssetSchema {
 	return AssetSchema{

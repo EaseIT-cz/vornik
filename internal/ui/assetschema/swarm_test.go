@@ -27,6 +27,9 @@ func TestSwarmSchema_DriftGuard(t *testing.T) {
 	for _, p := range schema.CollectionPaths() {
 		covered[p] = true
 	}
+	for _, p := range SwarmDeferredPaths {
+		covered[p] = true
+	}
 	var uncovered []string
 	for _, leaf := range LeafPaths(registry.Swarm{}) {
 		if !covered[leaf] {

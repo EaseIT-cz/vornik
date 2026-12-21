@@ -907,6 +907,10 @@ func (c *Container) initHTTPServer() error {
 		if c.inboxMetrics == nil {
 			c.inboxMetrics = ui.NewInboxMetrics(reg)
 		}
+		// Failed project-user definition saves (GitHub #1225), same rule.
+		if c.userSaveMetrics == nil {
+			c.userSaveMetrics = ui.NewUserSaveMetrics(reg)
+		}
 		apiOpts = append(apiOpts, api.WithMetricsRegistry(reg))
 		apiOpts = append(apiOpts, api.WithRateLimitMetrics(c.rateLimitMetrics))
 		apiOpts = append(apiOpts, api.WithDryRunMetrics(c.dryRunMetrics))
@@ -2151,6 +2155,7 @@ func (c *Container) initHTTPServer() error {
 		// nil-is-a-noop TWO-PASS TRAP contract as WithIntegrationsMetrics
 		// above.
 		ui.WithInboxMetrics(c.inboxMetrics),
+		ui.WithUserSaveMetrics(c.userSaveMetrics),
 		ui.WithJudgeVerdictRepository(c.repos.JudgeVerdicts),
 		ui.WithRecoveryEventRepository(c.repos.RecoveryEvents),
 		ui.WithSkillRepository(c.repos.Skills),

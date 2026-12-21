@@ -19,6 +19,13 @@ import (
 type Swarm struct {
 	// ID is the unique identifier for the swarm (required)
 	ID string `yaml:"swarmId" doc:"Unique identifier for the swarm; required."`
+
+	// OwnerProject names the project that owns this definition, a copy made
+	// when one of its users edited a shared definition (GitHub #1225; security
+	// and tenancy design, amendment 2026-12-21). Only that project may
+	// reference it. CopiedFrom names the source.
+	OwnerProject string `yaml:"owner_project,omitempty" doc:"The project that owns this definition, a project copy made when one of its users edited a shared one. Only that project may reference it."`
+	CopiedFrom   string `yaml:"copied_from,omitempty" doc:"The id of the shared definition this project copy was made from."`
 	// DisplayName is a human-readable name for the swarm
 	DisplayName string `yaml:"displayName" doc:"Human-readable name for the swarm."`
 	// Roles defines the agent roles in this swarm

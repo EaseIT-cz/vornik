@@ -1,7 +1,7 @@
 ---
 sources:
     - path: docs/release-notes
-      sha256: bf51ff0a700b8229ea022c4ecea4b33957b7a5bb12eb7c82965086f02d506bbc
+      sha256: a3792f3c2ef7e473e4a68d67e6f0624eb7bf2e53137a366a7e185fd309cc3f87
 ---
 # Release Notes
 
@@ -37,6 +37,8 @@ behavior changes, and notable fixes. Internal-only changes are omitted.
 - **Change a key's spending cap.** The console shows what each assistant key has spent against its cap and lets you change the cap without creating a new key; you also choose the cap when you create one.
 
 ### Fixes
+
+- **Research reports cite only sources the assistant actually read**, instead of web links it could not open.
 
 - **Every assistant connected to Vornik gets the same, complete advice on when and how to hand it work.** Update the companion plugin (Claude Code 0.54.0, Codex 0.47.0, Cursor 0.4.0, OpenCode 0.3.0).
 

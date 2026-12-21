@@ -428,7 +428,7 @@ type WorkflowGraphData struct {
 // template just plots primitives (no client layout library).
 func (s *Server) WorkflowGraph(w http.ResponseWriter, r *http.Request, workflowID string) {
 	data := s.workflowGraphData(workflowID)
-	data.ReadOnly = ownerReadOnly(r)
+	data.ReadOnly = ownerReadOnly(r) || isProjectUser(r) // #764, #1225
 	switch data.Error {
 	case "":
 		// ok

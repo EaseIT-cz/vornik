@@ -57,8 +57,10 @@ func TestOwnerRead764_TheWrapperAdmitsReadsAndRefusesTheRest(t *testing.T) {
 		if code := status(http.MethodPost, p, auth.RoleTenantAdmin); code != http.StatusForbidden {
 			t.Errorf("owner POST %s: %d, want 403", p, code)
 		}
-		if code := status(http.MethodGet, p, auth.RoleUser); code != http.StatusForbidden {
-			t.Errorf("project user GET %s: %d, want 403", p, code)
+		// A project user now reads what their projects use (#1225); with
+		// no such definition the answer is 404, never the page.
+		if code := status(http.MethodGet, p, auth.RoleUser); code == http.StatusOK {
+			t.Errorf("project user GET %s: %d, want refused or not found", p, code)
 		}
 	}
 	for _, p := range []string{"/swarms/new", "/swarms/x/schema", "/swarms/x/edit/../delete", "/swarms/x/edit/", "/workflows/x/clone"} {

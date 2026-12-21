@@ -223,3 +223,27 @@ func TestShippedResearchGather_NoWebAnswerIsARefusal(t *testing.T) {
 			"into 10 memory chunks (#1095)")
 	}
 }
+
+// GitHub #1129 (found at review, the #1095 code review 2026-12-16): the
+// companion template's shared analyst role asked for citations "by URL or
+// file path", URLs it could not read. It cites only what it read in the run.
+func TestCompanionAnalystCitesOnlyReadableSources_1129(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "configs", "project-templates", "companion", "swarm.md.tmpl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.Join(strings.Fields(string(raw)), " ")
+	if strings.Contains(text, "by URL or file path") {
+		t.Error("the analyst still asks for citations by URL, which it cannot read without a fetch tool")
+	}
+	for _, want := range []string{
+		"a staged file or repo path you read in this run",
+		`"project memory" with the memory chunk's id`,
+		"only when you hold a web fetch tool, the URL of a page you fetched in this run",
+		"Never cite a URL from your own knowledge",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the analyst role lacks %q", want)
+		}
+	}
+}

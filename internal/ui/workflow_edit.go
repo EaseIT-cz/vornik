@@ -33,7 +33,10 @@ import (
 type WorkflowEditData struct {
 	// ReadOnly renders the page for managed hosting's instance owner, who
 	// may read the definition and change nothing (GitHub #764).
-	ReadOnly     bool
+	ReadOnly bool
+	// UserCopy is set for a project user, who may change the text fields;
+	// a save writes their project's copy (GitHub #1225).
+	UserCopy     *UserCopyView
 	Title        string
 	CurrentPage  string
 	WorkflowID   string
@@ -117,6 +120,11 @@ type WorkflowTerminalView struct {
 func (s *Server) WorkflowEdit(w http.ResponseWriter, r *http.Request, workflowID string) {
 	data := s.workflowEditData(workflowID)
 	data.ReadOnly = ownerReadOnly(r)
+	if isProjectUser(r) {
+		data.UserCopy = s.userCopyView(r, kindWorkflow, workflowID)
+		data.ReadOnly = data.UserCopy == nil
+		data.Success = savedNotice(r)
+	}
 	data.AssistProjectID = r.URL.Query().Get("projectId")
 	data.AssistProjectID = assistProjectFromRequest(data.AssistProjectID, s.defaultAssistProjectForWorkflow(workflowID))
 	if data.Error != "" {

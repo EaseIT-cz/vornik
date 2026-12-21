@@ -45,7 +45,10 @@ import (
 type SwarmEditData struct {
 	// ReadOnly renders the page for managed hosting's instance owner, who
 	// may read the definition and change nothing (GitHub #764).
-	ReadOnly    bool
+	ReadOnly bool
+	// UserCopy is set for a project user (GitHub #1225), as on the
+	// workflow page.
+	UserCopy    *UserCopyView
 	Title       string
 	CurrentPage string
 	SwarmID     string
@@ -103,6 +106,11 @@ type SwarmRoleView struct {
 func (s *Server) SwarmEdit(w http.ResponseWriter, r *http.Request, swarmID string) {
 	data := s.swarmEditData(swarmID)
 	data.ReadOnly = ownerReadOnly(r)
+	if isProjectUser(r) {
+		data.UserCopy = s.userCopyView(r, kindSwarm, swarmID)
+		data.ReadOnly = data.UserCopy == nil
+		data.Success = savedNotice(r)
+	}
 	data.AssistProjectID = r.URL.Query().Get("projectId")
 	data.AssistProjectID = assistProjectFromRequest(data.AssistProjectID, s.defaultAssistProjectForSwarm(swarmID))
 	if data.Error != "" {

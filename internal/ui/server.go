@@ -224,6 +224,10 @@ type ArchiveLifecycleSnapshot struct {
 
 // Server handles HTTP requests for the web UI.
 type Server struct {
+	// userSaveBackoff and userSaveMetrics bound and count failed
+	// project-user definition saves (GitHub #1225).
+	userSaveBackoff userSaveBackoff
+	userSaveMetrics *UserSaveMetrics
 	// panelTimeout bounds each deferred project-page panel's loader in its
 	// fragment endpoint (GitHub #1088); zero means the panel's own default.
 	// A test seam: production leaves it zero.
@@ -2747,6 +2751,10 @@ func (s *Server) Handler() http.Handler {
 			}
 			http.Error(w, "admin scope required", http.StatusForbidden)
 			return
+		} else if role == auth.RoleUser && sessionUserGlobalConfigPath(r.URL.Path) {
+			// GitHub #1225: the project user's reads and copy saves.
+			s.serveUserDefinition(w, r)
+			return
 		} else if role == auth.RoleTenantAdmin && sessionUserGlobalConfigPath(r.URL.Path) {
 			surface := "ui_project_creation"
 			if tenantAdminReadPath(r.Method, r.URL.Path) {
@@ -2887,7 +2895,7 @@ func globalAuthoringRefused(role, method, path string) bool {
 	}
 	switch role {
 	case auth.RoleUser:
-		return true
+		return !userDefinitionPath(method, path) // #1225
 	case auth.RoleTenantAdmin:
 		return !tenantAdminAuthoringPath(path) && !tenantAdminReadPath(method, path)
 	}

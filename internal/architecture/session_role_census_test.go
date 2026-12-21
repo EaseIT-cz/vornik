@@ -27,6 +27,7 @@ var sessionRoleReaders = map[string]int{
 	"internal/service/container_http.go": 1,
 	"internal/ui/setup.go":               1,
 	"internal/ui/server.go":              2, // #764 ownerReadOnly
+	"internal/ui/project_copies.go":      1, // #1225 isProjectUser
 	"internal/ui/projects_new.go":        2,
 	"internal/ui/projects_new_wizard.go": 1,
 	"internal/ui/story.go":               1,

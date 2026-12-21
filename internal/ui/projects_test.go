@@ -279,7 +279,9 @@ func TestProjects_NilDoctorRendersNoBadge(t *testing.T) {
 
 func TestHandler_SessionUserCannotReachGlobalAuthoring(t *testing.T) {
 	srv := projectsRig(t)
-	for _, path := range []string{"/swarms/new", "/workflows/w1/edit", "/projects/new", "/assistant/draft", "/audit", "/mcp"} {
+	// A definition's read and /edit save are open to a project user for
+	// what their projects use (GitHub #1225); clone stays refused.
+	for _, path := range []string{"/swarms/new", "/workflows/w1/clone", "/projects/new", "/assistant/draft", "/audit", "/mcp"} {
 		req := sessionUserUIRequest(http.MethodGet, path, []string{"alpha"})
 		rec := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(rec, req)

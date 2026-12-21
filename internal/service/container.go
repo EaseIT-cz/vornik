@@ -976,6 +976,8 @@ type Container struct {
 	// counter (task 4.4). Same pass-2-only rule as integrationsMetrics
 	// above.
 	inboxMetrics *ui.InboxMetrics
+	// userSaveMetrics counts failed project-user definition saves (GitHub #1225).
+	userSaveMetrics *ui.UserSaveMetrics
 	// deliverableMetrics backs the deliverable-first completion "send to
 	// chat" counter (task 2.4, narrated-execution-design.md §5.8/§5.9).
 	// Same pass-2-only rule as integrationsMetrics above.

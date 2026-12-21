@@ -7,6 +7,8 @@ A workflow file (`configs/workflows/<id>.md`, YAML front matter) declares a capa
 | Key | Type | Description |
 |---|---|---|
 | `workflowId` | string | The workflow's unique identifier; required. |
+| `owner_project` | string | The project that owns this definition, a project copy made when one of its users edited a shared one. Only that project may reference it. |
+| `copied_from` | string | The id of the shared definition this project copy was made from. |
 | `displayName` | string | A human-readable name for the workflow. |
 | `description` | string | A short, free-form summary of the workflow's intent, surfaced in the dashboard, picker and doctor report. It is required by the workflow_md_shape doctor check and is hard-capped in length. |
 | `version` | string | Records the workflow version for tracking. |

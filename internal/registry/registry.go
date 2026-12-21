@@ -304,7 +304,7 @@ func (r *Registry) StripInvalidFromStaged() *ValidationError {
 // stripInvalidProjects removes projects whose cross-references are broken from
 // cfg.projects and returns the collected errors, or nil if all are valid.
 func stripInvalidProjects(cfg *ConfigSet) *ValidationError {
-	var errs []error
+	errs := stripInvalidOwnership(cfg) // GitHub #1225
 	for projectID, project := range cfg.projects {
 		swarm, swarmExists := cfg.swarms[project.SwarmID]
 		if !swarmExists {

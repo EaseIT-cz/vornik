@@ -7,6 +7,8 @@ A swarm file (`configs/swarms/<id>.md`) declares a team of roles: each role's mo
 | Key | Type | Description |
 |---|---|---|
 | `swarmId` | string | Unique identifier for the swarm; required. |
+| `owner_project` | string | The project that owns this definition, a project copy made when one of its users edited a shared one. Only that project may reference it. |
+| `copied_from` | string | The id of the shared definition this project copy was made from. |
 | `displayName` | string | Human-readable name for the swarm. |
 | `roles[].name` | string | Unique name for this role within the swarm; required. |
 | `roles[].description` | string | One-line summary of the role's purpose, injected into the lead agent's planning prompt as part of the role catalog for adaptive workflows. |

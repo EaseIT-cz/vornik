@@ -75,6 +75,12 @@ func SubscribeProjectToMCPServer(configDir, projectID, server string, allowedToo
 
 // findProjectFile returns the file under configDir/projects whose
 // projectId is projectID, and its bytes.
+// ProjectFile returns the path and contents of projectID's file under
+// configDir/projects.
+func ProjectFile(configDir, projectID string) (string, []byte, error) {
+	return findProjectFile(configDir, projectID)
+}
+
 func findProjectFile(configDir, projectID string) (string, []byte, error) {
 	projectsDir := filepath.Join(configDir, "projects")
 	entries, err := os.ReadDir(projectsDir)
@@ -582,3 +588,115 @@ func PatchProjectAddMCPSubscription(data []byte, server string, allowedTools []s
 // reads only. web_screenshot takes a host path and web_submit writes forms.
 // The shipped templates render the same list; a test pins the two together.
 var ScraperReadOnlyTools = []string{"web_fetch", "web_search", "ical_events", "encode_image"}
+
+// Project copies (GitHub #1225): one repoint over the reference keys
+// ProjectFileWorkflowRefs reads, and one over the step keys
+// StepWorkflowRefs reads, so the patch and the read cannot disagree.
+
+// projectWorkflowRefPaths are the project-file keys that name a workflow;
+// "[]" marks a list, matching ProjectFileWorkflowRefs.
+var projectWorkflowRefPaths = [][]string{
+	{"defaultWorkflowId"},
+	{"adaptiveCandidateWorkflows", "[]"},
+	{"webhooks", "sources", "[]", "workflow_id"},
+	{"webhooks", "sources", "[]", "reply_workflow_id"},
+	{"webhooks", "sources", "[]", "change_request_workflow_id"},
+	{"webhooks", "sources", "[]", "ci_workflow_id"},
+	{"github_app", "reply_workflow_id"},
+	{"github_app", "pr_review_workflow_id"},
+	{"github_app", "ci_workflow_id"},
+	{"forge", "ci", "success_workflow_id"},
+	{"autonomy", "workflow_id"},
+}
+
+// stepWorkflowRefPaths are the keys under each step that name a workflow,
+// matching StepWorkflowRefs.
+var stepWorkflowRefPaths = [][]string{
+	{"delegated_workflow"},
+	{"target_workflow"},
+	{"branches", "[]", "workflow"},
+	{"initial_task", "workflow"},
+}
+
+// RepointProjectWorkflowRefs rewrites each reference to src in a project
+// file to dst and returns how many it rewrote; nothing else changes.
+func RepointProjectWorkflowRefs(data []byte, src, dst string) ([]byte, int, error) {
+	return repointYAML(data, func(root *yaml.Node) int {
+		n := 0
+		for _, path := range projectWorkflowRefPaths {
+			n += replaceScalarsAt(root, path, src, dst)
+		}
+		return n
+	})
+}
+
+// RepointProjectSwarm rewrites a project file's swarmId from src to dst.
+func RepointProjectSwarm(data []byte, src, dst string) ([]byte, int, error) {
+	return repointYAML(data, func(root *yaml.Node) int {
+		return replaceScalarsAt(root, []string{"swarmId"}, src, dst)
+	})
+}
+
+// RepointStepWorkflowRefs rewrites each step reference to src in a
+// workflow's front matter to dst.
+func RepointStepWorkflowRefs(frontmatter []byte, src, dst string) ([]byte, int, error) {
+	return repointYAML(frontmatter, func(root *yaml.Node) int {
+		steps := yamlMappingValue(root, "steps")
+		if steps == nil || steps.Kind != yaml.MappingNode {
+			return 0
+		}
+		n := 0
+		for i := 1; i < len(steps.Content); i += 2 {
+			for _, path := range stepWorkflowRefPaths {
+				n += replaceScalarsAt(steps.Content[i], path, src, dst)
+			}
+		}
+		return n
+	})
+}
+
+func repointYAML(data []byte, apply func(root *yaml.Node) int) ([]byte, int, error) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil, 0, fmt.Errorf("failed to parse YAML: %w", err)
+	}
+	preserveBlockScalars(&doc)
+	if doc.Kind != yaml.DocumentNode || len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+		return nil, 0, fmt.Errorf("expected mapping at YAML root")
+	}
+	n := apply(doc.Content[0])
+	if n == 0 {
+		return data, 0, nil
+	}
+	out, err := marshalYAML(&doc, detectYAMLIndent(data))
+	return out, n, err
+}
+
+// replaceScalarsAt sets each scalar at path ("[]" = every list item) whose
+// value is src to dst, and returns how many it set.
+func replaceScalarsAt(node *yaml.Node, path []string, src, dst string) int {
+	if node == nil {
+		return 0
+	}
+	if len(path) == 0 {
+		if node.Kind == yaml.ScalarNode && node.Value == src {
+			node.Value = dst
+			return 1
+		}
+		return 0
+	}
+	if path[0] == "[]" {
+		if node.Kind != yaml.SequenceNode {
+			return 0
+		}
+		n := 0
+		for _, item := range node.Content {
+			n += replaceScalarsAt(item, path[1:], src, dst)
+		}
+		return n
+	}
+	if node.Kind != yaml.MappingNode {
+		return 0
+	}
+	return replaceScalarsAt(yamlMappingValue(node, path[0]), path[1:], src, dst)
+}

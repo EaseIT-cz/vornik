@@ -177,6 +177,10 @@ func workflowStepItemSchema() AssetSchema {
 // WorkflowDeferredPaths are registry.Workflow top-level leaves not given a
 // structured form yet (tracked so they aren't confused with "missing").
 var WorkflowDeferredPaths = []string{
+	// GitHub #1225: a project copy's ownership. Written by the project
+	// user's save, never by a form: changing it reassigns the copy.
+	"owner_project",
+	"copied_from",
 	// GitHub #965: top-level daemon-tool proposals (the grooming close
 	// batch), set by the housekeeping template; YAML-only, validated by the
 	// loader.

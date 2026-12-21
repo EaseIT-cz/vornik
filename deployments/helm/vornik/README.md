@@ -77,7 +77,34 @@ vornik spawns agent containers by shelling out to `podman`. It has no Kubernetes
 
 ## Database
 
-The bundled Postgres uses `pgvector/pgvector:pg16`. vornik's migrations run `CREATE EXTENSION IF NOT EXISTS vector` on first boot; the image has the extension binary pre-built so the CREATE succeeds without a superuser dance.
+The bundled Postgres uses `pgvector/pgvector`, pinned by digest in `values.yaml` (`postgres.image.digest`: Postgres 16.16 on Debian 13, pgvector 1.0.0). vornik's migrations run `CREATE EXTENSION IF NOT EXISTS vector` on first boot; the image has the extension binary pre-built so the CREATE succeeds without a superuser dance.
+
+### Changing the Postgres image
+
+A new image with a newer glibc, on an existing volume, changes the sort order of text. Indexes on text built under the old order can return wrong results, and unique constraints can admit duplicates, until they are rebuilt. After every `helm upgrade`, a hook Job (`postgres.collationCheck.enabled`, on by default) compares each database's recorded collation version with the server's, and fails the upgrade when they differ, naming the databases.
+
+To fix it, stop vornik (scale its StatefulSet to 0), then in each named database rebuild the indexes on the default collation and refresh the version:
+
+```sql
+-- the indexes to rebuild: a key on a libc or default collation whose
+-- locale is not C or POSIX (the same rule the podman updater uses)
+SELECT format('REINDEX INDEX %I.%I;', n.nspname, c.relname)
+  FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+  JOIN pg_namespace n ON n.oid = c.relnamespace
+ WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname !~ '^pg_toast'
+   AND EXISTS (SELECT 1 FROM unnest(i.indcollation::oid[]) AS k(coll)
+                 JOIN pg_collation co ON co.oid = k.coll
+                WHERE co.collprovider IN ('c', 'd')
+                  AND COALESCE(NULLIF(co.collcollate, ''),
+                        (SELECT datcollate FROM pg_database WHERE datname = current_database()))
+                      NOT IN ('C', 'POSIX'));
+-- run each statement it returns, then:
+ALTER DATABASE <name> REFRESH COLLATION VERSION;
+```
+
+Skip `template0` when it records no version (`datcollversion` is NULL): Postgres refuses to refresh it then.
+
+Then `ALTER EXTENSION vector UPDATE;` in each database that has it, and scale vornik back up. Moving from an image on Debian 12 (glibc 2.36) to the pinned one is such a change.
 
 To use an external Postgres (recommended for production):
 

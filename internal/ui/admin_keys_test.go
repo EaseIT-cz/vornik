@@ -284,3 +284,5 @@ func (*adminKeysRepoStub) ListAttributable(context.Context) ([]*persistence.APIK
 func (*adminKeysRepoStub) DeleteRetired(context.Context, string, string, time.Time) error {
 	return nil
 }
+
+func (*adminKeysRepoStub) UpdateBudgetCap(context.Context, string, *float64) error { return nil }

@@ -273,9 +273,11 @@ func TestAgentImageUID_D5_MountOwnersMatchStayOK(t *testing.T) {
 	wantStatus(t, h.checkAgentImageUID(context.Background()), "OK", "1 mount path examined")
 }
 
-// A configured run_as_user is compared by its uid.
+// A configured run_as_user is compared by its uid. Rootful: under rootless
+// podman a configured uid other than the daemon's is an ERROR (D7, #1217).
 func TestAgentImageUID_D5_MountOwnerComparedWithConfiguredUser(t *testing.T) {
 	h := d5Checker(t, &d5Calls{})
+	h.hostIdentityFunc = func() (int, int, bool) { return d5UID, d5GID, false }
 	h.runAsUser = "1000:1000"
 	ws := t.TempDir()
 	h.workspacesRoot = ws

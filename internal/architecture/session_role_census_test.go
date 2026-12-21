@@ -36,7 +36,7 @@ var sessionRoleReaders = map[string]int{
 	"internal/api/surface.go":            1, // logTenantAdminDecision (M1b)
 	"internal/api/owner_export_581.go":   1, // the owner export: tenant_admin only (#581 D5)
 	"internal/api/owner_console_787.go":  1, // the owner reads the console: tenant_admin only (#787)
-	"internal/ui/companion_page_587.go":  1, // the companion page: tenant_admin only (#587)
+	"internal/ui/companion_page_587.go":  1, // the companion page: display only, which how-to text an admin sees (#1212; it gated on tenant_admin before)
 	"internal/ui/project_keys.go":        1, // logs the owner's keys-page decision (#754); decides nothing
 	"internal/ui/manage.go":              1, // the Manage overview shows the owner its cards (#759); a view, not a gate
 	"internal/ui/approvers_763.go":       1, // approverRole: an owner-class session manages approver devices (#763)

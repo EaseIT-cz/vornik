@@ -23,6 +23,7 @@ func keyCov_reset() {
 	keyListAll = false
 	keyUpdateAddWorkflows, keyUpdateRemoveWorkflows, keyUpdateSetWorkflows = nil, nil, nil
 	keyUpdateAllowPush, keyUpdateDisallowPush = false, false
+	keyUpdateBudgetUSD, keyUpdateNoBudgetCap = 0, false
 	// Clear the shared cobra command's per-flag Changed state. keyUpdateCmd
 	// is package-global, so without this a StringSlice flag's Set() APPENDS
 	// instead of replacing on the second pass of `go test -count>1`

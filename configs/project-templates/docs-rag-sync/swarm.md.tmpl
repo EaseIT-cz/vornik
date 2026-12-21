@@ -37,7 +37,8 @@ roles:
         - "grep"
         - "glob"
         - "memory_search"
-
+{{if .daemonScraper}}        - "mcp__scraper__web_fetch"
+{{end}}
   - name: "distiller"
     modelTier: "complex"
     description: "Distills fetched docs into memory-ready sections and an ingest summary."

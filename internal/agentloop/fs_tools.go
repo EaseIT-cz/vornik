@@ -42,7 +42,7 @@ func fileRead(env Env, raw json.RawMessage) string {
 		return err.Error()
 	}
 	if strings.HasPrefix(resolved, toolResultsDir(env.Workspace)) {
-		return "ERROR: .tool_results is only readable through tool_result_read"
+		return toolResultsRefusal(resolved)
 	}
 	if afterResolve != nil {
 		afterResolve(resolved)
@@ -351,4 +351,14 @@ func readFilePrefix(f *os.File, limitBytes int) ([]byte, int64, error) {
 		return nil, 0, err
 	}
 	return data, max(st.Size(), int64(len(data))), nil
+}
+
+// toolResultsRefusal refuses a direct read of a spilled tool result and names
+// the call that reads it (GitHub #1221, agent runtime contract design §8.2b).
+func toolResultsRefusal(resolved string) string {
+	msg := "ERROR: .tool_results is only readable through tool_result_read"
+	if id, ok := strings.CutSuffix(filepath.Base(resolved), ".txt"); ok && id != "" && id != ".tool_results" {
+		msg += `: call tool_result_read with {"tool_call_id":"` + id + `"}`
+	}
+	return msg
 }

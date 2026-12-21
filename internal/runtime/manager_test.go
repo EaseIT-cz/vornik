@@ -691,3 +691,18 @@ func TestWithDefaultNetworkInvalidFallsClosed(t *testing.T) {
 		t.Fatalf("invalid default network did not produce daemon-only args: %q", args)
 	}
 }
+
+// GitHub #1218 (onboarding hardening design D8, measured 2026-12-21): podman's
+// --userns is case-sensitive ("unrecognized namespace mode Keep-Id") and the
+// loader accepts any case, so the manager hands podman the lowercase value.
+func TestWithUserNSModeLowercases_1218(t *testing.T) {
+	pairs := [][2]string{{"Keep-Id", "keep-id"}, {" KEEP-ID:UID=1000,GID=1000 ", "keep-id:uid=1000,gid=1000"}, {"HOST", "host"}}
+	for _, p := range pairs {
+		in, want := p[0], p[1]
+		m := &Manager{}
+		WithUserNSMode(in)(m)
+		if m.userNSMode != want {
+			t.Errorf("%q: %q, want %q", in, m.userNSMode, want)
+		}
+	}
+}

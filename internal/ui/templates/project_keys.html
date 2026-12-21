@@ -87,6 +87,7 @@
                                 <th scope="col" class="px-4 py-2 font-medium" title="Configured per-API-key throttle from the api_keys row. Buckets are leaky tokens at the configured RPS rate, capped at the burst.">Limit</th>
                                 <th scope="col" class="px-4 py-2 font-medium" title="Live bucket level from the in-process APIKeyLimiter. Counts down as the key issues requests; refills at the configured RPS.">Headroom</th>
                                 <th scope="col" class="px-4 py-2 font-medium" title="Whether this key may push to the git-over-HTTPS workspace endpoint.">Git push</th>
+                                <th scope="col" class="px-4 py-2 font-medium" title="What a companion key has spent on the work it started, against its cap. At the cap it can no longer start work; empty means no cap.">Spending cap</th>
                                 <th scope="col" class="px-4 py-2 font-medium" title="The repository a companion key's memory uses when a call names none. A call can always name another.">Repo scope</th>
                                 <th scope="col" class="px-4 py-2 font-medium">Status</th>
                                 <th scope="col" class="px-4 py-2 font-medium text-right">Actions</th>
@@ -122,6 +123,19 @@
                                         {{else}}
                                             <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs bg-gray-800 text-gray-400" title="This key is read-only: clone/fetch allowed, push refused.">push disabled</span>
                                         {{end}}
+                                    {{else}}
+                                        <span class="text-gray-700">—</span>
+                                    {{end}}
+                                </td>
+                                <td class="px-4 py-2 whitespace-nowrap">
+                                    {{if and .Companion (eq .Status "active")}}
+                                    <div class="text-xs text-gray-400 mb-1">{{.Spending}}</div>
+                                    <form method="POST" action="/ui/projects/{{$.ProjectID}}/keys" class="flex items-center gap-1">
+                                        <input type="hidden" name="action" value="budget-cap"/>
+                                        <input type="hidden" name="key_id" value="{{.ID}}"/>
+                                        <input type="number" name="budget_cap_usd" value="{{.BudgetCap}}" min="0.01" step="0.01" placeholder="no cap" aria-label="Spending cap in USD for {{.Name}}" class="w-24 bg-dark-900 border border-control rounded-md px-2 py-1.5 text-sm">
+                                        <button type="submit" class="v-btn v-btn--quiet">Save</button>
+                                    </form>
                                     {{else}}
                                         <span class="text-gray-700">—</span>
                                     {{end}}

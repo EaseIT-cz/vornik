@@ -29,11 +29,13 @@ var doctorCheckConfigPointer = map[string]string{
 	"checkWorkflowSwarmCompat":   "workflow_swarm_compat",
 	"checkDispatcherRole":        "dispatcher_role",
 	"checkRoleLibrary":           "role_library",
-	"checkRoleOutputCap":         "role_output_cap", // names a role's model, reasoning level and maxTokens (#1074)
+	"checkRoleOutputCap":         "role_output_cap",      // names a role's model, reasoning level and maxTokens (#1074)
+	"checkMCPRoleUnreachable":    "mcp_role_unreachable", // names projects and their swarms' role tools (#1216)
 
 	// Do not report on the content of a deployed config file (runtime state,
 	// the database, images, secrets, the host, or config.yaml itself).
 	"checkConfigTemplateDrift":     "",
+	"checkScraperUnregistered":     "", // config.yaml's mcp.servers and a running service (#1216)
 	"checkAgentImages":             "",
 	"checkAgentImageUID":           "",
 	"checkAgentLLMAPIKey":          "",
@@ -58,6 +60,7 @@ var doctorCheckConfigPointer = map[string]string{
 	"checkMCPOAuthTokensSealed":    "",
 	"checkCostAttribution":         "",
 	"checkDatabaseSchema":          "",
+	"checkPostgresCollation":       "", // #1194: names databases and versions, no config content
 	"checkEnvFileFreshness":        "",
 	"checkEvalSuiteLint":           "",
 	"checkFallbackRungs":           "",

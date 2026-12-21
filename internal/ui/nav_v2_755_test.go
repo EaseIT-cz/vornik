@@ -28,6 +28,7 @@ var todayDests = map[string]todayDest{
 	"inbox":        {href: "/ui/inbox"},
 	"tasks":        {href: "/ui/tasks"},
 	"projects":     {href: "/ui/projects"},
+	"companion":    {href: "/ui/companion"}, // #1212: every signed-in user
 	"swarms":       {href: "/ui/swarms", adminOnly: true},
 	"workflows":    {href: "/ui/workflows", adminOnly: true},
 	"executions":   {href: "/ui/executions"},
@@ -171,7 +172,7 @@ func TestNavV2_EveryAudienceKeepsItsNav_755(t *testing.T) {
 	m := navModel()
 	// My account is the one deliberate gain: open to project users, as
 	// my_account_test requires; the old admin-only area hid it.
-	projectUser := []string{"adoption", "diagnostics-overview", "executions", "insights", "live", "manage-overview", "memory", "my-account", "projects", "quality", "reminders", "results", "spend", "tasks", "trading", "trends"}
+	projectUser := []string{"adoption", "companion", "diagnostics-overview", "executions", "insights", "live", "manage-overview", "memory", "my-account", "projects", "quality", "reminders", "results", "spend", "tasks", "trading", "trends"}
 	// #789: the console pages the owner reads since #787.
 	owner := append(append([]string{}, projectUser...), "admin-keys", "admin", "admin-control-plane", "admin-skills", "admin-agents", "approvers")
 	var admin []string

@@ -1,7 +1,7 @@
 ---
 sources:
     - path: docs/release-notes
-      sha256: c542c622d3dd16c48f61c688cca0748e38e2126d88072420b3b74acf20efc960
+      sha256: bf51ff0a700b8229ea022c4ecea4b33957b7a5bb12eb7c82965086f02d506bbc
 ---
 # Release Notes
 
@@ -24,12 +24,39 @@ behavior changes, and notable fixes. Internal-only changes are omitted.
 ### Upgrade requirements
 
 - **Upgrading installs a daily backup.** The updater adds a timer that writes a restorable archive every night into `~/vornik-backups` and keeps 7. An existing `vornik-backup` unit is left alone. Turn it off with `systemctl --user disable --now vornik-backup.timer`.
+- **Upgrading moves the database to a pinned image** (Postgres 16.16 on Debian 13, pgvector 1.0.0). An install on the older image gets its text indexes rebuilt and its collation refreshed during the update, about two minutes while the service is stopped. Do not re-run the quickstart to update: it refuses to move an existing database to another image. On Helm, a post-upgrade check fails the upgrade until the rebuild is done; the chart README says how.
 
 ### New features
 
 - **Backups run every day.** The installer and the updater add a daily backup that is checked before it is kept; `vornikctl doctor` warns when the newest is more than a day old.
 
+- **Connecting Vornik in claude.ai or chatgpt.com gives the assistant the plugins' know-how.** How to configure and troubleshoot Vornik, report a problem, check an install, delegate work and capture knowledge skills: the assistant finds these with `skill_search` and reads them with `skill_get`, no plugin needed. See [Knowledge skills](../features/knowledge-skills.md#built-in-skills).
+
 - **Opening your Vornik address in a browser goes to the sign-in page** instead of a password popup. Ollama-compatible clients that check the address with their key still get "Ollama is running", and connected apps are unchanged.
+
+- **Change a key's spending cap.** The console shows what each assistant key has spent against its cap and lets you change the cap without creating a new key; you also choose the cap when you create one.
+
+### Fixes
+
+- **Every assistant connected to Vornik gets the same, complete advice on when and how to hand it work.** Update the companion plugin (Claude Code 0.54.0, Codex 0.47.0, Cursor 0.4.0, OpenCode 0.3.0).
+
+- **Agents can run under Podman's `keep-id:uid=N,gid=M` user namespace.** The configuration no longer refuses it, and agents run as the user it names.
+
+- **An assistant that repeats the same request is stopped cheaply** instead of being sent a large result again each time until the task fails.
+
+- **A research task uses the web tool it has been given** instead of answering that it has no web access.
+
+- **The details you give a task reach the assistant doing the work.** A workflow can name the inputs it reads (such as a research topic), and they reach every step. The research workflow reads `topic` and `constraints`.
+
+- **Anyone who can sign in to the console can create a companion key.** Manage → Connect an assistant (`/ui/companion`) now serves every signed-in user, on every install, in a project they may use. Before, only a managed instance's owner could reach it, and nothing linked it. An unknown console address now shows a "not found" page instead of the dashboard.
+
+- **The setup page's memory step works right after you connect a model.** Test embedding and Save memory no longer wait for a page reload.
+
+- **`vornikctl doctor` finds an agent run-as user that makes every task fail.** On rootless Podman a `runtime.run_as_user` that does not match the daemon's user is now an error with its fix, and a config reload says when such a change needs a restart.
+
+- **Projects whose roles use the web scraper can reach it.** Where the scraper runs, installing or updating registers it, and new research and documentation projects can use its read-only tools. `vornikctl doctor` names projects that cannot reach a tool their roles name, and `vornikctl doctor --fix` connects them to the scraper.
+
+- **A project created from a template works, or is not created.** If the new project cannot be loaded, the console now removes it and says why, instead of showing a project whose configuration check is red.
 
 ## 2026.12.6 — Cifa
 

@@ -11,8 +11,16 @@
 
             {{if not .HasProject}}
             <div class="rounded-md border border-dark-700 bg-dark-800 px-3 py-3 text-sm text-gray-300">
+                {{if .Managed}}
                 This instance has no companion project: the Engineering template was not chosen at sign-up.
                 Choose it in the console to connect a coding assistant.
+                {{else if .IsAdmin}}
+                There is no project to create a key in yet. Create a companion project on the server, then reload this page:
+                <pre class="mt-2 rounded bg-dark-900 px-3 py-2 text-xs text-gray-100">vornikctl init project --template companion companion-&lt;name&gt;
+vornikctl config reload</pre>
+                {{else}}
+                You have no project to create a key in. Ask your operator for access to a project.
+                {{end}}
             </div>
             {{else}}
             <p class="text-sm text-gray-300">
@@ -22,7 +30,22 @@
 
             <ol class="list-decimal ml-5 space-y-3 text-sm text-gray-300">
                 <li>
+                    Choose the project the key works in: its memory, workflows and budget.
+                    <div class="mt-2">
+                        <label for="companion-project" class="text-xs text-gray-400">Project</label>
+                        <select id="companion-project" class="ml-2 rounded-md border border-control bg-dark-900/50 px-2 py-1 text-gray-100">
+                            {{range .Projects}}<option value="{{.ID}}"{{if .Selected}} selected{{end}}>{{.ID}}</option>
+                            {{end}}
+                        </select>
+                    </div>
+                </li>
+                <li>
                     Create a key for your companion. It is shown once, here, and never again.
+                    <div class="mt-2">
+                        <label for="companion-budget" class="text-xs text-gray-400">Spending cap (USD; leave empty for no cap)</label>
+                        <input id="companion-budget" type="number" min="0.01" step="0.01" value="25" class="ml-2 w-24 rounded-md border border-control bg-dark-900/50 px-2 py-1 text-gray-100">
+                        <p class="text-xs text-gray-400 mt-1">The key stops starting work when its tasks have cost this much. You can change it later in the list below.</p>
+                    </div>
                     <div class="mt-2">
                         <button id="companion-create" type="button" class="v-btn v-btn--primary">Create a companion key</button>
                     </div>
@@ -39,7 +62,7 @@ claude plugin install vornik-companion@vornik</pre>
                 </li>
                 <li>
                     When Claude Code enables the plugin it asks for two values. Give it this instance's address,
-                    <span class="font-mono text-gray-100">{{.VornikURL}}</span>, and the key from step 1.
+                    <span class="font-mono text-gray-100">{{.VornikURL}}</span>, and the key from step 2.
                     Claude Code keeps the key in your system's credential store, not in a file or your shell history.
                 </li>
             </ol>
@@ -69,7 +92,7 @@ claude plugin install vornik-companion@vornik</pre>
 
             <h2 class="text-base font-semibold text-gray-100 pt-2">Your companion keys</h2>
             <table class="w-full text-sm">
-                <thead><tr class="text-left text-xs text-gray-400"><th class="py-1">Name</th><th>Client</th><th>Can</th><th>Created</th><th>Last used</th><th></th></tr></thead>
+                <thead><tr class="text-left text-xs text-gray-400"><th class="py-1">Name</th><th>Client</th><th>Can</th><th>Spending</th><th>Created</th><th>Last used</th><th></th></tr></thead>
                 <tbody id="companion-keys"></tbody>
             </table>
 

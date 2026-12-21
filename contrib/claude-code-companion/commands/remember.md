@@ -124,7 +124,7 @@ body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
 # The plugin names itself: Cloudflare (error 1010) refuses Python's default
 # "Python-urllib" signature, which blocked every call behind it (GitHub #628).
 # Keep the version equal to plugin.json; scripts/user_agent_test.sh checks it.
-VORNIK_UA = "vornik-companion/0.52.3 (claude-code)"
+VORNIK_UA = "vornik-companion/0.54.0 (claude-code)"
 req = urllib.request.Request(
     url, data=json.dumps(body).encode("utf-8"),
     headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json",
@@ -134,6 +134,13 @@ try:
         raw = resp.read()
 except urllib.error.HTTPError as e:
     print(f"error: daemon returned HTTP {e.code}")
+    try:  # the fix for a rejected key, shared by the commands (#1198)
+        import vornik_auth_hint
+        _hint = vornik_auth_hint.rejected(e.code)
+        if _hint:
+            print(_hint)
+    except ImportError:
+        pass
     print(f"  body: {e.read().decode('utf-8', errors='replace')[:500]}")
     sys.exit(1)
 except urllib.error.URLError as e:

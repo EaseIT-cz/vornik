@@ -431,3 +431,5 @@ func (m *uiMemAPIKeyRepo) DeleteRetired(_ context.Context, projectID, keyID stri
 	}
 	return persistence.ErrAPIKeyNotFound
 }
+
+func (*uiMemAPIKeyRepo) UpdateBudgetCap(context.Context, string, *float64) error { return nil }

@@ -44,12 +44,43 @@ func (r *Registry) SetProjectAutonomyEnabled(projectID string, enabled bool) err
 // patchProjectAutonomyEnabled finds the YAML file for projectID inside
 // configDir/projects/ and updates the autonomy.enabled field in place.
 func patchProjectAutonomyEnabled(configDir, projectID string, enabled bool) error {
+	path, data, err := findProjectFile(configDir, projectID)
+	if err != nil {
+		return err
+	}
+	patched, err := patchYAMLAutonomyEnabled(data, enabled)
+	if err != nil {
+		return fmt.Errorf("failed to patch %s: %w", path, err)
+	}
+	return writePatchedProject(path, patched)
+}
+
+// SubscribeProjectToMCPServer writes PatchProjectAddMCPSubscription to the
+// project's file (GitHub #1216). changed is false when the project already
+// names server; the caller reloads.
+func SubscribeProjectToMCPServer(configDir, projectID, server string, allowedTools []string) (bool, error) {
+	path, data, err := findProjectFile(configDir, projectID)
+	if err != nil {
+		return false, err
+	}
+	patched, changed, err := PatchProjectAddMCPSubscription(data, server, allowedTools)
+	if err != nil || !changed {
+		return false, err
+	}
+	if err := writePatchedProject(path, patched); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// findProjectFile returns the file under configDir/projects whose
+// projectId is projectID, and its bytes.
+func findProjectFile(configDir, projectID string) (string, []byte, error) {
 	projectsDir := filepath.Join(configDir, "projects")
 	entries, err := os.ReadDir(projectsDir)
 	if err != nil {
-		return fmt.Errorf("cannot read projects directory: %w", err)
+		return "", nil, fmt.Errorf("cannot read projects directory: %w", err)
 	}
-
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
@@ -58,43 +89,38 @@ func patchProjectAutonomyEnabled(configDir, projectID string, enabled bool) erro
 		if !strings.HasSuffix(name, ".yaml") && !strings.HasSuffix(name, ".yml") {
 			continue
 		}
-
 		path := filepath.Join(projectsDir, name)
 		data, err := os.ReadFile(path)
 		if err != nil {
 			continue
 		}
-
 		// Quick pre-check before full parse.
 		if !bytes.Contains(data, []byte(projectID)) {
 			continue
 		}
-
-		// Verify this is the right project.
 		var check struct {
 			ProjectID string `yaml:"projectId"`
 		}
 		if err := yaml.Unmarshal(data, &check); err != nil || check.ProjectID != projectID {
 			continue
 		}
-
-		patched, err := patchYAMLAutonomyEnabled(data, enabled)
-		if err != nil {
-			return fmt.Errorf("failed to patch %s: %w", path, err)
-		}
-		// Verify the output parses cleanly before overwriting the file.
-		var roundtrip struct {
-			ProjectID string `yaml:"projectId"`
-		}
-		if err := yaml.Unmarshal(patched, &roundtrip); err != nil {
-			return fmt.Errorf("patched YAML for %s failed round-trip validation (not written): %w", path, err)
-		}
-		// 0o600 — project YAML can carry LLM/MCP/webhook secrets;
-		// only the daemon needs read access.
-		return os.WriteFile(path, patched, 0o600)
+		return path, data, nil
 	}
+	return "", nil, fmt.Errorf("config file for project %q not found in %s", projectID, projectsDir)
+}
 
-	return fmt.Errorf("config file for project %q not found in %s", projectID, projectsDir)
+// writePatchedProject writes a patched project file after checking it still
+// parses as a project file.
+func writePatchedProject(path string, patched []byte) error {
+	var roundtrip struct {
+		ProjectID string `yaml:"projectId"`
+	}
+	if err := yaml.Unmarshal(patched, &roundtrip); err != nil {
+		return fmt.Errorf("patched YAML for %s failed round-trip validation (not written): %w", path, err)
+	}
+	// 0o600 — project YAML can carry LLM/MCP/webhook secrets;
+	// only the daemon needs read access.
+	return os.WriteFile(path, patched, 0o600)
 }
 
 // preserveBlockScalars walks a yaml.Node tree and explicitly marks multi-line
@@ -494,3 +520,65 @@ func SwarmRoleMaxTokens(data []byte) (map[string]int, error) {
 	}
 	return out, nil
 }
+
+// PatchProjectAddMCPSubscription returns a project file subscribed to the
+// daemon server by name, limited to allowedTools (GitHub #1216: the doctor's
+// mcp_role_unreachable --fix). An entry for server that exists is left as it
+// is, whatever it says (changed is false). allowedTools must not be empty: an
+// empty allowed_tools exposes every tool the server advertises.
+func PatchProjectAddMCPSubscription(data []byte, server string, allowedTools []string) ([]byte, bool, error) {
+	if len(allowedTools) == 0 {
+		return nil, false, fmt.Errorf("subscribe %s: no allowed tools given; an empty list exposes every tool", server)
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil, false, fmt.Errorf("failed to parse YAML: %w", err)
+	}
+	preserveBlockScalars(&doc)
+	if doc.Kind != yaml.DocumentNode || len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+		return nil, false, fmt.Errorf("expected mapping at YAML root")
+	}
+	root := doc.Content[0]
+	mcpNode := yamlMappingValue(root, "mcp")
+	if mcpNode == nil {
+		mcpNode = &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		root.Content = append(root.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: "mcp", Tag: "!!str"}, mcpNode)
+	}
+	if mcpNode.Kind != yaml.MappingNode {
+		return nil, false, fmt.Errorf("mcp is not a mapping")
+	}
+	servers := yamlMappingValue(mcpNode, "servers")
+	if servers == nil {
+		servers = &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+		mcpNode.Content = append(mcpNode.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: "servers", Tag: "!!str"}, servers)
+	}
+	if servers.Kind != yaml.SequenceNode {
+		return nil, false, fmt.Errorf("mcp.servers is not a list")
+	}
+	for _, item := range servers.Content {
+		if item.Kind == yaml.MappingNode {
+			if n := yamlMappingValue(item, "name"); n != nil && n.Value == server {
+				return data, false, nil
+			}
+		}
+	}
+	tools := &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", Style: yaml.FlowStyle}
+	for _, t := range allowedTools {
+		tools.Content = append(tools.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: t, Tag: "!!str"})
+	}
+	servers.Content = append(servers.Content, &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: []*yaml.Node{
+		{Kind: yaml.ScalarNode, Value: "name", Tag: "!!str"}, {Kind: yaml.ScalarNode, Value: server, Tag: "!!str"},
+		{Kind: yaml.ScalarNode, Value: "allowed_tools", Tag: "!!str"}, tools,
+	}})
+	out, err := marshalYAML(&doc, detectYAMLIndent(data))
+	if err != nil {
+		return nil, false, err
+	}
+	return out, true, nil
+}
+
+// ScraperReadOnlyTools are the bundled scraper's tools a project is
+// subscribed to by default (GitHub #1216, operator decision 2026-12-21):
+// reads only. web_screenshot takes a host path and web_submit writes forms.
+// The shipped templates render the same list; a test pins the two together.
+var ScraperReadOnlyTools = []string{"web_fetch", "web_search", "ical_events", "encode_image"}

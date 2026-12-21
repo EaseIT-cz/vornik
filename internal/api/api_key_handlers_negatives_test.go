@@ -376,3 +376,5 @@ func (*failingAPIKeyRepo) ListAttributable(context.Context) ([]*persistence.APIK
 func (*failingAPIKeyRepo) DeleteRetired(context.Context, string, string, time.Time) error {
 	return nil
 }
+
+func (*failingAPIKeyRepo) UpdateBudgetCap(context.Context, string, *float64) error { return nil }

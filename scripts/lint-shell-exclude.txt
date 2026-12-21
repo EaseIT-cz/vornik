@@ -55,6 +55,7 @@ images/vornik-agent/test-entrypoint-recovery-prereq.sh  # sources an excluded fi
 images/vornik-agent/test-entrypoint-response-format-tools.sh  # sources an excluded file
 images/vornik-agent/test-entrypoint-result-never-emptied.sh  # sources an excluded file
 images/vornik-agent/test-entrypoint-tool-result-hygiene.sh  # sources an excluded file
+images/vornik-agent/test-entrypoint-repeat-nudge.sh  # sources an excluded file
 scripts/config-deploy.sh  # sources an excluded file
 scripts/config-drift-check.sh  # sources an excluded file
 images/vornik-agent/test-entrypoint-memory-search-policy.sh  # sources an excluded file

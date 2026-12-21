@@ -1,0 +1,51 @@
+{{- if and .Values.postgres.enabled .Values.postgres.collationCheck.enabled -}}
+# After an upgrade, fail loudly when a database's recorded collation version
+# differs from the server's (GitHub #1194; postgres image pin design §2.5).
+# A new Postgres image with a newer glibc on an existing volume changes text
+# sort order; indexes on text return wrong results until rebuilt. This Job
+# only checks: the rebuild needs a stop that is the operator's to schedule
+# (README, "Changing the Postgres image").
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "vornik.postgresFullname" . }}-collation-check
+  labels: {{- include "vornik.postgresLabels" . | nindent 4 }}
+  annotations:
+    "helm.sh/hook": post-upgrade
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 2
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: collation-check
+          image: {{ include "vornik.postgresImage" . }}
+          imagePullPolicy: {{ .Values.postgres.image.pullPolicy }}
+          env:
+            - name: PGHOST
+              value: {{ include "vornik.postgresFullname" . }}
+            - name: PGPORT
+              value: {{ .Values.postgres.service.port | quote }}
+            - name: PGUSER
+              value: {{ .Values.postgres.auth.username | quote }}
+            - name: PGDATABASE
+              value: {{ .Values.postgres.auth.database | quote }}
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "vornik.secretName" . }}
+                  key: dbPassword
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              for i in $(seq 1 60); do pg_isready -q && break; sleep 5; done
+              bad=$(psql -AtXq -c "SELECT datname || ' (recorded ' || datcollversion || ', server ' || pg_database_collation_actual_version(oid) || ')' FROM pg_database WHERE datallowconn AND datcollversion IS DISTINCT FROM pg_database_collation_actual_version(oid)") || { echo "collation check could not query the server"; exit 1; }
+              if [ -n "$bad" ]; then
+                echo "COLLATION VERSION MISMATCH after the upgrade: text indexes may return wrong results until rebuilt."
+                echo "$bad"
+                echo "Fix: rebuild the indexes on the default collation in each database, then ALTER DATABASE <name> REFRESH COLLATION VERSION (README, 'Changing the Postgres image')."
+                exit 1
+              fi
+              echo "collation versions match the server"
+{{- end }}

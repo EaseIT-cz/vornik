@@ -41,6 +41,7 @@ import (
 	"vornik.io/vornik/internal/spawn"
 	"vornik.io/vornik/internal/storage"
 	"vornik.io/vornik/internal/telegram"
+	"vornik.io/vornik/internal/templates"
 	"vornik.io/vornik/internal/trading"
 )
 
@@ -513,6 +514,17 @@ func (c *Container) daemonMCPServers() []config.MCPServerConfig {
 	return c.Config.MCP.Servers
 }
 
+// templateDaemonFacts is what project templates render on (GitHub #1216):
+// read live, so a scraper registered by a reload counts at the next create.
+func (c *Container) templateDaemonFacts() templates.DaemonFacts {
+	for _, s := range c.daemonMCPServers() {
+		if s.Name == "scraper" {
+			return templates.DaemonFacts{Scraper: true}
+		}
+	}
+	return templates.DaemonFacts{}
+}
+
 // publishDaemonMCPURLs hands the daemon catalogue's URLs to the registry, so
 // a name-only `broker` subscription resolves to the broker the daemon dials
 // (trading-broker-design.md, amendment 2026-11-13). Called at start and on
@@ -585,16 +597,20 @@ func indexMCPServersByName(servers []config.MCPServerConfig) map[string]config.M
 // config.MCP.Servers and runs an initial refresh so the surface comes
 // up populated. Distinct from initMCP — the registry serves the
 // discovery API (/api/v1/mcp/servers, /ui/mcp) only; it never grants
-// tool access to projects. Empty / unset config block leaves
-// c.mcpRegistry nil so handlers return an empty catalog.
+// tool access to projects.
+//
+// It is built even with no servers configured (GitHub #1216). The API,
+// console, doctor and wizard take this pointer once, at boot, so a registry
+// built later by the first reload would reach none of them; the listing then
+// stayed empty until a restart.
 func (c *Container) initMCPRegistry() {
-	if len(c.daemonMCPServers()) == 0 {
-		c.Logger.Debug().Msg("MCP daemon-level registry: no servers configured")
-		return
-	}
 	servers := c.daemonMCPServerConfigs()
 	c.mcpRegistry = mcp.NewRegistry(servers, 0,
 		c.Logger.With().Str("component", "mcp-registry").Logger())
+	if len(servers) == 0 {
+		c.Logger.Debug().Msg("MCP daemon-level registry: no servers configured yet")
+		return
+	}
 
 	// Run the first refresh in a goroutine bounded by 30s so
 	// daemon startup isn't gated on a slow MCP server reaching out.
@@ -628,6 +644,13 @@ func (c *Container) refreshMCPRegistry() {
 		return
 	}
 	c.mcpRegistry.SetServers(servers)
+	if len(servers) == 0 {
+		// Nothing to probe. Since #1216 the registry exists from boot, so a
+		// reload with no daemon-wide servers reaches here; starting a probe
+		// goroutine for an empty list only adds work and a log line that
+		// races the reload's own (found by the batch gate's race lane).
+		return
+	}
 	// Re-probe off the reload path: RefreshAll dials every server, and the
 	// reloader holds a lock that in-flight tool calls also want.
 	go func() {

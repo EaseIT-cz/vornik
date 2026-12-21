@@ -56,19 +56,19 @@ func TestManage759_EachAudienceSeesItsCards(t *testing.T) {
 	srv := NewServer()
 
 	user := manageAs(t, srv, sessionReq(t, member754), false)
-	if got := strings.Join(manageKeys759(user), ","); got != "insights,my-account,projects,reminders" {
+	if got := strings.Join(manageKeys759(user), ","); got != "companion,insights,my-account,projects,reminders" { // #1212 adds companion
 		t.Errorf("project user sees %s", got)
 	}
 	owner := manageAs(t, srv, sessionReq(t, owner754), false)
-	if got := strings.Join(manageKeys759(owner), ","); got != "admin-agents,admin-keys,admin-skills,approvers,insights,my-account,projects,reminders" { // #789 adds agents and skills; #833 approvers
+	if got := strings.Join(manageKeys759(owner), ","); got != "admin-agents,admin-keys,admin-skills,approvers,companion,insights,my-account,projects,reminders" { // #789 adds agents and skills; #833 approvers
 		t.Errorf("owner sees %s", got)
 	}
 	if owner["admin-keys"] != "/ui/credentials" {
 		t.Errorf("the owner's Keys & access goes to %q, want /ui/credentials", owner["admin-keys"])
 	}
 	adminCards := manageAs(t, srv, withAdminUI(httptest.NewRequest(http.MethodGet, "/manage", nil)), false)
-	if len(adminCards) != 9 || adminCards["admin-keys"] != "/ui/admin/keys" || adminCards["approvers"] != "/ui/settings/approvers" {
-		t.Errorf("admin sees %v (want the nine non-trading cards, Keys at /ui/admin/keys; #833 approvers)", manageKeys759(adminCards))
+	if len(adminCards) != 10 || adminCards["admin-keys"] != "/ui/admin/keys" || adminCards["approvers"] != "/ui/settings/approvers" {
+		t.Errorf("admin sees %v (want the ten non-trading cards (#1212 adds companion), Keys at /ui/admin/keys; #833 approvers)", manageKeys759(adminCards))
 	}
 	if _, ok := manageAs(t, srv, withAdminUI(httptest.NewRequest(http.MethodGet, "/manage", nil)), true)["trading"]; !ok {
 		t.Error("with the trading capability on, the admin sees Trading")

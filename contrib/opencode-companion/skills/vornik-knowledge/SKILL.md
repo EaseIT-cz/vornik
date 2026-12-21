@@ -11,8 +11,8 @@ description: |
 
 A vornik **knowledge skill** is instructional know-how (a SKILL.md-style
 procedure) stored on the vornik daemon. Once an operator approves it, it is
-served to vornik swarm roles AND every companion client — write it once in
-opencode, and it's available everywhere.
+served to vornik swarm roles AND every companion client — write it once, and it's
+available everywhere.
 
 This is NOT the same as:
 - **`SWARM-SKILL.md` capability skills** (workflow + roles you install) — those
@@ -63,7 +63,7 @@ its body and apply it rather than reinventing it.
 
 ## Repo scope
 
-The digest carries no repo scope, so — as with the memory tools — you MUST
+No session-start hook injects a scope here, so — as with the memory tools — you MUST
 resolve `repo_scope` yourself and pass it on every skill call, or rely on the
 key's default scope. Derive the canonical `<host>/<path>` token from
 `git config --get remote.origin.url` (strip `.git`, scheme, and any leading

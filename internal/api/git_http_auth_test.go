@@ -279,3 +279,5 @@ func (fakeKeyRepo) ListAttributable(context.Context) ([]*persistence.APIKey, err
 }
 
 func (fakeKeyRepo) DeleteRetired(context.Context, string, string, time.Time) error { return nil }
+
+func (fakeKeyRepo) UpdateBudgetCap(context.Context, string, *float64) error { return nil }

@@ -40,6 +40,7 @@ func WorkflowSchema() AssetSchema {
 					{Path: "maxIterations", Label: "Max iterations", Kind: KindInt, Default: "20", Help: "Global cap on step transitions per execution."},
 					{Path: "maxWallClock", Label: "Max wall-clock", Kind: KindDuration, Help: `Hard ceiling on one execution (e.g. "30m", "1h"). Empty = no cap.`},
 					{Path: "cleanup_artifacts", Label: "Cleanup artifacts", Kind: KindStringList, Help: "Workspace-relative paths the executor deletes before the entrypoint runs."},
+					{Path: "context_inputs", Label: "Context inputs", Kind: KindStringList, Help: "Task context keys (such as a REST caller's --context-json) that reach this workflow's agents as a 'Task inputs' block in every step's prompt. Undeclared keys reach no agent; system keys such as prompt, args and repo_scope are refused."},
 				},
 			},
 			{

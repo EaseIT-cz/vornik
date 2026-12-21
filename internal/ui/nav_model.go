@@ -109,6 +109,8 @@ func navModel() []navAreaDef {
 			// The overview of Manage (#759, design §17.2 M1).
 			{Key: "manage-overview", Label: "Overview", Href: "/ui/manage", Icon: "navIconManage"},
 			{Key: "projects", Label: "Projects", Href: "/ui/projects", Icon: "navIconProjects"},
+			// Every signed-in user creates their assistant's key here (#1212).
+			{Key: "companion", Label: "Connect an assistant", Href: "/ui/companion", Icon: "navIconPlug"},
 			{Key: "integrations", Label: "Integrations", Href: "/ui/integrations", Icon: "navIconIntegrations", AdminOnly: true},
 			{Key: "admin-keys", Label: "Keys & access", Href: "/ui/admin/keys", Icon: "navIconKey", AdminOnly: true, OwnerHref: "/ui/credentials"},
 			{Key: "admin-agents", Label: "Coding agents", Href: "/ui/admin/agents", Icon: "navIconRobot", AdminOnly: true, OwnerHref: "/ui/admin/agents"},

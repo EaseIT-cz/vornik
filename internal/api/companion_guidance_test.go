@@ -57,7 +57,10 @@ func TestCompanionGuidance_InitializeByKeyKind(t *testing.T) {
 	plainRaw, _ := seedCompanionKey(t, keyRepo, "memory-acme", nil)
 	brokerRaw, _ := seedCompanionKey(t, keyRepo, "broker-acme", nil)
 
-	require.Equal(t, CompanionGuidance(), instructions(plainRaw), "a delegating companion key")
-	require.Equal(t, CompanionGuidance(), instructions(memRaw), "a memory-only key")
+	// Since §12.2 (GitHub #1198) the companion text is followed by the
+	// built-in skill index.
+	want := CompanionGuidance() + "\n\n" + builtinSkillIndex(false)
+	require.Equal(t, want, instructions(plainRaw), "a delegating companion key")
+	require.Equal(t, want, instructions(memRaw), "a memory-only key")
 	require.Empty(t, instructions(brokerRaw), "a broker-project key")
 }

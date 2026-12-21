@@ -274,6 +274,7 @@ func buildProjectWizard(c *Container) *projectwizard.Wizard { //nolint:funlen //
 	}
 	if templatesDir != "" {
 		if cat, err := templates.Load(templatesDir); err == nil {
+			cat.SetDaemonFacts(c.templateDaemonFacts)
 			priors = projectwizard.BuildPriors(cat)
 			// Same catalog anchors the commit path: a wizard project is
 			// materialised from the matched template exactly like a

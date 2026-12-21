@@ -46,13 +46,13 @@ var companionBundles = map[string]bundleBaseline{
 		manifest:        "../../contrib/claude-code-companion/.claude-plugin/plugin.json",
 		baselineVersion: "0.21.0",
 		skill:           "../../contrib/claude-code-companion/skills/delegate/SKILL.md",
-		skillSHA256:     "2d4edda727385ed38ddad7b1b147d343e97a9ec0a6b99774a1680a0f1c9cc021",
+		skillSHA256:     "4c483d67ab7f48f17aff061d4a1dab0ef41b5fa68f45a02dd7fe9851b4e37b80",
 	},
 	"codex": {
 		manifest:        "../../contrib/codex-companion/.codex-plugin/plugin.json",
 		baselineVersion: "0.18.0+codex.20260904",
 		skill:           "../../contrib/codex-companion/skills/delegate/SKILL.md",
-		skillSHA256:     "01932e01649a63c021bf7f192f3d8e12e9d39cc21cc28e5105789ccf0b3a2cc8",
+		skillSHA256:     "989b1c9014999cfeb711643743ebe30d2a98eb789e680f24ea810bc8bfc6d8f5",
 	},
 	// HARNESS PARITY (operator, 2026-10-08; LLD 21 §D2, D6): the Hermes bundle
 	// is version-checked like the other two. Its pinned skill is the broker
@@ -62,7 +62,7 @@ var companionBundles = map[string]bundleBaseline{
 		manifest:        "../../contrib/cursor-companion/.cursor-plugin/plugin.json",
 		baselineVersion: "0.0.0", // new bundle; 0.1.0 is its first release
 		skill:           "../../contrib/cursor-companion/skills/delegate/SKILL.md",
-		skillSHA256:     "c314634f562304ea6003f70b42e6a4263e8d6d4566b94360b12f422d137dac5d",
+		skillSHA256:     "b732f22f7a46e7a52e776aa55e8742c885d132e877b609360efde5ebc7416b00",
 	},
 	// GitHub #841, LLD 29 B8: the opencode bundle; its version is the
 	// plugin's VERSION constant.
@@ -70,7 +70,7 @@ var companionBundles = map[string]bundleBaseline{
 		manifest:        "../../contrib/opencode-companion/plugin/vornik-companion.js",
 		baselineVersion: "0.0.0", // new bundle; 0.1.0 is its first release
 		skill:           "../../contrib/opencode-companion/skills/vornik-delegate/SKILL.md",
-		skillSHA256:     "05ba73208bbfd38d92eac87d6e49ab2e419bb603ed02d3013ca77c1af2a04948",
+		skillSHA256:     "9752f3eb16c13c57beccfee334df4b79e1645b0caabad3c749317710af34dd0d",
 	},
 	"hermes": {
 		manifest:        "../../contrib/hermes-companion/plugin.yaml",

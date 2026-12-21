@@ -3,7 +3,7 @@ sources:
     - path: internal/runtime/container.go
       sha256: 8a77ed690d086af95ab0d3c3f49b76abf32d12c4bcc4e1bc03a067628b92bb9b
     - path: internal/runtime/manager.go
-      sha256: 123dc3a415cf16cb60b254832612cb1709b7672993cfd42cfbbfd29affba2aeb
+      sha256: 68a213801cca0004039be7281187ba0124b82d208cb8037400fd40aaa6e20a79
 ---
 # Zero-egress / local-first execution
 

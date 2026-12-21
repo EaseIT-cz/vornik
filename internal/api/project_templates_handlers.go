@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+	"vornik.io/vornik/internal/config"
 	"vornik.io/vornik/internal/modelcheck"
 	"vornik.io/vornik/internal/telemetryclient"
 	"vornik.io/vornik/internal/templates"
@@ -170,6 +171,9 @@ type createProjectFromTemplateRequest struct {
 type createProjectFromTemplateResponse struct {
 	Slug         string   `json:"slug"`
 	FilesWritten []string `json:"filesWritten"`
+	// Pending names a blocked activation: the project is written and
+	// activates when the block clears (GitHub #1215).
+	Pending string `json:"pending,omitempty"`
 }
 
 // CreateProjectFromTemplate handles
@@ -304,15 +308,21 @@ func (s *Server) CreateProjectFromTemplate(w http.ResponseWriter, r *http.Reques
 	// Register the new project in-memory now so a follow-on navigation
 	// to /ui/projects/{id} resolves immediately rather than racing the
 	// async file-watcher (the 2026-05-30 "created project not picked up
-	// until restart" bug). Best-effort: files are already written, so a
-	// reload failure leaves the watcher fallback intact.
+	// until restart" bug), and leave a project that resolves, or none
+	// (GitHub #1215; registry design §13).
+	pending := ""
 	if s.reloadHook != nil {
-		_ = s.reloadHook()
+		var refused bool
+		pending, refused = s.settleCreatedProject(w, lastValue(multi["projectId"]), written)
+		if refused {
+			return
+		}
 	}
 
 	respondJSON(w, http.StatusCreated, createProjectFromTemplateResponse{
 		Slug:         req.Slug,
 		FilesWritten: written,
+		Pending:      pending,
 	})
 
 	// The catalog lookup above proves this is a built-in template. Emission is
@@ -388,4 +398,29 @@ func (s *Server) checkTemplateModels(ctx context.Context, rendered map[string]st
 		}
 	}
 	return ""
+}
+
+// settleCreatedProject is registry design §13 for the API: templates.Settle
+// decides; this maps a blocked activation to pending and a refusal to 422.
+func (s *Server) settleCreatedProject(w http.ResponseWriter, projectID string, written []string) (pending string, refused bool) {
+	reload := func() (string, error) {
+		err := s.reloadHook()
+		var blocked *config.ActivationBlockedError
+		if errors.As(err, &blocked) {
+			return blocked.Error(), nil
+		}
+		return "", err
+	}
+	var resolve func(string) error
+	if s.projectRegistry != nil {
+		resolve = func(id string) error { _, _, _, err := s.projectRegistry.ResolveProjectConfig(id); return err }
+	}
+	st := templates.Settle(s.configsDir, projectID, written, reload, resolve)
+	if st.Refused() {
+		// The CLI hint is the API's alone; the console's form does not
+		// advise a terminal (code review 03d9 M3).
+		respondError(w, http.StatusUnprocessableEntity, st.Code, st.Message+" (vornikctl config reload-status lists the reload's warnings)")
+		return "", true
+	}
+	return st.Pending, false
 }

@@ -35,6 +35,18 @@ HOOK_SESSION="$(printf '%s' "$HOOK_INPUT" | jq -r '.session_id // empty' 2>/dev/
 # decides whether it is passed on to the slash commands below.
 URL_FROM_OPTION=0
 TOKEN_FROM_OPTION=0
+# GitHub #1198 (field report 2026-12-21): a VORNIK_URL or
+# VORNIK_COMPANION_TOKEN left in a shell profile overrides the plugin options
+# the user saved in /plugin, for this hook and for the plugin's MCP entry
+# (.mcp.json: ${VORNIK_URL:-${user_config.vornik_url}}), silently. Say so.
+# The key's value is never printed.
+ENV_OVERRIDE_NOTE=""
+if [[ -n "${VORNIK_URL:-}" && -n "${CLAUDE_PLUGIN_OPTION_VORNIK_URL:-}" && "${VORNIK_URL%/}" != "${CLAUDE_PLUGIN_OPTION_VORNIK_URL%/}" ]]; then
+  ENV_OVERRIDE_NOTE="VORNIK_URL in the environment (${VORNIK_URL}) overrides the plugin's Vornik URL option (${CLAUDE_PLUGIN_OPTION_VORNIK_URL})."
+fi
+if [[ -n "${VORNIK_COMPANION_TOKEN:-}" && -n "${CLAUDE_PLUGIN_OPTION_COMPANION_TOKEN:-}" && "${VORNIK_COMPANION_TOKEN}" != "${CLAUDE_PLUGIN_OPTION_COMPANION_TOKEN}" ]]; then
+  ENV_OVERRIDE_NOTE="${ENV_OVERRIDE_NOTE:+$ENV_OVERRIDE_NOTE }VORNIK_COMPANION_TOKEN in the environment overrides the plugin's Companion key option (a different key)."
+fi
 if [[ -z "${VORNIK_URL:-}" && -n "${CLAUDE_PLUGIN_OPTION_VORNIK_URL:-}" ]]; then
   VORNIK_URL="$CLAUDE_PLUGIN_OPTION_VORNIK_URL"
   URL_FROM_OPTION=1
@@ -144,8 +156,15 @@ if [[ $VORNIK_HOOK_REFRESH -eq 0 && -n "${CLAUDE_ENV_FILE:-}" ]]; then
 fi
 
 # Degrade gracefully when the plugin isn't fully configured. A sign-in that
-# cannot be used says why, once, in the session's context.
-if [[ -z "$TOKEN" ]]; then
+# cannot be used says why, once, in the session's context. With no token and
+# no sign-in (GitHub #1198; §12.2 item 4) the plugin may sit beside a
+# provider's Vornik connector. The static directives are still printed. The
+# hook's only daemon calls, the hints launch and the digest fetch below, are
+# skipped.
+NO_TOKEN=0
+if [[ -z "$TOKEN" && -z "$SIGNIN_REASON" ]]; then
+  NO_TOKEN=1
+elif [[ -z "$TOKEN" ]]; then
   if [[ -n "$SIGNIN_REASON" ]]; then
     jq -n --arg ctx "## vornik-companion: Vornik sign-in not usable
 
@@ -161,7 +180,7 @@ fi
 # with no descriptor on this hook's output, so it neither delays the digest
 # nor writes into the JSON the client parses. Only under Claude Code's plugin
 # data directory, and only on a new session, not after a compaction.
-if [[ -n "${CLAUDE_PLUGIN_DATA:-}" && -n "$HOOK_SESSION" && $VORNIK_HOOK_REFRESH -eq 0 && -f "$(dirname "${BASH_SOURCE[0]}")/hints.sh" ]]; then
+if [[ $NO_TOKEN -eq 0 && -n "${CLAUDE_PLUGIN_DATA:-}" && -n "$HOOK_SESSION" && $VORNIK_HOOK_REFRESH -eq 0 && -f "$(dirname "${BASH_SOURCE[0]}")/hints.sh" ]]; then
   # The mode, not the token: hints.sh resolves its own (review c67b F7).
   VORNIK_URL="$VORNIK_URL" VORNIK_COMPANION_AUTH="$AUTH_MODE" VORNIK_COMPANION_TOKEN="$([[ "$AUTH_MODE" == signin ]] || printf '%s' "$TOKEN")" \
     bash "$(dirname "${BASH_SOURCE[0]}")/hints.sh" session "$HOOK_SESSION" </dev/null >/dev/null 2>&1 &
@@ -240,7 +259,7 @@ MCP_URL="$VORNIK_URL/api/v1/mcp/companion"
 # client by its signature (error 1010), which blocked every /upload (GitHub
 # #628). Keep the version equal to plugin.json; scripts/user_agent_test.sh
 # checks it.
-VORNIK_UA="vornik-companion/0.52.3 (claude-code)"
+VORNIK_UA="vornik-companion/0.54.0 (claude-code)"
 
 # build_digest emits the digest's markdown to stdout. Wrapped in a
 # function so the caller can capture it once at the end and emit the
@@ -271,15 +290,29 @@ EOF
 
   # 5s connect timeout, 10s total. If the daemon is slow, drop the
   # digest — Claude Code is already waiting on us.
-  local response
+  local response status
   response=$(curl -sS \
     -A "$VORNIK_UA" \
     --connect-timeout 5 \
     --max-time 10 \
+    -w '\n__HTTP__%{http_code}' \
     -H "Content-Type: application/json" \
     -H @<(printf 'Authorization: Bearer %s\n' "$TOKEN") \
     -X POST "$MCP_URL" \
     -d "$payload" 2>/dev/null) || return 0
+  status="${response##*__HTTP__}"
+  response="${response%__HTTP__*}"
+  # GitHub #1198: a key the daemon rejects is said once, with the fix, instead
+  # of a silent empty digest (the agent otherwise learns it from a failed call).
+  if [[ "$status" == "401" || "$status" == "403" ]]; then
+    printf '## vornik-companion: the companion key was rejected (HTTP %s)\n\n' "$status"
+    printf 'Vornik at %s does not accept this session'"'"'s companion key, so the plugin'"'"'s tools, its MCP server and its slash commands (/upload, /rag-ingest, /remember) cannot reach it. Vornik'"'"'s tools still come from a provider connector (claude.ai, chatgpt.com) if one is configured; never paste file content through your own output to work around this.\n\n' "$VORNIK_URL"
+    # shellcheck disable=SC2016 # the backticks are literal markdown for the model
+    printf 'Fix, then start a new session: run `vornikctl companion login` and set the plugin option Sign-in method to signin, or create a key at %s/ui/companion (Manage, Connect an assistant) and save it in /plugin.' "${VORNIK_URL%/}"
+    [[ -n "$ENV_OVERRIDE_NOTE" ]] && printf ' %s Remove those lines from your shell profile (for example ~/.bashrc), or the saved options stay unused.' "$ENV_OVERRIDE_NOTE"
+    printf '\n'
+    return 0
+  fi
 
   # Pull the tool's structured text out of the JSON-RPC envelope.
   # tools/call returns { result: { content: [{ type: "text", text: "..." }] } }
@@ -453,6 +486,10 @@ The standing directives below survived the compaction only because this hook
 re-planted them. The delegation digest is deliberately NOT reprinted — it is a
 point-in-time list you have most likely already acted on, and reprinting it
 would spend the context the compaction just freed. Use \`/peek\` if you need it."
+elif [[ $NO_TOKEN -eq 1 ]]; then
+  DIGEST="## vornik-companion: no companion token
+
+no companion token is set; Vornik's tools come from a provider connector if one is configured."
 else
   DIGEST=$(build_digest)
 fi
@@ -566,6 +603,10 @@ emit_guidance_directive() {
 }
 GUIDANCE_DIRECTIVE=$(emit_guidance_directive)
 DIGEST=$(printf '%s\n%s' "$DIGEST" "$GUIDANCE_DIRECTIVE")
+# An environment override that did not already show in a rejected-key notice.
+if [[ -n "$ENV_OVERRIDE_NOTE" && "$DIGEST" != *"was rejected (HTTP"* ]]; then
+  DIGEST=$(printf '%s\n\n## vornik-companion: your environment overrides the plugin options\n\n%s The environment wins for this plugin, its MCP server and its commands. Remove those lines from your shell profile (for example ~/.bashrc) to use the saved options, then start a new session.\n' "$DIGEST" "$ENV_OVERRIDE_NOTE")
+fi
 if [[ -n "$MCP_SIGNIN_NOTE" ]]; then
   DIGEST=$(printf '%s\n\n## vornik-companion: set VORNIK_COMPANION_AUTH=signin for the MCP tools\n\n%s\n' "$DIGEST" "$MCP_SIGNIN_NOTE")
 fi

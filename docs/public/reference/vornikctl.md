@@ -1225,6 +1225,27 @@ vornikctl config keys [flags]
 | `--json` | `false` | JSON output instead of the table |
 | `--since` |  | Only keys introduced after this release (e.g. 2026.9.4) |
 
+## vornikctl config mcp-server-ensure
+
+Add a daemon-wide MCP server to config.yaml unless one with that name exists
+
+Add a daemon-wide MCP server entry (mcp.servers) to config.yaml when no
+entry with the same name exists. An existing entry is left exactly as it is.
+The daemon reads the change at its next reload or restart. A project still
+reaches the server only through its own mcp.servers subscription.
+
+```
+vornikctl config mcp-server-ensure [flags]
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--config` |  | config.yaml to edit (default: the one the daemon reads) |
+| `--name` |  | server name |
+| `--timeout-seconds` | `0` | per-request timeout (0: the daemon's default) |
+| `--transport` |  | transport: sse, http or stdio |
+| `--url` |  | server URL |
+
 ## vornikctl config reload
 
 Trigger a configuration reload
@@ -2160,6 +2181,11 @@ To flip git-push access on a key use one of the mutually exclusive flags:
   --allow-push              grant git-push access over HTTPS
   --disallow-push           revoke git-push access
 
+To change a key's lifetime spending cap:
+
+  --budget-usd N            set the cap to N USD (above 0)
+  --no-budget-cap           clear the cap
+
 Add / remove modes fetch the current list, mutate, and PUT the
 result — last writer wins on concurrent edits. Set mode is the
 raw PUT.
@@ -2176,6 +2202,8 @@ Examples:
   vornikctl key update -p my-project --set-workflows='' <keyID>   # = every project workflow
   vornikctl key update -p my-project --allow-push <keyID>
   vornikctl key update -p my-project --disallow-push <keyID>
+  vornikctl key update -p my-project --budget-usd=40 <keyID>
+  vornikctl key update -p my-project --no-budget-cap <keyID>
 
 ```
 vornikctl key update <keyID> [flags]
@@ -2185,8 +2213,10 @@ vornikctl key update <keyID> [flags]
 |---|---|---|
 | `--add-workflow` | `[]` | Workflow ID(s) to append to allowed_workflows. Repeatable / comma-separated. |
 | `--allow-push` | `false` | Grant git-push access over HTTPS to this key. |
+| `--budget-usd` | `0` | Set the key's lifetime spending cap in USD (above 0); the key's spend is counted as delegate's budget check counts it |
 | `--disallow-push` | `false` | Revoke git-push access over HTTPS from this key. |
 | `--json` | `false` | Emit JSON instead of human text |
+| `--no-budget-cap` | `false` | Clear the key's spending cap |
 | `--remove-workflow` | `[]` | Workflow ID(s) to drop from allowed_workflows. Repeatable / comma-separated. |
 | `--set-workflows` | `[]` | Workflow ID(s) replacing allowed_workflows. Empty value (--set-workflows='') clears the list = every project workflow. |
 | `-p`, `--project` |  | Project ID (required) |

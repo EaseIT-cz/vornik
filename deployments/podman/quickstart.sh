@@ -411,6 +411,23 @@ db_volume_absent() {
   return 0
 }
 
+# db_image_guard <compose_dir> — true when `compose up` may run on the
+# database (#1194; postgres image pin design §2.3): a fresh volume (initdb
+# runs under the pinned image), or an existing container, running or
+# stopped, already on the pinned image. False when an existing database
+# would be moved to another image: only vornik-update.sh does that, with the
+# collation rebuild a glibc change needs. VORNIK_DB_IMAGE_OK=1 overrides.
+db_image_guard() {
+  [ "${VORNIK_DB_IMAGE_OK:-0}" = 1 ] && return 0
+  db_volume_absent && return 0
+  # shellcheck disable=SC2016 # the ${...} is compose text to match, not an expansion
+  _pin="$(sed -n 's/^[[:space:]]*image:[[:space:]]*\${VORNIK_PG_IMAGE:-\([^}]*\)}.*/\1/p' "$1/deps.compose.yaml" | sed -n 1p)" # sed reads all its input: no SIGPIPE under pipefail
+  [ -n "$_pin" ] || return 0
+  _want="$(podman image inspect "$_pin" --format '{{.Id}}' 2>/dev/null)"
+  _have="$(podman inspect vornik-postgres --format '{{.Image}}' 2>/dev/null)"
+  [ -n "$_have" ] && [ -n "$_want" ] && [ "$_have" = "$_want" ]
+}
+
 # fresh_db_install <deps_env_path> — true only when nothing can already hold
 # the database password: the deps .env does not exist yet AND no
 # vornik-postgres-data volume exists (db_volume_absent).
@@ -933,6 +950,14 @@ seed_configs "$DIR" "$CONFIG_DIR"
 # ---------------------------------------------------------------------------
 cd "$DIR/deployments/podman"
 
+if ! db_image_guard "$DIR/deployments/podman"; then
+  die "An existing database (the vornik-postgres-data volume) is not on the image this release pins, or its container is gone.
+  The quickstart does not move a database to a new image: a newer glibc changes text sort order, and indexes must be rebuilt.
+  Run the updater instead: $DIR/deployments/podman/vornik-update.sh
+  If the vornik-postgres container is gone, start it on the image it was created with first:
+    (cd $DIR/deployments/podman && VORNIK_PG_IMAGE=<that image> ${compose[*]} -f deps.compose.yaml up -d)
+  If you know the volume was initialised on this release's image, set VORNIK_DB_IMAGE_OK=1."
+fi
 log "Starting PostgreSQL + pgvector..."
 VORNIK_HTTP_PORT="$HTTP_PORT" POSTGRES_PORT="$PG_PORT" \
   "${compose[@]}" -f deps.compose.yaml up -d
@@ -942,7 +967,15 @@ enable_podman_restart
 # scraper.compose.yaml is Enterprise-only (stripped from the CE tree).
 if [ -f scraper.compose.yaml ]; then
   log "Starting the scraper (Enterprise)..."
-  "${compose[@]}" -f scraper.compose.yaml up -d --build || warn "scraper failed to start — research-via-browser features will be unavailable."
+  if "${compose[@]}" -f scraper.compose.yaml up -d --build; then
+    # Register it daemon-wide (#1216), unless config.yaml already names a
+    # scraper: an operator's entry is never edited. Projects still subscribe.
+    "$BIN_DIR/vornikctl" config mcp-server-ensure --config "$CONFIG_DIR/config.yaml" \
+      --name scraper --transport sse --url "http://127.0.0.1:${SCRAPER_PORT:-8787}/sse" --timeout-seconds 90 \
+      || warn "could not register the scraper in $CONFIG_DIR/config.yaml; vornikctl doctor names the entry to add."
+  else
+    warn "scraper failed to start — research-via-browser features will be unavailable."
+  fi
 fi
 
 # ---------------------------------------------------------------------------

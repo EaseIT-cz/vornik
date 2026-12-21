@@ -14,6 +14,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"vornik.io/vornik/internal/agentuser"
 	"vornik.io/vornik/internal/datasubject"
 	"vornik.io/vornik/internal/integrations/dialguard"
 	"vornik.io/vornik/internal/persistence"
@@ -692,13 +693,12 @@ func (c *Config) Validate() error {
 		return err
 	}
 	if c.Runtime.UserNSMode != "" {
-		validUserNSModes := map[string]bool{
-			"host":    true,
-			"keep-id": true,
-			"private": true,
-		}
-		if !validUserNSModes[strings.ToLower(c.Runtime.UserNSMode)] {
-			return fmt.Errorf("invalid runtime userns_mode: %s", c.Runtime.UserNSMode)
+		// host, private, or keep-id with optional uid=/gid= (GitHub #1218,
+		// onboarding hardening design D8), case-insensitively: the runtime
+		// lowercases the value for podman.
+		mode := strings.ToLower(strings.TrimSpace(c.Runtime.UserNSMode))
+		if _, keepID := agentuser.ParseKeepID(mode); !keepID && mode != "host" && mode != "private" {
+			return fmt.Errorf("invalid runtime userns_mode: %s (want host, private, keep-id, or keep-id:uid=N,gid=M)", c.Runtime.UserNSMode)
 		}
 	}
 	if err := c.Node.Validate(); err != nil {

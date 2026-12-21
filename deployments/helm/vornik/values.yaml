@@ -350,9 +350,19 @@ serviceAccount:
 # -----------------------------------------------------------------------
 postgres:
   enabled: true
+  # A post-upgrade hook Job compares each database's recorded collation
+  # version with the server's and fails the upgrade on a mismatch (#1194).
+  collationCheck:
+    enabled: true
   image:
     repository: pgvector/pgvector
     tag: pg16
+    # Pinned by digest (GitHub #1194): Postgres 16.16, Debian 13, pgvector
+    # 1.0.0. When set it wins over tag, so a rescheduled pod never pulls a
+    # different image onto an existing volume. A new image on an existing
+    # volume needs a collation rebuild (README, "Changing the Postgres image");
+    # the post-upgrade check below fails the upgrade until it is done.
+    digest: sha256:e838cd233b5941791bc946b55c6bfc7daa2eaab344941e33345e734908a940d5
     pullPolicy: IfNotPresent
   # Database / user created by the postgres image on first boot.
   auth:

@@ -7,7 +7,7 @@ the stateful/auxiliary services run in containers:
 | Where | What | Purpose |
 |---|---|---|
 | host user service | `vornik` (`~/.local/bin/vornik`) | Daemon + UI + API |
-| container `vornik-postgres` | `pgvector/pgvector:pg16` | Database (with vector extension) |
+| container `vornik-postgres` | `pgvector/pgvector`, pinned by digest in `deps.compose.yaml` | Database (with vector extension); only `vornik-update.sh` moves it to a new image |
 | container `vornik-scraper` *(Enterprise)* | `localhost/vornik-scraper:latest` | Headless-browser MCP server |
 
 Agent containers are spawned on-demand by the daemon via your rootless

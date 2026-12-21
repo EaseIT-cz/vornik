@@ -342,6 +342,7 @@ var corpus = map[string]Entry{
 		HumanMessage: "The service couldn't start your task's agent. Contact your administrator — this is a server-side issue, not something you can fix.",
 		Cause:        "The container runtime (podman) failed to start the agent or returned a non-zero exit before the agent could write result.json.",
 		Suggestions: []string{
+			"If the container log says `contract mount unusable: cannot read /app/input/task.json (running as uid:gid N:N)`, the agent's uid cannot read the daemon's mounts. Under rootless Podman set `runtime.userns_mode: keep-id` with `runtime.run_as_user` empty (or the daemon's uid), then restart the daemon. `vornikctl doctor` agent_image_uid names this (GitHub #1217).",
 			"Check `vornikctl doctor` — podman_config surfaces rootless / userns issues that produce this class.",
 			"Confirm the agent image is pulled: `podman images | grep vornik-agent`.",
 			"Check `journalctl --user -u vornik | grep podman` for the runtime error around the failure timestamp.",

@@ -36,7 +36,8 @@ roles:
         - "grep"
         - "glob"
         - "memory_search"
-
+{{if .daemonScraper}}        - "mcp__scraper__web_fetch"
+{{end}}
   - name: "writer"
     modelTier: "complex"
     description: "Turns collected items into the report at artifacts/out/report.md."

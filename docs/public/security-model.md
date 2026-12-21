@@ -15,7 +15,7 @@ sources:
     - path: internal/sandboxtool/sandboxtool.go
       sha256: 5123c2cb3938ebc4a1548615df57b04569184ce350b2298e1b56eab92b3bd78c
     - path: internal/runtime/manager.go
-      sha256: 123dc3a415cf16cb60b254832612cb1709b7672993cfd42cfbbfd29affba2aeb
+      sha256: 68a213801cca0004039be7281187ba0124b82d208cb8037400fd40aaa6e20a79
     - path: internal/secrets/secrets.go
       sha256: 246c2bd3f1287f5a988ff9a39a655c518e1ea19cda62bf8431733a5596d2e503
     - path: internal/netguard/netguard.go

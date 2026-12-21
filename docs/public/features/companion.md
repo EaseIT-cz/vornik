@@ -5,9 +5,9 @@ sources:
     - path: internal/api/companion_mcp.go
       sha256: f74ad7a473af0312d52e1a03cca1dccc93ef3d42e6a248160de434b29276097f
     - path: contrib/claude-code-companion/.claude-plugin/plugin.json
-      sha256: 025116c5e34151baeb2270fe45190dd530c02f6ee67ba13357b5d55ef8b38575
+      sha256: 6f264135641a2713adb850ff5cac86ae55b902faf947d80958ffee3b930dd17c
     - path: contrib/codex-companion/.codex-plugin/plugin.json
-      sha256: 486e63e34f3e99cc895eaab7c42238013fa536e7e291665c62d382f105c9ef41
+      sha256: 8a4e61534cfc15bb85dad102478e7dd3b2f337be64f9dee08b9da31cfba5c5a8
 ---
 # Companion plugin
 
@@ -60,8 +60,8 @@ The companion exposes these MCP tools. Each refuses an argument it does not decl
 | `list` | list recent companion-created tasks for the project; an agent admin key may name another project of its own namespace with `project` (its slug or full id), or every project it can see with `project: "*"` (advertised as `companion-list-all-projects`). Each row carries its `task_type`. With `task_type`, `list` returns only this key's tasks with exactly that `task_type`, in any project and of any age (at most the newest 1000, with `truncated: true` when there are more), so an empty answer means no such task: give each run its own `task_type` to find it again after a lost answer (advertised as `companion-list-task-type`; not combined with `project`) |
 | `catalog` | show which workflows this key may delegate to, with cost estimates and whether each can reach the network |
 | `skill_propose` | propose a knowledge skill (instructional know-how) as a draft (needs `skill_write`) |
-| `skill_search` | find active/trusted knowledge skills by scope, domain, role (needs `skill_read`) |
-| `skill_get` | fetch one knowledge skill's full body (needs `skill_read`) |
+| `skill_search` | find the built-in skills, and with `skill_read` the project's active and trusted knowledge skills, by scope, domain, role |
+| `skill_get` | fetch one skill's full body: a built-in (`builtin:<name>`) with any key, a project skill with `skill_read` |
 | `skill_list` | enumerate knowledge skills by maturity for management (needs `skill_read`) |
 | `skill_approve` | promote a draft skill to active — the human gate (needs `skill_admin`) |
 | `skill_reject` | retire/revoke a knowledge skill (needs `skill_admin`) |
@@ -897,6 +897,22 @@ created through the REST API rather than `delegate`; the per-key row on
 [`/ui/spend`](../guides/observability.md#spend-per-api-key) is the same
 attribution, over a wider set of rows.
 
+**Change a key's spend cap without a new key.** At the cap, `delegate` is
+refused with `BUDGET_EXCEEDED`; raise the cap and the key works again. Anyone
+who may create companion keys in the project can change one; a key can never
+change its own.
+
+- Console: the companion page (Manage, then Connect an assistant) shows each
+  key's spend against its cap, with **Change cap**; the project's Keys page has
+  the same field. Leave it empty for no cap.
+- CLI: `vornikctl key update -p <project> --budget-usd 40 <keyID>`, or
+  `--no-budget-cap`.
+- API: `PUT /api/v1/projects/<project>/keys/<keyID>/budget` with
+  `{"budgetCapUsd": 40}`, or `null` for no cap.
+
+A cap below what the key has already spent stops it at once. Each change is
+recorded in the admin audit.
+
 On the **client** side, set the companion bearer token and install the plugin:
 
 ```bash
@@ -909,9 +925,10 @@ install it from the bundled plugin marketplace for a persistent setup.
 From plugin version 0.48.0 the environment variables are optional for Claude
 Code. When `VORNIK_URL` and `VORNIK_COMPANION_TOKEN` are unset, Claude Code
 asks for both when it enables the plugin, and keeps the key in your system's
-credential store. When set, the environment variables win. A hosted instance's
-**Connect your companion** page (`/ui/companion`) creates the key and shows
-these steps. oh-my-pi (omp) can install the same plugin; from version
+credential store. When set, the environment variables win. The console's
+**Connect your companion** page (`/ui/companion`, Manage → Connect an
+assistant) creates the key, in a project you may use, and shows these steps;
+on a server you run, `vornikctl companion grant` does the same. oh-my-pi (omp) can install the same plugin; from version
 0.50.14 it carries an entry omp can read, and in omp both `VORNIK_URL` and
 `VORNIK_COMPANION_TOKEN` must be set, since omp has no options dialog for
 the plugin. Once

@@ -77,6 +77,11 @@ var adminClassResolvers = map[string]int{
 	"internal/api/admin_class_auth.go": 3,
 	"internal/api/api.go":              2, // isAdminClassKey: both admin-key sources on one line
 	"internal/api/cpc_handlers.go":     1,
+	// GitHub #1212: the companion page reads the admin mark only to choose
+	// which no-project help text to show (vornikctl commands, or "ask your
+	// operator"); it gates nothing, and every mint goes through the
+	// per-project routes (operations-api design 7.2.3d).
+	"internal/ui/companion_page_587.go": 1,
 	// GitHub #582 P4: the rotation reads the presented key's admin class to
 	// decide its slot; the listener gate refuses admin keys on the public
 	// listener first, so it is reached on the operations listener only.

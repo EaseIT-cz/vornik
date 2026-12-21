@@ -43,5 +43,11 @@ permissions:
     - "glob"
     - "memory_search"
 
-firewall:
+{{if .daemonScraper}}mcp:
+  # The bundled scraper, read-only (#1216): the daemon registers it; this
+  # project's collecting role names it. Remove this block to opt out.
+  servers:
+    - name: "scraper"
+      allowed_tools: ["web_fetch", "web_search", "ical_events", "encode_image"]
+{{end}}firewall:
   mode: ""  # inherit daemon default

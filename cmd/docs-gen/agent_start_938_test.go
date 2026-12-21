@@ -349,9 +349,10 @@ func TestAgentsMD_AsksAboutAnExistingVornikBeforeInstalling_1207(t *testing.T) {
 }
 
 // #1212 (found at production, 2026-12-21: /ui/companion redirected the
-// operator to the dashboard): the connect section sent every user to the
-// console's companion page, which exists only on a managed instance, for
-// its owner. It must name both ways to a key, and tie the page to the owner.
+// operator to the dashboard): the connect section must name both ways to a
+// key. Since the console fix (operations-API design §7.2.3c), the page serves
+// anyone who can sign in to the console, so it is tied to signing in, not to
+// a managed instance's owner.
 func TestAgentsMD_ConnectNamesBothWaysToAKey_1212(t *testing.T) {
 	runbook := section(t, readRepoFile(t, "AGENTS.md"), "## Runbook A", "## ")
 	i := strings.Index(runbook, connectExistingHeading)
@@ -359,14 +360,14 @@ func TestAgentsMD_ConnectNamesBothWaysToAKey_1212(t *testing.T) {
 		t.Fatalf("Runbook A has no %q section", connectExistingHeading)
 	}
 	connect := runbook[i:]
-	for _, want := range []string{"/ui/companion", "owner", "vornikctl companion grant"} {
+	for _, want := range []string{"/ui/companion", "sign in", "vornikctl companion grant"} {
 		if !strings.Contains(connect, want) {
 			t.Errorf("the connect section does not name %q", want)
 		}
 	}
 	page := strings.Index(connect, "/ui/companion")
-	owner := strings.LastIndex(connect[:page], "owner")
-	if owner < 0 || page-owner > 200 {
-		t.Error("the connect section names /ui/companion without tying it to a managed instance's owner")
+	signIn := strings.LastIndex(connect[:page], "sign in")
+	if signIn < 0 || page-signIn > 200 {
+		t.Error("the connect section names /ui/companion without tying it to signing in to the console")
 	}
 }

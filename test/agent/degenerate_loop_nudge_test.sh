@@ -60,7 +60,7 @@ fi
 if grep -A 8 'repeat_count" -ge "\$DEGENERATE_NUDGE_AT' "$ENTRYPOINT" | grep -q 'last_tool_result'; then
     ok "the nudge returns the previous result alongside the warning"
 else
-    bad "the nudge must return last_tool_result — replacing a tool result with a bare warning loses information the model needs"
+    bad "the nudge must return last_tool_result, or a pointer to its spilled copy (design 09 §8.2b) — a bare warning loses information the model needs"
 fi
 
 # 5. last_tool_result is captured from a real execution.

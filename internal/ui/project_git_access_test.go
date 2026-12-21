@@ -468,3 +468,5 @@ func TestWithPublicBaseURL_StoresValue(t *testing.T) {
 func (*spyAPIKeyRepo) UpdateCapabilities(context.Context, string, persistence.APIKeyCapabilities) error {
 	return nil
 }
+
+func (*spyAPIKeyRepo) UpdateBudgetCap(context.Context, string, *float64) error { return nil }

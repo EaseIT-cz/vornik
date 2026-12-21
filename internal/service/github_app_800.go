@@ -721,6 +721,7 @@ func (c *Container) setupGitHubAppBindings() *githubRegisteredOpts {
 			dir = env
 		}
 		if loaded, err := templates.Load(dir); err == nil {
+			loaded.SetDaemonFacts(c.templateDaemonFacts)
 			cat = loaded
 		} else {
 			c.Logger.Warn().Err(err).Str("dir", dir).Msg("github app: template catalog load failed; review projects are not written")

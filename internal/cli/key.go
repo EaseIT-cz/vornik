@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"strconv"
@@ -113,6 +114,8 @@ var (
 	keyUpdateSetWorkflows    []string
 	keyUpdateAllowPush       bool
 	keyUpdateDisallowPush    bool
+	keyUpdateBudgetUSD       float64
+	keyUpdateNoBudgetCap     bool
 )
 
 var keyUpdateCmd = &cobra.Command{
@@ -132,6 +135,11 @@ To flip git-push access on a key use one of the mutually exclusive flags:
   --allow-push              grant git-push access over HTTPS
   --disallow-push           revoke git-push access
 
+To change a key's lifetime spending cap:
+
+  --budget-usd N            set the cap to N USD (above 0)
+  --no-budget-cap           clear the cap
+
 Add / remove modes fetch the current list, mutate, and PUT the
 result — last writer wins on concurrent edits. Set mode is the
 raw PUT.
@@ -147,7 +155,9 @@ Examples:
   vornikctl key update -p my-project --set-workflows=research-gather,rag-ingest <keyID>
   vornikctl key update -p my-project --set-workflows='' <keyID>   # = every project workflow
   vornikctl key update -p my-project --allow-push <keyID>
-  vornikctl key update -p my-project --disallow-push <keyID>`,
+  vornikctl key update -p my-project --disallow-push <keyID>
+  vornikctl key update -p my-project --budget-usd=40 <keyID>
+  vornikctl key update -p my-project --no-budget-cap <keyID>`,
 	Args: cobra.ExactArgs(1),
 	RunE: runKeyUpdate,
 }
@@ -187,6 +197,9 @@ func init() {
 		"Grant git-push access over HTTPS to this key.")
 	keyUpdateCmd.Flags().BoolVar(&keyUpdateDisallowPush, "disallow-push", false,
 		"Revoke git-push access over HTTPS from this key.")
+	keyUpdateCmd.Flags().Float64Var(&keyUpdateBudgetUSD, "budget-usd", 0,
+		"Set the key's lifetime spending cap in USD (above 0); the key's spend is counted as delegate's budget check counts it")
+	keyUpdateCmd.Flags().BoolVar(&keyUpdateNoBudgetCap, "no-budget-cap", false, "Clear the key's spending cap")
 	keyUpdateCmd.Flags().BoolVar(&keyJSONFlag, "json", false, "Emit JSON instead of human text")
 	_ = keyUpdateCmd.MarkFlagRequired("project")
 
@@ -466,6 +479,14 @@ func runKeyUpdate(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("--allow-push/--disallow-push cannot be combined with workflow flags; run separate `key update` commands")
 	}
 
+	budgetMode := keyUpdateBudgetUSD != 0 || keyUpdateNoBudgetCap
+	if budgetMode {
+		if pushMode || addFlag || removeFlag || setFlag {
+			return fmt.Errorf("--budget-usd/--no-budget-cap cannot be combined with other update flags; run separate `key update` commands")
+		}
+		return runKeyUpdateBudgetCap(keyID)
+	}
+
 	if pushMode {
 		// Push-capability update path: one PUT to the allow-push endpoint.
 		allow := allowPushFlag
@@ -648,4 +669,51 @@ func parseExpiry(in string) (time.Time, error) {
 	default:
 		return time.Time{}, fmt.Errorf("unrecognised unit %q (use d/m/y or RFC3339)", string(unit))
 	}
+}
+
+// runKeyUpdateBudgetCap sets or clears a key's spending cap through
+// PUT .../keys/{kid}/budget (GitHub #1222; per-project API keys design,
+// amendment 2026-12-21).
+func runKeyUpdateBudgetCap(keyID string) error {
+	if keyUpdateBudgetUSD != 0 && keyUpdateNoBudgetCap {
+		return fmt.Errorf("--budget-usd and --no-budget-cap are mutually exclusive")
+	}
+	var capUSD any // nil clears the cap
+	if !keyUpdateNoBudgetCap {
+		if math.IsNaN(keyUpdateBudgetUSD) || math.IsInf(keyUpdateBudgetUSD, 0) || keyUpdateBudgetUSD <= 0 {
+			return fmt.Errorf("--budget-usd must be a finite amount above 0 (use --no-budget-cap to clear the cap)")
+		}
+		capUSD = keyUpdateBudgetUSD
+	}
+	resp, err := ClientFromEnv().Do(http.MethodPut,
+		fmt.Sprintf("/api/v1/projects/%s/keys/%s/budget", keyProject, keyID),
+		map[string]any{"budgetCapUsd": capUSD})
+	if err != nil {
+		return fmt.Errorf("update budget cap: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return ParseAPIError(resp)
+	}
+	var out struct {
+		ID             string   `json:"id"`
+		BudgetCapUSD   *float64 `json:"budgetCapUsd"`
+		BudgetSpentUSD *float64 `json:"budgetSpentUsd,omitempty"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return fmt.Errorf("decode: %w", err)
+	}
+	if keyJSONFlag {
+		return json.NewEncoder(os.Stdout).Encode(out)
+	}
+	capStr := "no cap"
+	if out.BudgetCapUSD != nil {
+		capStr = fmt.Sprintf("cap %.2f USD", *out.BudgetCapUSD)
+	}
+	spentStr := "spend unknown"
+	if out.BudgetSpentUSD != nil {
+		spentStr = fmt.Sprintf("spent %.2f USD", *out.BudgetSpentUSD)
+	}
+	fmt.Printf("Updated key %s: %s, %s\n", out.ID, capStr, spentStr)
+	return nil
 }

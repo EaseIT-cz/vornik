@@ -130,6 +130,16 @@ type DashboardDoctor struct {
 
 // Dashboard renders the overview.
 func (s *Server) Dashboard(w http.ResponseWriter, r *http.Request) {
+	// The mux sends every unregistered console path here. Only "/" is the
+	// dashboard; any other path is a 404 page (GitHub #1212; operations-API
+	// design §7.2.3c item 4), where it used to render the dashboard, or
+	// redirect a project user to the inbox.
+	switch r.URL.Path {
+	case "", "/", "/ui", "/ui/": // home, with or without the /ui prefix stripped
+	default:
+		http.NotFound(w, r)
+		return
+	}
 	// Fresh-install stays ahead of BOTH branches below (design
 	// outcome-inbox-design.md §5.7: "the fresh-install /ui/setup redirect
 	// stays ahead of both") — checked first so a not-yet-configured

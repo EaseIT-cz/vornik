@@ -46,6 +46,7 @@
 #   ./vornik-update.sh --no-recreate-sidecars  # rebuild images but leave the
 #                                              # scraper/broker containers on
 #                                              # the old ones (see below)
+#   ./vornik-update.sh --no-db-image      # leave the database on its current image (see UPDATING.md)
 #   ./vornik-update.sh --force            # rebuild+reinstall even if the checkout already matches
 #   ./vornik-update.sh --check            # only report current vs. available version, then exit
 #   ./vornik-update.sh --allow-downgrade  # explicitly permit an older ancestor of the installed build
@@ -174,6 +175,10 @@ REBUILD_IMAGES=1
 # C5). Recreating them is part of the update; --no-recreate-sidecars opts out
 # and says what is left stale.
 RECREATE_SIDECARS=1
+# The bundled Postgres moves to the image deps.compose.yaml pins, inside the
+# cutover, with the collation rebuild a glibc change needs (#1194,
+# pg-image-step.sh). --no-db-image leaves it on its current image.
+DB_IMAGE=1
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --ref)          TARGET_REF="${2:-}"; shift 2 ;;
@@ -189,6 +194,7 @@ while [[ $# -gt 0 ]]; do
     --ack-upgrade-requirements=*) ACK_REQUIREMENTS="${1#*=}"; shift ;;
     --no-rebuild-images) REBUILD_IMAGES=0; shift ;;
     --no-recreate-sidecars) RECREATE_SIDECARS=0; shift ;;
+    --no-db-image) DB_IMAGE=0; shift ;;
     # Retained so cron wrappers and timers carrying the old flag keep working.
     # It is now the default, so the flag is a no-op with a nudge.
     --rebuild-agent) REBUILD_AGENT_DEPRECATED=1; shift ;;
@@ -665,6 +671,27 @@ fi
 # ---------------------------------------------------------------------------
 log "Stopping $SERVICE"
 systemctl --user stop "$SERVICE"
+
+# The database image (#1194; postgres image pin design §2.2), with the daemon
+# stopped so nothing is connected while Postgres restarts. On a failure the
+# old daemon starts again on the unchanged binaries, and the update stops.
+# A target older than the pin (a rollback, or an upgrade to an older tag) has
+# no step script: that release does not manage the database image, so the
+# container is left as it is (design §2.2, amended 2026-12-21).
+if [[ "$DB_IMAGE" == 1 && ! -x "$REPO_DIR/deployments/podman/pg-image-step.sh" ]]; then
+  log "$TARGET_LABEL does not manage the database image (no pg-image-step.sh); the database container is left as it is"
+  DB_IMAGE=0
+fi
+if [[ "$DB_IMAGE" == 1 ]]; then
+  if ! VORNIK_PG_CONTAINER="$PG_CONTAINER" VORNIK_PG_USER="$PG_USER" \
+       "$REPO_DIR/deployments/podman/pg-image-step.sh" "$REPO_DIR/deployments/podman" "$BK"; then
+    warn "the database image step failed (its messages above say what to do); starting the old $SERVICE again"
+    systemctl --user start "$SERVICE" || warn "could not start $SERVICE; start it by hand"
+    die "database image step failed; nothing else was changed"
+  fi
+else
+  warn "--no-db-image: the database stays on its current image; vornikctl doctor reports a collation mismatch if one exists"
+fi
 log "Installing new binaries into $BIN_DIR"
 install -m 0755 "$REPO_DIR/.bin/vornik"    "$BIN_DIR/vornik"
 install -m 0755 "$REPO_DIR/.bin/vornikctl" "$BIN_DIR/vornikctl"
@@ -711,6 +738,17 @@ fail_cutover() {
   warn "  systemctl --user start $SERVICE"
   die "$2"
 }
+
+# The bundled scraper (#1216; control-plane hub design, amendment 2026-12-21):
+# an install whose target ships it and where it answers gets the daemon-wide
+# entry, unless config.yaml already names a scraper. Projects still subscribe.
+if [[ -f "$REPO_DIR/deployments/podman/scraper.compose.yaml" ]] \
+   && "$BIN_DIR/vornikctl" config mcp-server-ensure --help >/dev/null 2>&1 \
+   && curl -fsS -m 3 "http://127.0.0.1:${SCRAPER_PORT:-8787}/healthz" >/dev/null 2>&1; then
+  "$BIN_DIR/vornikctl" config mcp-server-ensure --config "$CONFIG" --name scraper --transport sse \
+    --url "http://127.0.0.1:${SCRAPER_PORT:-8787}/sse" --timeout-seconds 90 \
+    || warn "could not register the scraper in $CONFIG; vornikctl doctor names the entry to add"
+fi
 
 # Under Type=notify (#898) the start returns when the daemon sends READY=1, and
 # fails when it exits first or TimeoutStartSec passes. An older quickstart

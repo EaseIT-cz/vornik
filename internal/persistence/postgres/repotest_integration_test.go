@@ -629,6 +629,7 @@ func TestAPIKeyAttributable_PostgresContract(t *testing.T) {
 	repotest.RunAPIKeyAttributableSuite(t, NewAPIKeyRepository(db.DB))
 	repotest.RunAPIKeyDeleteRetiredSuite(t, NewAPIKeyRepository(db.DB))
 	repotest.RunAPIKeyRepoScopeSuite(t, NewAPIKeyRepository(db.DB))
+	repotest.RunAPIKeyBudgetCapSuite(t, NewAPIKeyRepository(db.DB))
 }
 
 func TestOperatorIdentityLinkRepository_PostgresContract(t *testing.T) {

@@ -60,7 +60,72 @@ func Resolve(runAsUser, userns string, rootless, imageUIDAgnostic bool, daemonUI
 	if !imageUIDAgnostic {
 		return "", ReasonUnlabelled
 	}
-	return strconv.Itoa(daemonUID) + ":" + strconv.Itoa(daemonGID), ReasonLabel
+	// The namespace's own mapping decides the pair (GitHub #1218, D8). Under
+	// keep-id:uid=N the daemon's host user is uid N inside. The daemon's bare
+	// uid is a subordinate uid there, and cannot read the contract mounts.
+	uid, gid := daemonUID, daemonGID
+	if o, ok := ParseKeepID(userns); ok {
+		uid, gid = o.Mapped(daemonUID, daemonGID)
+	}
+	return strconv.Itoa(uid) + ":" + strconv.Itoa(gid), ReasonLabel
+}
+
+// KeepIDOptions are the options of a keep-id user namespace: the container
+// uid and gid podman maps the daemon's host user to (nil: the daemon's own).
+type KeepIDOptions struct {
+	UID, GID *int
+}
+
+// Mapped is the uid:gid the daemon's host user appears as inside the
+// container (measured, onboarding hardening design D8).
+func (o KeepIDOptions) Mapped(daemonUID, daemonGID int) (int, int) {
+	uid, gid := daemonUID, daemonGID
+	if o.UID != nil {
+		uid = *o.UID
+	}
+	if o.GID != nil {
+		gid = *o.GID
+	}
+	return uid, gid
+}
+
+// ParseKeepID is the one grammar of a keep-id --userns value (GitHub #1218):
+// "keep-id", or "keep-id:" then comma-separated uid=<decimal> and
+// gid=<decimal>, each at most once, case-insensitive. Anything else (another
+// podman option such as size=, a repeated key, a non-number) is not ok. The
+// loader, Resolve and the doctor all read it here.
+func ParseKeepID(userns string) (KeepIDOptions, bool) {
+	u := strings.ToLower(strings.TrimSpace(userns))
+	if u == "keep-id" {
+		return KeepIDOptions{}, true
+	}
+	rest, found := strings.CutPrefix(u, "keep-id:")
+	if !found || rest == "" {
+		return KeepIDOptions{}, false
+	}
+	var o KeepIDOptions
+	for _, kv := range strings.Split(rest, ",") {
+		key, val, ok := strings.Cut(kv, "=")
+		if !ok {
+			return KeepIDOptions{}, false
+		}
+		n, err := strconv.ParseUint(val, 10, 32)
+		// 2^32-1 is the kernel's "no uid": podman takes it and the start then
+		// fails writing uid_map (measured, D8; code review 28e6 F1).
+		if err != nil || n == 1<<32-1 {
+			return KeepIDOptions{}, false
+		}
+		v := int(n)
+		switch {
+		case key == "uid" && o.UID == nil:
+			o.UID = &v
+		case key == "gid" && o.GID == nil:
+			o.GID = &v
+		default:
+			return KeepIDOptions{}, false
+		}
+	}
+	return o, true
 }
 
 // IsKeepID reports whether a --userns value is keep-id (including the

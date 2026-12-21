@@ -308,15 +308,34 @@ func (s *Server) ProjectsCreateFromTemplate(w http.ResponseWriter, r *http.Reque
 	// restarts. Mirrors every other config-write handler, which reload
 	// after persisting. A reload failure is surfaced but non-fatal: the
 	// files are on disk, so a later restart/reload still picks them up.
+	//
+	// GitHub #1215 (registry design §13): templates.Settle, shared with the
+	// API, leaves a project that resolves or none. A blocked or deferred
+	// activation (a warning) keeps the files, as before; a failed reload or an
+	// unresolved project removes them and says why.
 	data := s.buildProjectsNewData(r)
-	if res := s.applyConfigEdit("new project " + flat["projectId"]); res.Level == "error" {
+	reload := func() (string, error) {
+		switch res := s.applyConfigEdit("new project " + flat["projectId"]); res.Level {
+		case "error":
+			return "", errors.New(res.Message)
+		case "warning":
+			return res.Message, nil
+		default:
+			return "", nil
+		}
+	}
+	var resolve func(string) error
+	if s.projectReg != nil {
+		resolve = func(id string) error { _, _, _, err := s.projectReg.ResolveProjectConfig(id); return err }
+	}
+	if st := templates.Settle(s.configsDir, flat["projectId"], written, reload, resolve); st.Refused() {
 		data.SelectedSlug = slug
 		data.SelectedManifest = manifest
 		s.resolveDynamicOptions(&data)
 		data.FormValues = flat
 		data.FormValuesMulti = multi
-		data.Error = "Created " + strings.Join(written, ", ") + " but " + res.Message
-		w.WriteHeader(http.StatusConflict)
+		data.Error = "The project was not created: " + st.Message
+		w.WriteHeader(http.StatusUnprocessableEntity)
 		s.render(w, "projects_new_form.html", data)
 		return
 	}

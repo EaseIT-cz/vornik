@@ -319,3 +319,5 @@ func (*stubRateLimitAPIKeyRepo) ListAttributable(context.Context) ([]*persistenc
 func (*stubRateLimitAPIKeyRepo) DeleteRetired(context.Context, string, string, time.Time) error {
 	return nil
 }
+
+func (*stubRateLimitAPIKeyRepo) UpdateBudgetCap(context.Context, string, *float64) error { return nil }

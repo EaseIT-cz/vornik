@@ -164,8 +164,7 @@ var companionToolScope = func() map[string]toolScope {
 		"this key lacks memory_read; ask the operator for `vornikctl companion grant --memory-read`"}
 	memWrite := toolScope{func(k *persistence.APIKey) bool { return k.MemoryWrite },
 		"this key lacks memory_write; ask the operator for `vornikctl companion grant --memory-write`"}
-	skillRead := toolScope{func(k *persistence.APIKey) bool { return k.SkillRead },
-		"this key lacks skill_read; ask the operator for `vornikctl companion grant --skill-read`"}
+	skillRead := toolScope{func(k *persistence.APIKey) bool { return k.SkillRead }, errSkillReadText}
 	skillAdmin := func(refusal string) toolScope {
 		return toolScope{func(k *persistence.APIKey) bool { return k.SkillAdmin }, refusal}
 	}
@@ -173,7 +172,11 @@ var companionToolScope = func() map[string]toolScope {
 	return map[string]toolScope{
 		"recall": memRead, "recent_memory": memRead, "memory_list": memRead, "list_scopes": memRead,
 		"remember": memWrite, "memory_correct": memWrite,
-		"skill_search": skillRead, "skill_get": skillRead, "skill_list": skillRead,
+		// skill_search and skill_get need no scope: they serve the built-in
+		// skills to every key that reaches them, and check skill_read in the
+		// handler for project skills (GitHub #1198; companion RAG-first
+		// guidance design §12.2 item 1).
+		"skill_list": skillRead,
 		"skill_propose": {func(k *persistence.APIKey) bool { return k.SkillWrite },
 			"this key lacks skill_write; ask the operator for `vornikctl companion grant --skill-write`"},
 		"skill_approve": skillAdmin(approve), "skill_reject": skillAdmin(approve),
@@ -587,7 +590,13 @@ func (s *Server) keySpendOverCap(ctx context.Context, key *persistence.APIKey) (
 // chat-proxy calls are not counted). The one definition, read by the cap
 // check and by whoami (GitHub #1125).
 func (s *Server) keySpend(ctx context.Context, key *persistence.APIKey) (float64, error) {
-	return s.llmUsageRepo.SumCostByAPIKey(ctx, key.ID, time.Time{}, time.Time{})
+	return KeySpendUSD(ctx, s.llmUsageRepo, key)
+}
+
+// KeySpendUSD is keySpend for callers outside this package (the console's
+// Keys page, GitHub #1222), so the console shows the figure the gate counts.
+func KeySpendUSD(ctx context.Context, usage persistence.TaskLLMUsageRepository, key *persistence.APIKey) (float64, error) {
+	return usage.SumCostByAPIKey(ctx, key.ID, time.Time{}, time.Time{})
 }
 
 // checkCompanionKeyBudget is the per-key lifetime budget gate (LLD 21

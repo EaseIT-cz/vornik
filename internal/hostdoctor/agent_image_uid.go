@@ -266,6 +266,14 @@ func (h *Checker) agentUIDVerdict(ctx context.Context, image string, uid, gid in
 			c.Message += "; mount owners NOT EXAMINED (cannot resolve run_as_user " + runUser + " to a uid: " + err.Error() + ")"
 			return c, 0, false
 		}
+		// D7 (GitHub #1217): under rootless podman a configured uid that the
+		// user namespace does not map to the daemon's host uid cannot read the
+		// daemon's 0700 contract mounts, so every agent step fails (D5).
+		if rootless {
+			if bad := configuredUIDVerdict(h.usernsMode, runUser, runUID, uid, gid); bad != nil {
+				return *bad, 0, false
+			}
+		}
 		return c, runUID, true
 	}
 
@@ -469,4 +477,71 @@ func (h *Checker) dependencyMountPaths(p *registry.Project, projDir string) []st
 		}
 	}
 	return out
+}
+
+// configuredUIDVerdict is D7's rule (GitHub #1217) for a configured
+// run_as_user under rootless podman, per user namespace. It returns nil when
+// the rule does not apply.
+//   - keep-id: the container uid must be the daemon's uid.
+//   - keep-id:uid=N: the namespace maps container uid N to the daemon, so
+//     the configured uid must be N.
+//   - the default namespace (userns_mode empty) and private: the runtime makes
+//     two attempts, the default namespace and a keep-id fallback. In the
+//     first, a uid other than the daemon's is a subordinate uid; in the
+//     fallback it is an unrelated uid. The fix is keep-id, not another
+//     run_as_user. Measured for the default namespace (D5); reasoned, not
+//     measured, for private (review 539e F3). The daemon's own uid here is
+//     not judged: it fails in the default namespace and works in the
+//     fallback, and which one runs needs a start probe.
+//   - host: not judged. The uid is a real host uid, and an operator can give
+//     it the contract directories (chown), so a working setup exists.
+func configuredUIDVerdict(usernsMode, runUser string, runUID, daemonUID, daemonGID int) *Check {
+	userns := strings.ToLower(strings.TrimSpace(usernsMode))
+	daemon := strconv.Itoa(daemonUID) + ":" + strconv.Itoa(daemonGID)
+	switch {
+	case userns == "host":
+		return nil
+	case userns == "keep-id":
+		if runUID == daemonUID {
+			return nil
+		}
+		return &Check{Status: "ERROR", Message: "runtime.run_as_user " + runUser + " is not the daemon's uid " + strconv.Itoa(daemonUID) +
+			". Under rootless keep-id the agent then cannot read the daemon's 0700 contract mounts (task.json, the workspace), " +
+			"so every agent step fails. Fix: leave runtime.run_as_user empty (the daemon's uid " + daemon +
+			" is used) or set it to " + daemon + ", then restart the daemon (a reload does not apply it)."}
+	case agentuser.IsKeepID(userns): // keep-id:uid=N,gid=M, either alone (D8)
+		opts, ok := agentuser.ParseKeepID(userns)
+		if !ok {
+			// The loader refuses values the parser refuses; this branch stays
+			// for a config file an older loader accepted.
+			return nil
+		}
+		want, wantGID := opts.Mapped(daemonUID, daemonGID)
+		if runUID == want {
+			return nil
+		}
+		// An empty run_as_user gets the mapped pair (agentuser.Resolve, D8),
+		// so it is a fix here too (review c0e5 F3).
+		return &Check{Status: "ERROR", Message: "runtime.run_as_user " + runUser + " is not uid " + strconv.Itoa(want) +
+			", the uid this keep-id namespace maps to the daemon (uid " + strconv.Itoa(daemonUID) +
+			"). The agent then cannot read the daemon's 0700 contract mounts (task.json, the workspace), so every agent step fails. " +
+			"Fix: leave runtime.run_as_user empty (" + strconv.Itoa(want) + ":" + strconv.Itoa(wantGID) + " is used) or set it to " +
+			strconv.Itoa(want) + ", then restart the daemon (a reload does not apply it)."}
+	case userns == "" || userns == "private":
+		if runUID == daemonUID {
+			return nil
+		}
+		ns := "the default user namespace"
+		if userns == "private" {
+			ns = "userns_mode private"
+		}
+		return &Check{Status: "ERROR", Message: "runtime.run_as_user " + runUser + " is not the daemon's uid " + strconv.Itoa(daemonUID) +
+			": under rootless podman with " + ns + " the agent runs as a subordinate or unrelated uid that cannot read the daemon's 0700 " +
+			"contract mounts (task.json, the workspace), so every agent step fails. Fix: set runtime.userns_mode to keep-id and leave " +
+			"runtime.run_as_user empty, then restart the daemon (a reload does not apply it)."}
+	default:
+		// auto, container:, ns: and the rest: not measured, not judged
+		// (re-review 0406 B2).
+		return nil
+	}
 }

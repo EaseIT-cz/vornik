@@ -1,1 +1,1 @@
-ERROR: .tool_results is only readable through tool_result_read
+ERROR: .tool_results is only readable through tool_result_read: call tool_result_read with {"tool_call_id":"spill"}

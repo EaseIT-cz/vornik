@@ -12,7 +12,10 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const VERSION = "0.1.1";
+// 0.2.0: the delegate and knowledge skills follow the Codex copies' wording
+// change (GitHub #1198).
+// 0.3.0: the delegate skill follows the one shared text (GitHub #1213).
+const VERSION = "0.3.0";
 const TESTED_OPENCODE = "1.14.37";
 void VERSION; void TESTED_OPENCODE; // read by vornikctl companion doctor, not here
 

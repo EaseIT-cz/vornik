@@ -505,3 +505,27 @@ func nullable(s string) sql.NullString {
 	}
 	return sql.NullString{String: s, Valid: true}
 }
+
+// UpdateBudgetCap implements the interface (GitHub #1222). A nil cap is
+// stored as NULL, as Create stores an uncapped key.
+func (r *APIKeyRepository) UpdateBudgetCap(ctx context.Context, keyID string, capUSD *float64) error {
+	if keyID == "" {
+		return fmt.Errorf("UpdateBudgetCap: keyID is required")
+	}
+	var capArg any
+	if capUSD != nil {
+		capArg = *capUSD
+	}
+	res, err := r.db.ExecContext(ctx, `UPDATE api_keys SET budget_cap_usd = $2 WHERE id = $1`, keyID, capArg)
+	if err != nil {
+		return mapDBError(err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return mapDBError(err)
+	}
+	if n == 0 {
+		return persistence.ErrAPIKeyNotFound
+	}
+	return nil
+}

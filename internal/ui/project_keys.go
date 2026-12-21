@@ -1,11 +1,13 @@
 package ui
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -85,6 +87,12 @@ type ProjectKeyRow struct {
 	// the repo scope its calls fall back to, editable here (GitHub #1032).
 	Companion bool
 	RepoScope string
+
+	// BudgetCap is the companion key's spending cap as the form shows it
+	// ("" for none); Spending says what it spent against the cap, as the
+	// delegate budget check counts it (GitHub #1222).
+	BudgetCap string
+	Spending  string
 
 	// Rate-limit headroom (P1 UI batch from the 7-day sweep). Each
 	// row carries the nominal cap from the api_keys row PLUS the
@@ -183,6 +191,7 @@ func (s *Server) ProjectKeys(w http.ResponseWriter, r *http.Request, projectID s
 			defaultPerPage, r.URL.Path, r.URL.Query())
 		rows = pageWindow(rows, data.Paginator.Page, defaultPerPage)
 		data.Keys = s.renderKeyRowsWithLimiter(rows)
+		s.addKeyBudgets(r.Context(), data.Keys, rows)
 	}
 
 	s.render(w, "project_keys.html", data)
@@ -301,6 +310,8 @@ func (s *Server) handleProjectKeysAction(r *http.Request, data *ProjectKeysData,
 		s.revokeOAuthGrant(r, data, projectID)
 	case "repo-scope":
 		s.setKeyRepoScope(r, data, projectID)
+	case "budget-cap":
+		s.setKeyBudgetCap(r, data, projectID)
 	case "revoke":
 		keyID := r.FormValue("key_id")
 		if keyID == "" {
@@ -701,4 +712,88 @@ func (s *Server) removeRetiredKey(r *http.Request, data *ProjectKeysData, projec
 	if err := s.auditKeyAction(r, "key.remove", keyID, prior.RemovalAuditDetail()); err != nil {
 		data.Error = keysAuditNotRecorded
 	}
+}
+
+// addKeyBudgets fills each live companion row's cap and spending (GitHub
+// #1222). Unknown spend (no usage ledger, or a failed read) reads "spend
+// unknown", never 0. The spend is api.KeySpendUSD, the figure the delegate
+// budget check counts.
+func (s *Server) addKeyBudgets(ctx context.Context, rows []ProjectKeyRow, keys []*persistence.APIKey) {
+	byID := make(map[string]*persistence.APIKey, len(keys))
+	for _, k := range keys {
+		byID[k.ID] = k
+	}
+	for i := range rows {
+		k := byID[rows[i].ID]
+		if k == nil || !rows[i].Companion || rows[i].Status != "active" {
+			continue
+		}
+		var spent *float64
+		if s.llmUsageRepo != nil {
+			if v, err := api.KeySpendUSD(ctx, s.llmUsageRepo, k); err == nil {
+				spent = &v
+			} else {
+				s.logger.Warn().Err(err).Str("api_key_id", k.ID).Msg("keys page: key spend read failed")
+			}
+		}
+		if k.BudgetCapUSD != nil {
+			rows[i].BudgetCap = strconv.FormatFloat(*k.BudgetCapUSD, 'f', -1, 64)
+		}
+		rows[i].Spending = keySpendingText(k.BudgetCapUSD, spent)
+	}
+}
+
+// keySpendingText says what a key spent against its cap; never a negative
+// remainder.
+func keySpendingText(capUSD, spent *float64) string {
+	usd := func(v float64) string { return fmt.Sprintf("%.2f USD", v) }
+	switch {
+	case capUSD == nil && spent == nil:
+		return "no cap"
+	case capUSD == nil:
+		return "no cap; " + usd(*spent) + " spent"
+	case spent == nil:
+		return "cap " + usd(*capUSD) + "; spend unknown"
+	case *spent >= *capUSD:
+		return usd(*spent) + " of " + usd(*capUSD) + ": over the cap"
+	default:
+		return usd(*spent) + " of " + usd(*capUSD) + " (" + usd(*capUSD-*spent) + " left)"
+	}
+}
+
+// setKeyBudgetCap changes a companion key's spending cap from the Keys page
+// (GitHub #1222), through the setter the API uses. Empty clears the cap. The
+// gate is the page's (projectKeysMayMutate); the key must be this project's.
+func (s *Server) setKeyBudgetCap(r *http.Request, data *ProjectKeysData, projectID string) {
+	key, err := s.apiKeyRepo.GetByID(r.Context(), r.FormValue("key_id"))
+	if err != nil || key.ProjectID != projectID || key.ClientKind == "" || key.RevokedAt != nil {
+		data.Error = "companion key not found in this project"
+		return
+	}
+	var capUSD *float64
+	if raw := strings.TrimSpace(r.FormValue("budget_cap_usd")); raw != "" {
+		v, perr := strconv.ParseFloat(raw, 64)
+		if perr != nil {
+			data.Error = "Could not save the cap: " + api.ErrBudgetCapInvalid.Error()
+			return
+		}
+		capUSD = &v
+	}
+	if err := api.SetCompanionKeyBudgetCap(r.Context(), s.apiKeyRepo, s.adminAuditRepo, key, capUSD, keysActor(r), "ui", r); err != nil {
+		// Only the setter's own refusals are shown; a storage error is
+		// logged, never put on the page (code review 15ff F1).
+		switch {
+		case errors.Is(err, api.ErrBudgetCapInvalid), errors.Is(err, api.ErrKeyRevoked):
+			data.Error = "Could not save the cap: " + err.Error()
+		default:
+			s.logger.Warn().Err(err).Str("api_key_id", key.ID).Msg("keys page: budget cap update failed")
+			data.Error = "Could not save the cap; try again, or tell your operator."
+		}
+		return
+	}
+	if capUSD == nil {
+		data.Success = "Key " + key.KeyPrefix + " now has no spending cap."
+		return
+	}
+	data.Success = fmt.Sprintf("Key %s now has a spending cap of %.2f USD.", key.KeyPrefix, *capUSD)
 }

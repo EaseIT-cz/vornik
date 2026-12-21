@@ -217,7 +217,7 @@ func TestFileRead_CapAndToolResultsRefusal(t *testing.T) {
 	if len(out) != 30000+len("\n\n[... truncated at 30KB, total 40000 bytes]") || !strings.HasSuffix(out, "total 40000 bytes]") {
 		t.Errorf("cap: %d bytes", len(out))
 	}
-	if out := Dispatch(env, "file_read", json.RawMessage(`{"path":".tool_results/s.txt"}`)); out != "ERROR: .tool_results is only readable through tool_result_read" {
+	if out := Dispatch(env, "file_read", json.RawMessage(`{"path":".tool_results/s.txt"}`)); out != `ERROR: .tool_results is only readable through tool_result_read: call tool_result_read with {"tool_call_id":"s"}` { // names the call (GitHub #1221)
 		t.Errorf("spill refusal: %q", out)
 	}
 	if out := Dispatch(env, "file_read", json.RawMessage(`{}`)); out != "ERROR: path is required" {

@@ -208,13 +208,20 @@ runtime:
   # default namespace cannot give the non-root agent its bind mounts. On
   # rootful Podman it starts with Podman's default.
   # A custom agent image that runs as root needs "host" on rootless Podman.
+  # Accepted: host, private, keep-id, or keep-id:uid=N,gid=M (either option
+  # alone), which shows the daemon's host user as uid N and gid M inside the
+  # container; the agent then runs as N:M unless run_as_user says otherwise.
   userns_mode: ""
 
-  # run_as_user: forces a non-root identity on every agent container via
-  # `podman --user`. Accepts "uid", "uid:gid", or "user:group". Leave empty
-  # to trust the image's own USER directive. Recommended for defense in
-  # depth if your agent image ever regresses to USER root.
-  # Example: run_as_user: "1000:1000"
+  # run_as_user: the identity every agent container runs as (`podman --user`).
+  # Accepts "uid", "uid:gid", or "user:group".
+  # Rootless Podman: leave it EMPTY. The daemon's own uid is used, which owns
+  # the agent's mounts. Any other uid cannot read them, and every agent step
+  # fails ("contract mount unusable"); `vornikctl doctor` agent_image_uid
+  # reports it as an ERROR (GitHub #1217).
+  # Other user namespaces (empty or private): set userns_mode: keep-id
+  # instead; a different run_as_user does not help there.
+  # A change needs a daemon restart; `vornikctl config reload` says so.
   run_as_user: ""
 
   # default_network: network policy for agent roles that don't set

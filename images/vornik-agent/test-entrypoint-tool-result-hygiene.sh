@@ -153,7 +153,7 @@ TOOL_RESULT_MAX_BYTES="$saved_max"
 
 direct_read="$(exec_tool file_read '{"path":".tool_results/old1.txt"}')"
 case "$direct_read" in
-  "ERROR: .tool_results is only readable through tool_result_read") ;;
+  'ERROR: .tool_results is only readable through tool_result_read: call tool_result_read with {"tool_call_id":"old1"}') ;;
   *) echo "FAIL: direct file_read of .tool_results was not blocked" >&2; exit 1 ;;
 esac
 

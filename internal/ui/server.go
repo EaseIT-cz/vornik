@@ -2658,6 +2658,14 @@ func (s *Server) Handler() http.Handler {
 	// admin surface, so it serves Community and Enterprise identically.
 	// The managed instance owner's companion page (GitHub #587).
 	mux.HandleFunc("/companion", s.CompanionPage)
+	// The address people type with a slash (GitHub #1212).
+	mux.HandleFunc("/companion/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/companion/" {
+			http.NotFound(w, r)
+			return
+		}
+		http.Redirect(w, r, "/ui/companion", http.StatusMovedPermanently)
+	})
 	mux.HandleFunc("/settings/approvers", s.Approvers)  // #763
 	mux.HandleFunc("/settings/approvers/", s.Approvers) // #763
 	mux.HandleFunc("/account", s.MyAccount)

@@ -47,7 +47,7 @@ podman tag vornik-agent:latest ${REGISTRY}/vornik-agent:${VERSION}
 podman push ${REGISTRY}/vornik-agent:${VERSION}
 ```
 
-The bundled Postgres image (`pgvector/pgvector:pg16`) comes from Docker Hub by default. Mirror it to your registry if your cluster can't reach Docker Hub.
+The bundled Postgres image (`pgvector/pgvector`, pinned by digest in the chart's `values.yaml`) comes from Docker Hub by default. Mirror it to your registry by that digest if your cluster can't reach Docker Hub. Changing the image on an existing volume needs a collation rebuild; see the chart README, "Changing the Postgres image".
 
 ## 3 — Prepare secrets
 

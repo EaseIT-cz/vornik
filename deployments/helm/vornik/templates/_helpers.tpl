@@ -129,7 +129,11 @@ so operators don't have to bump two values on every release.
 {{- end }}
 
 {{- define "vornik.postgresImage" -}}
+{{- if .Values.postgres.image.digest -}}
+{{- printf "%s@%s" .Values.postgres.image.repository .Values.postgres.image.digest -}}
+{{- else -}}
 {{- printf "%s:%s" .Values.postgres.image.repository .Values.postgres.image.tag -}}
+{{- end -}}
 {{- end }}
 
 {{/*

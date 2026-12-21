@@ -131,3 +131,5 @@ func (*stubAPIKeyRepo) ListAttributable(context.Context) ([]*persistence.APIKey,
 }
 
 func (*stubAPIKeyRepo) DeleteRetired(context.Context, string, string, time.Time) error { return nil }
+
+func (*stubAPIKeyRepo) UpdateBudgetCap(context.Context, string, *float64) error { return nil }

@@ -666,6 +666,7 @@ func (c *Container) initHTTPServer() error {
 			c.Logger.Warn().Err(terr).Str("dir", templatesDir).
 				Msg("project-templates: load failed — gallery will return 503; check manifest YAML")
 		} else {
+			cat.SetDaemonFacts(c.templateDaemonFacts)
 			projectTemplatesCatalog = cat
 			projectTemplatesConfigsDir = configsDir
 			apiOpts = append(apiOpts, api.WithProjectTemplates(cat))
@@ -1998,6 +1999,13 @@ func (c *Container) initHTTPServer() error {
 			return c.mcpManager.PendingStatus()
 		})
 		dh.SetMCPWithheldSource(c.mcpWithheldServers)
+		dh.SetDaemonMCPServerNames(func() []string {
+			var names []string
+			for _, s := range c.daemonMCPServers() {
+				names = append(names, s.Name)
+			}
+			return names
+		})
 		// mcp_call_failures (GitHub #1010): read c.mcpManager at call time.
 		dh.SetMCPCallHealthSource(func() []mcp.CallHealth {
 			if c.mcpManager == nil {

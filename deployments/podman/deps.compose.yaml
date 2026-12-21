@@ -36,7 +36,10 @@ services:
     mem_limit: 2g
     memswap_limit: 2g
     container_name: vornik-postgres
-    image: docker.io/pgvector/pgvector:pg16
+    # Pinned by digest (GitHub #1194): Postgres 16.16, Debian 13, pgvector 1.0.0.
+    # Only vornik-update.sh moves an existing install to a new image, with the
+    # collation rebuild a glibc change needs (pg-image-step.sh).
+    image: ${VORNIK_PG_IMAGE:-docker.io/pgvector/pgvector@sha256:e838cd233b5941791bc946b55c6bfc7daa2eaab344941e33345e734908a940d5}
     labels:
       vornik.managed: "true"
       vornik.component: postgres

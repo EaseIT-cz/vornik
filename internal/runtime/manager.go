@@ -210,7 +210,9 @@ func WithImageTimeout(d time.Duration) ManagerOption {
 // WithUserNSMode sets the Podman user namespace mode for started containers.
 func WithUserNSMode(mode string) ManagerOption {
 	return func(m *Manager) {
-		m.userNSMode = strings.TrimSpace(mode)
+		// Lowercased: podman's --userns is case-sensitive and the loader
+		// accepts any case (GitHub #1218, onboarding hardening design D8).
+		m.userNSMode = strings.ToLower(strings.TrimSpace(mode))
 	}
 }
 

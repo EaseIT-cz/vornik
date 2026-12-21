@@ -276,13 +276,14 @@ operator fixes it.
 
 1. **A key** (not needed for claude.ai or chatgpt.com, which sign in). Ask
    your user which applies:
-   - **A managed instance, and they are its owner:** they sign in to the
-     console at `$VORNIK_URL/ui/companion` and choose **Create a companion
-     key**.
-   - **Anyone else** (a self-hosted Vornik, or a managed instance they do
-     not own): the person who runs that Vornik creates it on the server with
-     `vornikctl companion grant` (Runbook B2) and hands it over privately.
-     The console does not offer this to them yet.
+   - **They can sign in to that Vornik's console** (self-hosted or
+     managed): they open `$VORNIK_URL/ui/companion` (Manage → Connect an
+     assistant), choose the project, and choose **Create a companion key**.
+     The page offers only projects they may use.
+   - **They cannot sign in, or have no project there:** the person who runs
+     that Vornik creates the key on the server with
+     `vornikctl companion grant` (Runbook B2), or gives them access to a
+     project, and hands the key over privately.
 
    The key is shown once. Your user gives it to the plugin or their shell
    profile themselves, never in chat (ground rule 2, above).

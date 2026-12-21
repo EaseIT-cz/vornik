@@ -256,23 +256,51 @@ func (s *Server) companionToolSkillPropose(ctx context.Context, key *persistence
 	return marshalSkill(out)
 }
 
+// errSkillReadText is the refusal for a project skill without skill_read:
+// the grant map's text and the handlers', word for word.
+const errSkillReadText = "this key lacks skill_read; ask the operator for `vornikctl companion grant --skill-read`"
+
+// builtinSkillMaturity marks a built-in in skill_search and skill_get.
+const builtinSkillMaturity = "built-in"
+
+// matchesSkillQuery is skill_search's filter: a case-insensitive substring of
+// the name or the description; an empty query matches everything.
+func matchesSkillQuery(q, name, description string) bool {
+	return q == "" || strings.Contains(strings.ToLower(name), q) || strings.Contains(strings.ToLower(description), q)
+}
+
+// companionToolSkillSearch serves the built-in skills to every key that
+// reaches it, and the project's skills to a skill_read key, each hit marked
+// by its maturity (GitHub #1198; companion RAG-first guidance design §12.2
+// item 1). A key without skill_read sees nothing of the project's skills.
 func (s *Server) companionToolSkillSearch(ctx context.Context, key *persistence.APIKey, raw json.RawMessage) (string, error) {
-	if !key.SkillRead {
-		return "", errors.New("this key lacks skill_read; ask the operator for `vornikctl companion grant --skill-read`")
-	}
-	if s.skillStore == nil {
-		return "", errors.New("skill store not wired on this daemon")
-	}
 	var args skillSearchArgs
 	if err := decodeToolArgs("skill_search", raw, &args); err != nil {
 		return "", err
+	}
+	q := strings.ToLower(strings.TrimSpace(args.Query))
+	domain := strings.TrimSpace(args.Domain)
+	out := make([]skillSummary, 0)
+	if domain == "" || domain == "vornik" {
+		for _, b := range builtinSkills() {
+			if matchesSkillQuery(q, b.Name, b.Description) {
+				out = append(out, skillSummary{ID: builtinSkillPrefix + b.Name, Name: b.Name, Description: b.Description,
+					Domain: "vornik", RepoScope: "*", Maturity: builtinSkillMaturity})
+			}
+		}
+	}
+	if !key.SkillRead {
+		return marshalSkill(map[string]any{"skills": out, "count": len(out)})
+	}
+	if s.skillStore == nil {
+		return "", errors.New("skill store not wired on this daemon")
 	}
 	// Search surfaces usable skills by default (active + trusted).
 	skills, err := s.skillStore.List(ctx, key.ProjectID, persistence.SkillListFilter{
 		RepoScope:     effectiveRepoScope(key, args.RepoScope),
 		StrictScope:   args.StrictScope,
 		Maturities:    []string{persistence.SkillMaturityActive, persistence.SkillMaturityTrusted},
-		Domain:        strings.TrimSpace(args.Domain),
+		Domain:        domain,
 		Role:          strings.TrimSpace(args.Role),
 		Limit:         args.Limit,
 		IncludeGlobal: true,
@@ -280,21 +308,17 @@ func (s *Server) companionToolSkillSearch(ctx context.Context, key *persistence.
 	if err != nil {
 		return "", fmt.Errorf("search failed: %w", err)
 	}
-	q := strings.ToLower(strings.TrimSpace(args.Query))
-	out := make([]skillSummary, 0, len(skills))
 	for _, sk := range skills {
-		if q != "" && !strings.Contains(strings.ToLower(sk.Name), q) &&
-			!strings.Contains(strings.ToLower(sk.Description), q) {
-			continue
+		if matchesSkillQuery(q, sk.Name, sk.Description) {
+			out = append(out, toSkillSummary(sk))
 		}
-		out = append(out, toSkillSummary(sk))
 	}
 	return marshalSkill(map[string]any{"skills": out, "count": len(out)})
 }
 
 func (s *Server) companionToolSkillList(ctx context.Context, key *persistence.APIKey, raw json.RawMessage) (string, error) {
 	if !key.SkillRead {
-		return "", errors.New("this key lacks skill_read; ask the operator for `vornikctl companion grant --skill-read`")
+		return "", errors.New(errSkillReadText)
 	}
 	if s.skillStore == nil {
 		return "", errors.New("skill store not wired on this daemon")
@@ -334,16 +358,33 @@ func (s *Server) companionToolSkillList(ctx context.Context, key *persistence.AP
 	return marshalSkill(map[string]any{"skills": out, "count": len(out)})
 }
 
+// companionToolSkillGet serves a built-in (`builtin:<name>`) to every key
+// that reaches it, and a project skill to a skill_read key (GitHub #1198;
+// companion RAG-first guidance design §12.2 item 1).
 func (s *Server) companionToolSkillGet(ctx context.Context, key *persistence.APIKey, raw json.RawMessage) (string, error) {
-	if !key.SkillRead {
-		return "", errors.New("this key lacks skill_read; ask the operator for `vornikctl companion grant --skill-read`")
-	}
-	if s.skillStore == nil {
-		return "", errors.New("skill store not wired on this daemon")
-	}
 	var args skillGetArgs
 	if err := decodeToolArgs("skill_get", raw, &args); err != nil {
 		return "", err
+	}
+	if name, ok := strings.CutPrefix(strings.TrimSpace(args.ID), builtinSkillPrefix); ok {
+		for _, b := range builtinSkills() {
+			if b.Name == name {
+				return marshalSkill(map[string]any{
+					"id": builtinSkillPrefix + b.Name, "name": b.Name, "description": b.Description,
+					"body": b.Body, "domain": "vornik", "repo_scope": "*", "maturity": builtinSkillMaturity,
+				})
+			}
+		}
+		return "", fmt.Errorf("no built-in skill %q; skill_search lists them", name)
+	}
+	if strings.TrimSpace(args.ID) == "" && strings.TrimSpace(args.Name) == "" {
+		return "", errors.New("id or name is required")
+	}
+	if !key.SkillRead {
+		return "", errors.New(errSkillReadText)
+	}
+	if s.skillStore == nil {
+		return "", errors.New("skill store not wired on this daemon")
 	}
 	skill, err := s.resolveSkill(ctx, key, args.ID, args.Name, args.RepoScope)
 	if err != nil {

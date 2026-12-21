@@ -511,3 +511,27 @@ func (r *APIKeyRepository) UpdateCapabilities(ctx context.Context, keyID string,
 	}
 	return nil
 }
+
+// UpdateBudgetCap implements the interface (GitHub #1222). A nil cap is
+// stored as NULL, as Create stores an uncapped key.
+func (r *APIKeyRepository) UpdateBudgetCap(ctx context.Context, keyID string, capUSD *float64) error {
+	if keyID == "" {
+		return fmt.Errorf("UpdateBudgetCap: keyID is required")
+	}
+	var capArg any
+	if capUSD != nil {
+		capArg = *capUSD
+	}
+	res, err := r.db.ExecContext(ctx, `UPDATE api_keys SET budget_cap_usd = ? WHERE id = ?`, capArg, keyID)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return persistence.ErrAPIKeyNotFound
+	}
+	return nil
+}

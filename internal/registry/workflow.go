@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -197,7 +198,11 @@ type Workflow struct {
 	// preserving repo_scope and the full ingest pipeline. Gate is
 	// essential: without it, every task with uploaded attachments
 	// (Telegram/email/research inputs) would be dumped into RAG.
-	IngestInputArtifacts bool `yaml:"ingest_input_artifacts,omitempty" doc:"When true, the executor ingests the task's staged input artifacts directly into project RAG memory after the workflow completes, without an agent copy step. When false or unset, this deterministic ingest does not run."`
+	// ContextInputs names the task context keys this workflow's agents read
+	// (GitHub #1219, agent runtime contract design §15): the executor renders
+	// them into each step's user prompt as a bounded block.
+	ContextInputs        []string `yaml:"context_inputs,omitempty" doc:"The task-context keys (for example a REST caller's --context-json) that reach this workflow's agents, rendered into each step's prompt as a 'Task inputs' block. Undeclared keys reach no agent. System keys (prompt, args, repo_scope and the like) are refused."`
+	IngestInputArtifacts bool     `yaml:"ingest_input_artifacts,omitempty" doc:"When true, the executor ingests the task's staged input artifacts directly into project RAG memory after the workflow completes, without an agent copy step. When false or unset, this deterministic ingest does not run."`
 	// IngestOutputArtifacts, when set to false, keeps the task's OUTPUT
 	// artifacts out of project memory (the executor's ingestOutputArtifacts
 	// skips the workflow). Absent means ingest, today's behaviour. The A2A
@@ -789,6 +794,9 @@ func (e WorkflowValidationError) Error() string {
 
 // Validate validates a Workflow struct
 func (w *Workflow) Validate(filename string) error {
+	if err := validateContextInputs(w.ContextInputs); err != nil {
+		return fmt.Errorf("%s: context_inputs: %w", filename, err)
+	}
 	if w.ID == "" {
 		return WorkflowValidationError{File: filename, Field: "workflowId", Message: "workflowId is required"}
 	}
@@ -2091,4 +2099,35 @@ func successEdges(st WorkflowStep) []string {
 // is explicitly false. A nil workflow keeps the default (#614 C6).
 func (w *Workflow) WantsOutputIngest() bool {
 	return w == nil || w.IngestOutputArtifacts == nil || *w.IngestOutputArtifacts
+}
+
+// contextInputOwnedKeys are the task context keys another writer owns
+// (design 09 §15, which owns this list): a workflow may not declare them.
+var contextInputOwnedKeys = map[string]bool{
+	"prompt": true, "inputFiles": true, "inputExtractions": true, "inputArtifactIDs": true,
+	"inputDocumentPaths": true, "counterfactual": true, "companion": true, "repo_scope": true,
+	"broker": true, "broker_inputs": true, "args": true, "callDepth": true,
+	"cross_project_payload": true, "spawn_payload": true,
+}
+
+var contextInputName = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_]{0,63}$`)
+
+// validateContextInputs checks a workflow's context_inputs (GitHub #1219).
+func validateContextInputs(keys []string) error {
+	if len(keys) > 16 {
+		return fmt.Errorf("at most 16 keys, got %d", len(keys))
+	}
+	seen := map[string]bool{}
+	for _, k := range keys {
+		switch {
+		case !contextInputName.MatchString(k):
+			return fmt.Errorf("%q is not a key name (a letter, then letters, digits or _, at most 64)", k)
+		case contextInputOwnedKeys[k]:
+			return fmt.Errorf("%q is a key the daemon or another caller writes; declare your own key", k)
+		case seen[k]:
+			return fmt.Errorf("%q is listed twice", k)
+		}
+		seen[k] = true
+	}
+	return nil
 }

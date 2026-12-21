@@ -44,7 +44,7 @@ func TestCompanionPage846_TheReadOnlyBody(t *testing.T) {
 		t.Fatal(err)
 	}
 	js := string(b)
-	want := "projectId: 'companion', clientKind: 'aws-devops-agent', sessionLabel: 'aws-devops-agent ' + day(), " +
+	want := "projectId: project(), clientKind: 'aws-devops-agent', sessionLabel: 'aws-devops-agent ' + day(), " +
 		"memoryRead: true, skillRead: true, delegateDisabled: true"
 	if !strings.Contains(strings.Join(strings.Fields(js), " "), want) {
 		t.Errorf("companion.js does not send the read-only body:\n%s", want)

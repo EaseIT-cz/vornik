@@ -219,12 +219,13 @@ func TestCompanionAdmin_InitializeInstructions(t *testing.T) {
 	}
 	// Companion guidance design §10 (2026-10-03): the admin guidance, the
 	// scoping sentence, then the companion text, joined by blank lines; a
-	// plain companion key gets the companion text.
-	want := agentadmin.AdminGuidance() + "\n\n" + adminDelegationScope + "\n\n" + CompanionGuidance()
+	// plain companion key gets the companion text. Since §12.2 (GitHub
+	// #1198) each ends with the built-in skill index for its role.
+	want := agentadmin.AdminGuidance() + "\n\n" + adminDelegationScope + "\n\n" + CompanionGuidance() + "\n\n" + builtinSkillIndex(true)
 	if got := instructions(withCompanionBearer(mcpRequest(t, "initialize", nil), agentRaw)); got != want {
 		t.Fatalf("the agent admin key's instructions: %q", got)
 	}
-	if got := instructions(withCompanionBearer(mcpRequest(t, "initialize", nil), plainRaw)); got != CompanionGuidance() {
+	if got := instructions(withCompanionBearer(mcpRequest(t, "initialize", nil), plainRaw)); got != CompanionGuidance()+"\n\n"+builtinSkillIndex(false) {
 		t.Fatalf("a plain key's instructions: %q", got)
 	}
 	if got := instructions(mcpRequest(t, "initialize", nil)); got != "" {

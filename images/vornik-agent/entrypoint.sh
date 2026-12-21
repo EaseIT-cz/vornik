@@ -2449,6 +2449,41 @@ cap_shell_output() {
 }
 
 # Execute a single tool call. Prints the result string.
+# repeat_nudge_result is the answer to an adjacent identical tool call (agent
+# runtime contract design §8.2, §8.2b; GitHub #1221). The previous result is
+# returned, unless result hygiene is on, it is over 4 KiB and its spilled
+# copy exists: then a pointer replaces it, because the body is already in
+# the conversation and re-sending it grew one prompt from 19,000 to 85,000
+# tokens on 2026-12-20.
+repeat_nudge_result() {
+    local name="$1" id="$2" prev="$3"
+    local intro="[identical to your previous $name call, which ran with the same arguments. Nothing has changed since, so calling it again will return this same result."
+    if tool_result_hygiene_enabled && [ "${#prev}" -gt 4096 ]; then
+        if [ -z "$id" ] || [ ! -f "$WORKSPACE/.tool_results/${id}.txt" ]; then
+            # Hygiene spills every result with an id, so this is a fault: say
+            # so rather than silently re-growing the prompt (review e82a F3).
+            log "WARN: repeat of $name: no spilled copy of '${id}'; returning the body again"
+            printf '%s Change your approach or produce your final answer now.]\n\n%s' "$intro" "$prev"
+            return
+        fi
+        # A fresh result enters the conversation capped at the context cap
+        # (tool_result_context_cap); past it, tool_result_read pages by offset.
+        # Bytes against the byte cap (code review a1cb F1): the spilled copy
+        # is the full result, as last_tool_result is.
+        local cap where size
+        cap="$(tool_result_context_cap)"
+        size="$(wc -c < "$WORKSPACE/.tool_results/${id}.txt" | tr -d ' ')"
+        where="It is already in this conversation"
+        if [ "$cap" -gt 0 ] 2>/dev/null && [ "$size" -gt "$cap" ] 2>/dev/null; then
+            where="Its first part is already in this conversation, and the rest is paged"
+        fi
+        log "degenerate repeat of $name: pointing at $id ($size bytes) instead of re-sending it"
+        printf '%s %s (tool_call_id %s, %s bytes); to read it again, call tool_result_read with {"tool_call_id":"%s"} (add "offset" for a later page). Change your approach or produce your final answer now.]' "$intro" "$where" "$id" "$size" "$id"
+        return
+    fi
+    printf '%s Change your approach or produce your final answer now.]\n\n%s' "$intro" "$prev"
+}
+
 exec_tool() {
     local name="$1" arguments="$2"
     if ! tool_call_permitted "$name"; then
@@ -3208,6 +3243,7 @@ ${previous_result}
     local last_tool_sig=""
     local repeat_count=0
     local last_tool_result=""
+    local last_tool_call_id=""
     MAX_REPEATS=4
     DEGENERATE_NUDGE_AT=2
 
@@ -4133,7 +4169,7 @@ ${previous_result}
                     # that tells the model WHY the step is about to die.
                     if [ "$repeat_count" -ge "$DEGENERATE_NUDGE_AT" ] && [ -n "$last_tool_result" ]; then
                         log "degenerate repeat $repeat_count/$MAX_REPEATS on $tc_name — returning the previous result with a nudge instead of re-running"
-                        tool_result=$(printf '[identical to your previous %s call, which ran with the same arguments. Nothing has changed since, so calling it again will return this same result. Change your approach or produce your final answer now.]\n\n%s' "$tc_name" "$last_tool_result")
+                        tool_result=$(repeat_nudge_result "$tc_name" "$last_tool_call_id" "$last_tool_result")
                         tc_cache_hit=1
                     fi
                     if [ "$repeat_count" -ge "$MAX_REPEATS" ]; then
@@ -4240,6 +4276,7 @@ ${previous_result}
                 # detector is consecutive-only, so nothing older can ever be
                 # the answer to a repeat.
                 last_tool_result="$tool_result"
+                last_tool_call_id="$tc_id"
 
                 # Populate the cache / miss tracker AFTER exec_tool for
                 # file_read. Must happen here (parent shell) — the

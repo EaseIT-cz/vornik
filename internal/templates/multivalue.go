@@ -233,6 +233,7 @@ func (c *Catalog) MaterialiseFilesMulti(m Manifest, params map[string][]string, 
 	if err != nil {
 		return nil, err
 	}
+	cleaned["daemonScraper"] = c.daemonFacts().Scraper
 	out := make(map[string]string, len(m.Files))
 	for _, fm := range m.Files {
 		target, terr := renderInlineAny(fm.Target, cleaned)

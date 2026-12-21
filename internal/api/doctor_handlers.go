@@ -390,6 +390,11 @@ type DoctorHandlers struct {
 	// the feature-enable endpoint's real Reloader implementation.
 	// Nil-safe — the enable endpoint returns 503 when absent.
 	configReloader *config.ConfigReloader
+	// daemonMCPServerNames: the live daemon-wide MCP server names
+	// (mcp_role_unreachable, GitHub #1216).
+	daemonMCPServerNames func() []string
+	// scraperBaseURL overrides where scraper_registered looks (tests).
+	scraperBaseURL string
 
 	// chatRouteResolver is the live chat router's Resolves — the router's own
 	// routing decision, so model_route_coverage cannot disagree with dispatch.
@@ -747,6 +752,7 @@ func (h *DoctorHandlers) RunReportReadOnly(ctx context.Context) DoctorReport {
 	report.Checks = append(report.Checks, h.checkSchemaGateDrift())
 	report.Checks = append(report.Checks, h.checkConfigTemplateDrift())
 	report.Checks = append(report.Checks, h.checkDatabaseSchema(ctx))
+	report.Checks = append(report.Checks, h.checkPostgresCollation(ctx))
 	report.Checks = append(report.Checks, hostChecksNotice())
 	report.Checks = append(report.Checks, h.checkGitConfigComposition())
 	report.Checks = append(report.Checks, h.checkAgentLLMTopology())
@@ -858,6 +864,7 @@ func (h *DoctorHandlers) RunDoctor(w http.ResponseWriter, r *http.Request) {
 	report.Checks = append(report.Checks, h.checkRoleLibrary())
 	report.Checks = append(report.Checks, h.checkEvalSuiteLint())
 	report.Checks = append(report.Checks, h.checkDatabaseSchema(ctx))
+	report.Checks = append(report.Checks, h.checkPostgresCollation(ctx))
 	report.Checks = append(report.Checks, h.checkOrphanFKRows(ctx, fix))
 	report.Checks = append(report.Checks, hostChecksNotice())
 	report.Checks = append(report.Checks, h.checkGitConfigComposition())
@@ -875,6 +882,8 @@ func (h *DoctorHandlers) RunDoctor(w http.ResponseWriter, r *http.Request) {
 	report.Checks = append(report.Checks, h.checkPricingCoverage())
 	report.Checks = append(report.Checks, h.checkPricingDrift())
 	report.Checks = append(report.Checks, h.checkAutonomyBudgetGuard())
+	report.Checks = append(report.Checks, h.checkMCPRoleUnreachable(fix))
+	report.Checks = append(report.Checks, h.checkScraperUnregistered())
 	report.Checks = append(report.Checks, h.checkBudgetUtilisation(ctx))
 	report.Checks = append(report.Checks, h.checkOrphanWorktrees(fix))
 	report.Checks = append(report.Checks, h.checkPreservedWork())

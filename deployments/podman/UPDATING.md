@@ -162,6 +162,21 @@ updater, which has no gate: read that release's box yourself.
    `Type=simple`: the start returns at once and a hung boot is never timed
    out. The update warns about it and names the command that installs the
    shipped unit; the updater never rewrites the unit itself.
+
+   **The database image** (since 2027.1.0): right after the service stops,
+   `pg-image-step.sh` moves the bundled Postgres to the image
+   `deps.compose.yaml` pins, when it runs another one. It keeps the old image
+   (tagged `localhost/vornik-postgres-previous:<UTC>`, recorded in the
+   backup's `STATE.txt`), recreates only the `postgres` container, rebuilds
+   the text indexes whose sort order a newer glibc changes, refreshes each
+   database's collation version, and updates the `vector` extension. On this
+   project's reference host, 432 such indexes took about two minutes. If it
+   fails before the rebuild, it goes back to the old image and the old
+   service starts again. If `pg-image-step.sh` fails during the rebuild, the
+   old service starts again on the new image and some text indexes are not
+   yet rebuilt; `vornikctl doctor` warns. Fix the cause and run the updater
+   again soon: it continues where the step stopped. Offline, `pg-image-step.sh` leaves the
+   database on its current image and prints that it skipped the step.
 6. **Verify** — polls `/readyz`, prints the DB migration version bump, then
    runs the newly installed `vornikctl doctor` against the upgraded daemon and
    prints its report. The doctor is a warning only: a finding (or a doctor that
@@ -191,6 +206,16 @@ the pin is visible, and `podman ps` will keep showing the old image until you
 recreate them yourself (`deployments/podman/recreate-sidecars.sh --dry-run`
 shows the exact commands). The daemon's connection to a recreated broker is
 re-established only by a daemon restart, so recreate before restarting.
+
+### `--no-db-image`
+
+Leaves the bundled Postgres on its current image. `vornikctl doctor`'s
+`postgres_collation` check warns if a database's recorded collation version
+no longer matches the server's, the state that needs the rebuild.
+
+Do not move the database to a new image by re-running the quickstart or
+`podman compose up`: the quickstart refuses when an existing database runs
+another image, because only the updater does the rebuild.
 
 ### `--no-rebuild-images`
 

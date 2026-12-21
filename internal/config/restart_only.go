@@ -41,6 +41,30 @@ type restartOnlyPath struct {
 
 // restartOnlyPaths enumerates the verified read-once fields.
 var restartOnlyPaths = []restartOnlyPath{
+	// GitHub #1217 (onboarding-hardening design D7): the agent runtime manager
+	// takes these once, when internal/service/container_scheduler.go builds it
+	// at start (runtime.WithRunAsUser, WithUserNSMode, WithAllowHostUserns,
+	// WithDefaultNetwork); a reload never rebuilds it.
+	{
+		path:   "runtime.run_as_user",
+		reason: "the agent runtime manager takes it once at start; containers keep the old --user until a restart",
+		value:  func(c *Config) string { return c.Runtime.RunAsUser },
+	},
+	{
+		path:   "runtime.userns_mode",
+		reason: "the agent runtime manager takes it once at start; containers keep the old --userns until a restart",
+		value:  func(c *Config) string { return c.Runtime.UserNSMode },
+	},
+	{
+		path:   "runtime.allow_host_userns",
+		reason: "the agent runtime manager takes it once at start",
+		value:  func(c *Config) string { return fmt.Sprint(c.Runtime.AllowHostUserns) },
+	},
+	{
+		path:   "runtime.default_network",
+		reason: "the agent runtime manager takes it once at start; containers keep the old network until a restart",
+		value:  func(c *Config) string { return fmt.Sprint(c.Runtime.DefaultNetwork) },
+	},
 	{
 		path: "bench.instance",
 		reason: "the learning study's guard is checked once at start (GitHub #809, " +

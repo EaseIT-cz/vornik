@@ -795,6 +795,19 @@ func (e *Executor) executeAgentStep(ctx context.Context, task *persistence.Task,
 	if opts != nil {
 		opts.StepTimeout = timeout
 	}
+	// The workflow's declared task inputs (GitHub #1219, design 09 §15); each
+	// missing key and each cut is logged so an operator sees it.
+	if opts != nil && len(plan.workflow.ContextInputs) > 0 {
+		var notes []string
+		opts.TaskInputs, opts.TaskInputsCarried, notes = renderTaskInputs(task.Payload, plan.workflow.ContextInputs)
+		// Logged once, at the entry step: every step renders the same block
+		// (code review 1189 F5). Notes carry key names, never values.
+		if stepID == plan.workflow.Entrypoint {
+			for _, n := range notes {
+				e.logger.Info().Str("task_id", task.ID).Str("step", stepID).Msg(n)
+			}
+		}
+	}
 	input := buildAgentInput(task, execution.ID, plan.workflow.ID, swarmID, stepID, step.Role, step.Prompt, opts)
 	// The boundary file on the way in, kept for the outcome row (step-I/O
 	// persistence design §3); redacted at the store's seam, never here.

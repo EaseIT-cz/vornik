@@ -83,6 +83,12 @@ type executionPlan struct {
 
 // agentInputOpts carries optional context forwarded between workflow steps.
 type agentInputOpts struct {
+	// TaskInputs is the workflow's context_inputs block (renderTaskInputs,
+	// GitHub #1219); TaskInputsCarried says a declared key had a value, so
+	// with no prompt the block is the prompt instead of the task type.
+	TaskInputs        string
+	TaskInputsCarried bool
+
 	// Decide is a decide step's spec (collaborative steps, #606): the
 	// entrypoint runs the no-model decider on it. Nil for every other step.
 	Decide map[string]any
@@ -531,6 +537,13 @@ func (e *Executor) resolveExecutionPlan(ctx context.Context, task *persistence.T
 // buildAgentInput constructs the task.json content for an agent container.
 func buildAgentInput(task *persistence.Task, executionID, workflowID, swarmID, stepID, role, prompt string, opts *agentInputOpts) []byte {
 	taskType, userPrompt, inputFiles, inputExtractions := extractAgentPayloadContext(task)
+	if opts != nil && opts.TaskInputs != "" {
+		if !payloadHasPrompt(task.Payload) && opts.TaskInputsCarried {
+			userPrompt = opts.TaskInputs
+		} else {
+			userPrompt = strings.TrimSpace(userPrompt + "\n\n" + opts.TaskInputs)
+		}
+	}
 	finalPrompt, timeContext := assembleAgentPrompt(task, prompt, opts, userPrompt, inputFiles, inputExtractions)
 	contextMap := buildAgentContextMap(taskType, finalPrompt, timeContext, opts)
 

@@ -271,3 +271,5 @@ func (*inMemAPIKeyRepo) ListAttributable(context.Context) ([]*persistence.APIKey
 }
 
 func (r *inMemAPIKeyRepo) DeleteRetired(context.Context, string, string, time.Time) error { return nil }
+
+func (*inMemAPIKeyRepo) UpdateBudgetCap(context.Context, string, *float64) error { return nil }

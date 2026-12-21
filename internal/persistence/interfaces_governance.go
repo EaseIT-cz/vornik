@@ -119,6 +119,9 @@ type APIKeyRepository interface {
 	// caller checks the value. Returns ErrAPIKeyNotFound when the key does
 	// not exist.
 	UpdateDefaultRepoScope(ctx context.Context, keyID, scope string) error
+	// UpdateBudgetCap sets a key's lifetime spending cap in USD; nil clears
+	// it (GitHub #1222). ErrAPIKeyNotFound when no row has keyID.
+	UpdateBudgetCap(ctx context.Context, keyID string, capUSD *float64) error
 
 	// UpdateCapabilities sets the companion + knowledge-skill capability
 	// flags on an existing key in one write — the operator surface for

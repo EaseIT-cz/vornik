@@ -388,13 +388,16 @@ func (s *Server) CompanionGrant(w http.ResponseWriter, r *http.Request) {
 // Mirrors apiKeyListEntry plus the companion-scope echo. Never
 // includes the secret or the hash.
 type companionKeyEntry struct {
-	ID               string     `json:"id"`
-	ProjectID        string     `json:"projectId"`
-	SessionLabel     string     `json:"sessionLabel,omitempty"`
-	ClientKind       string     `json:"clientKind"`
-	KeyPrefix        string     `json:"keyPrefix"`
-	AllowedWorkflows []string   `json:"allowedWorkflows,omitempty"`
-	BudgetCapUSD     *float64   `json:"budgetCapUsd,omitempty"`
+	ID               string   `json:"id"`
+	ProjectID        string   `json:"projectId"`
+	SessionLabel     string   `json:"sessionLabel,omitempty"`
+	ClientKind       string   `json:"clientKind"`
+	KeyPrefix        string   `json:"keyPrefix"`
+	AllowedWorkflows []string `json:"allowedWorkflows,omitempty"`
+	BudgetCapUSD     *float64 `json:"budgetCapUsd,omitempty"`
+	// BudgetSpentUSD is the spend the cap counts (keySpend), for a live key;
+	// absent when it cannot be read (GitHub #1222).
+	BudgetSpentUSD   *float64   `json:"budgetSpentUsd,omitempty"`
 	DefaultRepoScope string     `json:"defaultRepoScope,omitempty"`
 	CreatedAt        time.Time  `json:"createdAt"`
 	LastUsedAt       *time.Time `json:"lastUsedAt,omitempty"`
@@ -479,6 +482,9 @@ func (s *Server) CompanionKeysList(w http.ResponseWriter, r *http.Request) {
 			SkillAdmin:       k.SkillAdmin,
 			DelegateDisabled: k.DelegateDisabled,
 		})
+		if k.RevokedAt == nil {
+			out[len(out)-1].BudgetSpentUSD = s.keySpendView(r.Context(), k)
+		}
 	}
 	respondJSON(w, http.StatusOK, companionKeyListResponse{Keys: out})
 }

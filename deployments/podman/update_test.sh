@@ -336,6 +336,10 @@ $state"
 grep -qx 'checkout_head_at_start=bbbbbbb' <<<"$state" || fail "STATE.txt must record the checkout HEAD separately:
 $state"
 grep -q 'checkout ccccccc' "$WORK/out" || fail "the printed rollback must check out the installed commit"
+# #1194 found at e2e-lane (the batch gate, 2026-12-21): a target older than
+# the database image pin has no pg-image-step.sh; the update must go on and
+# leave the database container alone, not stop.
+grep -q 'does not manage the database image' "$WORK/out" || fail "a target without pg-image-step.sh must skip the database image step with a note"
 grep -q 'checkout bbbbbbb' "$WORK/out" && fail "the printed rollback still checks out the target"
 grep -qx 'pre_upgrade_version=2026.9.8' <<<"$state" || fail "STATE.txt must keep the version token itself:
 $state"
@@ -460,6 +464,19 @@ grep -q 'upgrade dumps in' "$WORK/out" || fail "the pruner's summary is not prin
 # The pruner runs after readiness, i.e. after "Upgrade complete." is decided.
 awk '/Upgrade complete/{c=NR} /upgrade dumps in/{p=NR} END{exit !(c && p && c < p)}' "$WORK/out" || \
   fail "the pruner must run after the upgrade is complete"
+
+# #1216 (found at production 2026-12-21: the scraper ran, nothing registered
+# it). A target without scraper.compose.yaml (Community) registers nothing;
+# one with it registers the scraper daemon-wide (curl is stubbed to answer).
+grep -q 'mcp-server-ensure' "$WORK/vornikctl.log" 2>/dev/null && \
+  fail "a target without the scraper must not register one"
+: > "$REPO/deployments/podman/scraper.compose.yaml"
+rm -f "$WORK/vornikctl.log"
+run_updater --yes --no-build
+rm -f "$REPO/deployments/podman/scraper.compose.yaml"
+grep -q '^config mcp-server-ensure --config .* --name scraper --transport sse --url http://127.0.0.1:8787/sse' "$WORK/vornikctl.log" 2>/dev/null || \
+  fail "a target with the scraper must register it daemon-wide, got:
+$(cat "$WORK/vornikctl.log" 2>/dev/null)"
 echo 'update: a successful upgrade stamps STATE.txt and prunes old dumps — OK'
 
 # A pruner that fails must not fail the upgrade.

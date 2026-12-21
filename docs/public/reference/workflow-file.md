@@ -92,6 +92,7 @@ A workflow file (`configs/workflows/<id>.md`, YAML front matter) declares a capa
 | `a2a.answer.codeBlocks` | string | Sets how fenced code blocks in the answer are handled: "refuse" (the default when empty) or "strip". |
 | `a2a.dailyQuotaPerKey` | int | Sets how many tasks of this workflow one caller key may create per UTC day. 0 uses the daemon's default daily quota. |
 | `require_input_artifacts` | bool | When true, makes inputArtifacts mandatory for companion delegate() calls targeting this workflow; artifact-less delegations are rejected up front. |
+| `context_inputs` | list | The task-context keys (for example a REST caller's --context-json) that reach this workflow's agents, rendered into each step's prompt as a 'Task inputs' block. Undeclared keys reach no agent. System keys (prompt, args, repo_scope and the like) are refused. |
 | `ingest_input_artifacts` | bool | When true, the executor ingests the task's staged input artifacts directly into project RAG memory after the workflow completes, without an agent copy step. When false or unset, this deterministic ingest does not run. |
 | `ingest_output_artifacts` | bool | When set to false, keeps the task's output artifacts out of project memory. Absent means ingest them, matching the default behaviour. |
 | `broker.input_schema` | map | The JSON Schema object that delegate() validates the caller's inputs against; broker workflows refuse a prompt. |

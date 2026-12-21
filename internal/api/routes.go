@@ -1345,6 +1345,13 @@ func (s *Server) apiV1ProjectsHandler(w http.ResponseWriter, r *http.Request) {
 				s.UpdateAllowPushHandler(w, r, keyID)
 				return
 			}
+		case "budget":
+			// PUT /keys/{kid}/budget sets or clears the key's spending cap
+			// (#1222). Body: {"budgetCapUsd": 40|null}. Same IDOR guard.
+			if r.Method == http.MethodPut {
+				s.UpdateAPIKeyBudgetCap(w, r, keyID)
+				return
+			}
 		case "workflows":
 			// PUT /keys/{kid}/workflows replaces the allowed_workflows
 			// list wholesale. Body: {"allowed_workflows": [...]}.

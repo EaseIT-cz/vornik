@@ -193,6 +193,7 @@ func TestAPIKeyAttributable_Contract(t *testing.T) {
 	repotest.RunAPIKeyAttributableSuite(t, sqlite.NewAPIKeyRepository(db.DB))
 	repotest.RunAPIKeyDeleteRetiredSuite(t, sqlite.NewAPIKeyRepository(db.DB))
 	repotest.RunAPIKeyRepoScopeSuite(t, sqlite.NewAPIKeyRepository(db.DB))
+	repotest.RunAPIKeyBudgetCapSuite(t, sqlite.NewAPIKeyRepository(db.DB))
 }
 
 func TestOperatorIdentityLinkRepository_Contract(t *testing.T) {

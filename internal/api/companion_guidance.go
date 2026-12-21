@@ -39,10 +39,22 @@ func CompanionGuidance() string { return strings.TrimSpace(companionGuidance) }
 // and its vornik-broker skill already says how.
 func (s *Server) initializeInstructions(key *persistence.APIKey) string {
 	if s.agentAdminOffered(key) {
-		return agentadmin.AdminGuidance() + "\n\n" + adminDelegationScope + "\n\n" + CompanionGuidance()
+		return companionInstructionsWithIndex(true)
 	}
 	if s.isBrokerProjectKey(key) {
 		return ""
 	}
-	return CompanionGuidance()
+	return companionInstructionsWithIndex(false)
+}
+
+// companionInstructionsWithIndex is the text for a non-broker key: for an
+// agent admin the admin guidance and the scoping sentence first, then the
+// companion text, then the built-in skill index (GitHub #1198; companion
+// RAG-first guidance design §12.2 item 2).
+func companionInstructionsWithIndex(agentAdmin bool) string {
+	text := CompanionGuidance() + "\n\n" + builtinSkillIndex(agentAdmin)
+	if agentAdmin {
+		return agentadmin.AdminGuidance() + "\n\n" + adminDelegationScope + "\n\n" + text
+	}
+	return text
 }

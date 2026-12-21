@@ -47,10 +47,50 @@ grep -q 'repo_scope: "github.com/EaseIT-cz/vornik"' <<<"$CTX" || fail "repo-scop
 EVENT="$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.hookEventName')"
 [[ "$EVENT" == "SessionStart" ]] || fail "hookEventName != SessionStart: $EVENT"
 
-# --- Case 2: no token → the hook exits 0 and emits nothing (unconfigured
-# plugin degrades gracefully; unchanged behaviour).
-OUT2="$(VORNIK_COMPANION_TOKEN="" bash "$HOOK" 2>/dev/null || true)"
-[[ -z "$OUT2" ]] || fail "hook must emit nothing without a token, got: $OUT2"
+# --- Case 2: no token and no sign-in (GitHub #1198; companion RAG-first
+# guidance design §12.2 item 4). The plugin may sit beside a provider's Vornik
+# connector, so the static standing directives are still printed, with one
+# line saying where the tools come from. Nothing calls the daemon. Before
+# #1198 the hook printed nothing here. Found at: review (companion RAG-first
+# guidance design §12.1), observed at production: a plugin beside the
+# claude.ai connector lost every directive.
+OUT2="$(VORNIK_COMPANION_TOKEN="" VORNIK_URL="http://127.0.0.1:1" VORNIK_REPO_SCOPE="github.com/EaseIT-cz/vornik" bash "$HOOK" 2>/dev/null)"
+CTX2="$(printf '%s' "$OUT2" | jq -r '.hookSpecificOutput.additionalContext')"
+grep -q "no companion token is set; Vornik's tools come from a provider connector if one is configured" <<<"$CTX2" || fail "#1198: no-token line missing: $OUT2"
+grep -q "Developing with project memory" <<<"$CTX2" || fail "#1198: no-token run lacks the develop-with-memory directive"
+grep -q "Working alongside Vornik" <<<"$CTX2" || fail "#1198: no-token run lacks the working-alongside guidance"
+grep -q "repo scope auto-detected" <<<"$CTX2" || fail "#1198: no-token run lacks the repo-scope directive"
+if grep -q "pending\|finished delegations" <<<"$CTX2"; then fail "#1198: no-token run printed a digest it cannot have fetched"; fi
+
+# --- Case 2b: a token the daemon rejects (GitHub #1198, field report
+# 2026-12-21: the claude.ai connector worked while the plugin's key got
+# HTTP 401 "Missing API key", and the hook said nothing about it). A fake curl
+# answers 401 the way the daemon does; the hook must name the rejected key,
+# the connector, and the fix. Found at: production. Lower because: the hook's
+# decision is the status code, which the fake curl supplies.
+FAKE="$(mktemp -d)"
+cat > "$FAKE/curl" <<'STUB'
+#!/usr/bin/env bash
+printf '{"error":{"code":"UNAUTHORIZED","message":"Missing API key"}}\n__HTTP__401'
+STUB
+chmod +x "$FAKE/curl"
+OUT2B="$(PATH="$FAKE:$PATH" VORNIK_COMPANION_TOKEN="sk-vornik-rejected" VORNIK_URL="http://127.0.0.1:1" VORNIK_REPO_SCOPE="github.com/EaseIT-cz/vornik" bash "$HOOK" 2>/dev/null)"
+rm -rf "$FAKE"
+CTX2B="$(printf '%s' "$OUT2B" | jq -r '.hookSpecificOutput.additionalContext')"
+grep -q "companion key was rejected (HTTP 401)" <<<"$CTX2B" || fail "#1198: a rejected key is not named: $OUT2B"
+grep -q "vornikctl companion login" <<<"$CTX2B" || fail "#1198: the rejected-key notice lacks the fix"
+grep -q "provider connector" <<<"$CTX2B" || fail "#1198: the rejected-key notice does not mention the connector"
+grep -q "Developing with project memory" <<<"$CTX2B" || fail "#1198: a rejected key dropped the standing directives"
+
+# --- Case 2c: a VORNIK_URL left in the shell profile overrides the saved
+# plugin option (GitHub #1198, field report 2026-12-21: the MCP server used an
+# old 192.0.2.10 address while /plugin held the instance's URL). The hook
+# must say the environment wins and where to remove it, without the key.
+OUT2C="$(CLAUDE_PLUGIN_OPTION_VORNIK_URL="https://vornik.example/" VORNIK_URL="http://192.0.2.10:8080" CLAUDE_PLUGIN_OPTION_COMPANION_TOKEN="sk-vornik-option" VORNIK_COMPANION_TOKEN="" VORNIK_REPO_SCOPE="github.com/EaseIT-cz/vornik" bash "$HOOK" 2>/dev/null)"
+CTX2C="$(printf '%s' "$OUT2C" | jq -r '.hookSpecificOutput.additionalContext')"
+grep -q "VORNIK_URL in the environment (http://192.0.2.10:8080) overrides the plugin's Vornik URL option (https://vornik.example/)" <<<"$CTX2C" || fail "#1198: an overriding VORNIK_URL is not named: $OUT2C"
+grep -q "shell profile" <<<"$CTX2C" || fail "#1198: the override notice does not say where to remove it"
+if grep -q "sk-vornik-option" <<<"$OUT2C"; then fail "#1198: the hook printed a key"; fi
 
 # --- Case 3: --refresh (the `compact` matcher, plugin 0.19.0). The digest is
 # skipped; EVERY standing directive is re-planted. Regression for 0.19.0, which

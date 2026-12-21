@@ -100,6 +100,9 @@ func runInitProjectFromTemplate(cmd *cobra.Command, args []string, configDir str
 	if err != nil {
 		return fmt.Errorf("load template catalog %s: %w", templatesDir, err)
 	}
+	// What the daemon provides (GitHub #1216), from the same config.yaml the
+	// daemon reads; an unreadable one renders as "provides nothing".
+	cat.SetDaemonFacts(cliTemplateFacts)
 	manifest, ok := cat.Get(initTemplate)
 	if !ok {
 		available := []string{}
@@ -490,4 +493,18 @@ func sanitizeProjectID(s string) string {
 		}
 	}
 	return strings.Trim(b.String(), "-")
+}
+
+// cliTemplateFacts reads mcp.servers from the config.yaml the daemon reads.
+// Not config.Load: it parses os.Args and registers global flags, which a
+// cobra command must not do (it pinned the config path in the test binary),
+// and a full load validates far more than this fact needs. An unreadable
+// config renders as "provides nothing".
+func cliTemplateFacts() templates.DaemonFacts {
+	content, err := os.ReadFile(config.ResolveConfigPath(""))
+	if err != nil {
+		return templates.DaemonFacts{}
+	}
+	_, found := config.GetYAMLListItemField(content, "mcp.servers", "name", "scraper", "name")
+	return templates.DaemonFacts{Scraper: found}
 }

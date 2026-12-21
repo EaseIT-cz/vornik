@@ -12,12 +12,14 @@ import (
 )
 
 // GitHub #587 (operations-api-contract-design.md §7.2.3, §7.2.3a): the
-// managed instance's companion page. Owner-only on the public listener; a
+// companion page. Since #1212 (§7.2.3c) it serves every signed-in user; a
 // GET-only page whose script calls the existing grant, list and revoke
 // routes, so no key is ever in its HTML.
 
+// companionPageRequest is a session with every project ("*"), as an admin's
+// and a managed instance owner's are.
 func companionPageRequest(role string, l listener.Name) *http.Request {
-	req := setupAuthRequest(http.MethodGet, "/companion", role)
+	req := sessionRequest1212(http.MethodGet, "/companion", role, "*")
 	return req.WithContext(listener.With(req.Context(), l))
 }
 
@@ -37,10 +39,12 @@ func TestCompanionPage587_Gate(t *testing.T) {
 		l       listener.Name
 		want    int
 	}{
-		{"self-hosted", false, auth.RoleTenantAdmin, listener.Public, http.StatusNotFound},
-		{"a user session", true, auth.RoleUser, listener.Public, http.StatusForbidden},
-		{"an admin session", true, auth.RoleAdmin, listener.Public, http.StatusForbidden},
-		{"the operations listener", true, auth.RoleTenantAdmin, listener.Operations, http.StatusForbidden},
+		// #1212: every signed-in user, on every install. Minting stays gated
+		// per project by the API (TestCompanionPage1212_AProjectUsersSession…).
+		{"self-hosted", false, auth.RoleAdmin, listener.Public, http.StatusOK},
+		{"a user session", true, auth.RoleUser, listener.Public, http.StatusOK},
+		{"an admin session", true, auth.RoleAdmin, listener.Public, http.StatusOK},
+		{"the operations listener", true, auth.RoleTenantAdmin, listener.Operations, http.StatusOK},
 		{"the owner", true, auth.RoleTenantAdmin, listener.Public, http.StatusOK},
 	} {
 		rec := httptest.NewRecorder()
@@ -52,7 +56,7 @@ func TestCompanionPage587_Gate(t *testing.T) {
 }
 
 func TestCompanionPage587_OnlyGET(t *testing.T) {
-	req := setupAuthRequest(http.MethodPost, "/companion", auth.RoleTenantAdmin)
+	req := sessionRequest1212(http.MethodPost, "/companion", auth.RoleTenantAdmin, "*")
 	req = req.WithContext(listener.With(req.Context(), listener.Public))
 	rec := httptest.NewRecorder()
 	companionServer(true, true).Handler().ServeHTTP(rec, req)
@@ -96,10 +100,12 @@ func TestCompanionPage587_TheScript(t *testing.T) {
 	js := string(b)
 	for _, want := range []string{
 		"'/api/v1/companion/grant'",
-		"'/api/v1/companion/keys?projectId=companion'",
-		"'/api/v1/projects/companion/keys/'",
-		"projectId: 'companion', clientKind: 'claude-code'",
-		"budgetCapUsd: 25",
+		// #1212: the chosen project, not a fixed one.
+		"'/api/v1/companion/keys?projectId=' + encodeURIComponent(project())",
+		"'/api/v1/projects/' + encodeURIComponent(project()) + '/keys/'",
+		"projectId: project(), clientKind: 'claude-code'",
+		// #1222: the cap the person entered (the field defaults to 25 USD).
+		"budgetCapUsd: mintCap()",
 		"textContent",
 	} {
 		if !strings.Contains(js, want) {

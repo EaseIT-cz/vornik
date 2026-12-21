@@ -99,7 +99,9 @@ func TestSkillSearch_OnlyReturnsActive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("search: %v", err)
 	}
-	if strings.Contains(sr, "\"count\": 0") == false {
+	// Built-in skills appear in every search (GitHub #1198), so the draft is
+	// looked for by its id, not by a zero count.
+	if strings.Contains(sr, id) {
 		t.Fatalf("draft should not appear in search, got %s", sr)
 	}
 
@@ -112,7 +114,7 @@ func TestSkillSearch_OnlyReturnsActive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("search: %v", err)
 	}
-	if !strings.Contains(sr, "gate") {
+	if !strings.Contains(sr, id) {
 		t.Fatalf("approved skill should appear in search, got %s", sr)
 	}
 }

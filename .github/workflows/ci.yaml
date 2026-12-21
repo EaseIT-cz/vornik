@@ -44,7 +44,8 @@ jobs:
       postgres:
         # pgvector-bundled Postgres: the memory subsystem declares vector()
         # columns, so the vanilla postgres image fails at that migration.
-        image: pgvector/pgvector:pg16
+        # Pinned by digest, as the bundled Postgres is.
+        image: pgvector/pgvector@sha256:e838cd233b5941791bc946b55c6bfc7daa2eaab344941e33345e734908a940d5
         env:
           POSTGRES_USER: vornik
           POSTGRES_PASSWORD: vornik

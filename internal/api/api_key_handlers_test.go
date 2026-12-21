@@ -152,6 +152,18 @@ func (m *memAPIKeyRepo) UpdateAllowPush(_ context.Context, id string, allowed bo
 
 func (*memAPIKeyRepo) UpdateDefaultRepoScope(context.Context, string, string) error { return nil }
 
+func (m *memAPIKeyRepo) UpdateBudgetCap(_ context.Context, id string, capUSD *float64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, r := range m.rows {
+		if r.ID == id {
+			r.BudgetCapUSD = capUSD
+			return nil
+		}
+	}
+	return persistence.ErrAPIKeyNotFound
+}
+
 func (m *memAPIKeyRepo) RevokeByName(_ context.Context, name string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

@@ -34,6 +34,7 @@ var wholeIDs854 = map[string]map[string]struct {
 	count  int
 }{
 	"admin_agents.html":            {"{{.ID}}": {chosenByAPerson, 1}},
+	"companion.html":               {"{{.ID}}": {chosenByAPerson, 1}}, // #1212: the project selector's label
 	"admin_users.html":             {"{{.ID}}": {chosenByAPerson, 1}},
 	"operator_accounts.html":       {"{{.ID}}": {chosenByAPerson, 1}},
 	"memory_index.html":            {"{{.ID}}": {chosenByAPerson, 1}},

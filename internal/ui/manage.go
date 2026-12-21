@@ -17,6 +17,7 @@ type manageCard struct {
 // managePurpose is each Manage destination's one line, in plain words.
 var managePurpose = map[string]string{
 	"projects":     "Your assistants: what each does, its settings and its keys.",
+	"companion":    "Create a key for Claude Code, Codex or another assistant, and see the ones you made.",
 	"integrations": "The channels and services your assistants can use.",
 	"admin-keys":   "API keys and the credentials Vornik keeps for you.",
 	"admin-agents": "The coding agents connected to this instance.",

@@ -107,6 +107,7 @@ func TestTemplateDriftPointer_RegistryNamesMatchWhatTheChecksEmit(t *testing.T) 
 		"checkDispatcherRole":        h.checkDispatcherRole(false).Name,
 		"checkRoleLibrary":           h.checkRoleLibrary().Name,
 		"checkRoleOutputCap":         h.checkRoleOutputCap().Name,
+		"checkMCPRoleUnreachable":    h.checkMCPRoleUnreachable(false).Name,
 	}
 	for method, name := range doctorCheckConfigPointer {
 		if name == "" {

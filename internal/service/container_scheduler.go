@@ -386,6 +386,7 @@ func (c *Container) initScheduler() error {
 			c.Logger.Warn().Err(terr).Str("dir", templatesDir).
 				Msg("spawn_project: template catalog load failed; spawn handler will return CROSS_PROJECT_DISABLED")
 		} else {
+			cat.SetDaemonFacts(c.templateDaemonFacts)
 			spawnCatalog = cat
 			spawnConfigsDir = configsDir
 		}

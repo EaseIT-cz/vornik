@@ -137,6 +137,33 @@ type Catalog struct {
 	// stabilised in List() via a sort, so callers iterate in a
 	// deterministic order.
 	manifests map[string]Manifest
+
+	// facts reports what the daemon provides, for templates that render
+	// differently with it (GitHub #1216). Nil renders as "provides nothing".
+	facts func() DaemonFacts
+}
+
+// DaemonFacts is what the daemon provides that a template may render on.
+// Each fact reaches a template as a reserved key, set on every render so a
+// template can test it (missingkey=error would refuse an absent one):
+//
+//	Scraper → .daemonScraper: the daemon-wide mcp.servers names "scraper".
+//
+// The key is reserved: it overwrites a parameter of the same name. Test it
+// only for truth ({{if .daemonScraper}}): the flat path carries "" or "true",
+// the multi-value path false or true (code review 574c F5).
+type DaemonFacts struct {
+	Scraper bool
+}
+
+// SetDaemonFacts wires what the daemon provides into this catalog's renders.
+func (c *Catalog) SetDaemonFacts(f func() DaemonFacts) { c.facts = f }
+
+func (c *Catalog) daemonFacts() DaemonFacts {
+	if c == nil || c.facts == nil {
+		return DaemonFacts{}
+	}
+	return c.facts()
 }
 
 // Load walks the templates root and parses every immediate
@@ -258,6 +285,10 @@ func (c *Catalog) MaterialiseFiles(m Manifest, params map[string]string) (map[st
 	cleaned, err := ValidateParams(m, params)
 	if err != nil {
 		return nil, err
+	}
+	cleaned["daemonScraper"] = ""
+	if c.daemonFacts().Scraper {
+		cleaned["daemonScraper"] = "true"
 	}
 	out := make(map[string]string, len(m.Files))
 	for _, fm := range m.Files {

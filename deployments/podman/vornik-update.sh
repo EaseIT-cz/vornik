@@ -787,7 +787,7 @@ echo "upgrade_completed_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$BK/STATE.txt"
 
 NEW_DBVER="$(pg 'SELECT max(version) FROM migrations;')"
 
-# Scheduled backups (#1203): an install from before 2027.1.0 has no timer.
+# Scheduled backups (#1203): an install from before 2026.12.7 has no timer.
 # The script never replaces an existing vornik-backup unit and never fails.
 if [[ -x "$REPO_DIR/deployments/podman/install-backup-timer.sh" ]]; then
   "$REPO_DIR/deployments/podman/install-backup-timer.sh" "$HOME/.config/systemd/user" \

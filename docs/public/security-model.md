@@ -461,7 +461,10 @@ flowchart TB
       against a schema it does not know.
   - **Backups.** Every backup archive is readable by its owner only. A
     *restorable* backup also carries the secret store's key; it is as
-    sensitive as the secrets. A restore writes secrets only into the
+    sensitive as the secrets. The daily scheduled backup (since 2026.12.7)
+    is restorable, so `retention.backup_dir` holds that key in each of the
+    newest `retention.backup_keep` archives (7 by default); keep the
+    directory as private as the secret store. A restore writes secrets only into the
     directory provisioning created and never through a link inside it.
   - **The owner export:**
     - **Contents.** It leaves out the secrets, redacts the configuration,
@@ -1106,4 +1109,4 @@ flowchart TB
 See [Security policy](security.md) for how to report a vulnerability and
 which versions are supported.
 
-<!-- summary-reviewed-through: 2026.12.6 -->
+<!-- summary-reviewed-through: 2026.12.7 -->

@@ -284,7 +284,7 @@ PostgreSQL. Three differences:
 
 ### Scheduled backups
 
-From 2027.1.0 the installer and the updater set up a daily backup. A user
+From 2026.12.7 the installer and the updater set up a daily backup. A user
 timer, `vornik-backup.timer`, runs `vornikctl backup --scheduled` at 03:30 at
 low CPU and disk priority. Each run:
 

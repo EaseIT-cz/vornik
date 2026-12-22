@@ -1959,8 +1959,8 @@ type RetentionConfig struct {
 	// and the oldest beyond BackupKeep (0 → 7, at least 2) are deleted. The
 	// doctor's backups check reads the same two keys. GitHub #1203; scheduled
 	// backups design §4.
-	BackupDir  string `yaml:"backup_dir" since:"2027.1.0" doc:"Directory for scheduled backups (empty = ~/vornik-backups). Only vornik-scheduled-*.tgz archives in it are ever pruned."`
-	BackupKeep int    `yaml:"backup_keep" since:"2027.1.0" doc:"Scheduled backups kept, newest first (0 = 7; at least 2)."`
+	BackupDir  string `yaml:"backup_dir" since:"2026.12.7" doc:"Directory for scheduled backups (empty = ~/vornik-backups). Only vornik-scheduled-*.tgz archives in it are ever pruned."`
+	BackupKeep int    `yaml:"backup_keep" since:"2026.12.7" doc:"Scheduled backups kept, newest first (0 = 7; at least 2)."`
 }
 
 // ServerConfig holds HTTP server configuration.
@@ -2903,7 +2903,7 @@ type ChatRouterConfig struct {
 	// /api/tags and the OpenAI-compatible /v1/models, to these sub-providers
 	// (GitHub #1228). The console's /api/v1/models stays complete, and a model
 	// from another provider is still served by name.
-	ClientListProviders []string `yaml:"client_list_providers" doc:"Sub-providers whose models the client model lists show (Ollama /api/tags and OpenAI /v1/models), for example [ollama_cloud, http]. Empty lists every provider. The console's /api/v1/models stays complete, and a model from another provider is still served by name. Each name must be an enabled sub-provider."`
+	ClientListProviders []string `yaml:"client_list_providers" since:"2026.12.7" doc:"Sub-providers whose models the client model lists show (Ollama /api/tags and OpenAI /v1/models), for example [ollama_cloud, http]. Empty lists every provider. The console's /api/v1/models stays complete, and a model from another provider is still served by name. Each name must be an enabled sub-provider."`
 
 	// ModelFallbacks maps a primary model to a fallback ("twin") model for the
 	// NON-swarm chat paths (dispatcher/autonomy/wizard + pinned workers). When a

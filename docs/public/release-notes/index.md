@@ -1,7 +1,7 @@
 ---
 sources:
     - path: docs/release-notes
-      sha256: 9d7301456d20e9567ae4b804d1fe9e8a49a66c5b494cdc75e296531d391f1e81
+      sha256: b7fa9e5e0adac1101ab3fcce7b73d6cad69a2900bf6838e0e8c694e9b8bc0980
 ---
 # Release Notes
 
@@ -20,6 +20,12 @@ behavior changes, and notable fixes. Internal-only changes are omitted.
 ## 2027.1.0 — Coanda
 
 *Draft: this release is not out yet; sections are added as work lands.*
+
+## 2026.12.7 — Cifa
+
+People who use a project, not only its administrators, can edit its workflows and swarms. Every model an Ollama or OpenAI-compatible client such as Home Assistant is offered now works. A companion key saved in the Claude Code plugin's settings works for every command. The database moves to a pinned image, and backups run every day.
+
+**Before upgrading:** the update moves the database to a pinned image and installs a daily backup timer; read the upgrade requirements below.
 
 ### Upgrade requirements
 
@@ -65,6 +71,20 @@ behavior changes, and notable fixes. Internal-only changes are omitted.
 - **Projects whose roles use the web scraper can reach it.** Where the scraper runs, installing or updating registers it, and new research and documentation projects can use its read-only tools. `vornikctl doctor` names projects that cannot reach a tool their roles name, and `vornikctl doctor --fix` connects them to the scraper.
 
 - **A project created from a template works, or is not created.** If the new project cannot be loaded, the console now removes it and says why, instead of showing a project whose configuration check is red.
+
+- **Memory search no longer hides chunks after a partial restore.** Chunks restored without their index records stay searchable.
+
+- **The Claude Code plugin's commands work on a Python with no root certificates**, as on a python.org Python on macOS. They verify against the system trust store; verification is never turned off.
+
+- **The Artifacts page works on a system install**, instead of answering "Project workspace path not configured" while tasks run.
+
+- **The agent install guide asks whether you already have a Vornik** before installing, and connects to an existing one instead of installing a second.
+
+- **The legal pack is updated:** privacy notice 1.4, terms 1.1, sub-processors 1.1.
+
+### The name
+
+**Cifa,** the eighth and last release under the name before the 2027 line, Coanda, begins in January. CIFA is *Calculatorul Institutului de Fizică Atomică*, the computer of the Institute of Atomic Physics at Măgurele, near Bucharest. Victor Toma's CIFA-1, commissioned in April 1957, was Romania's first electronic computer, and it ran only about two hours a day for two years before it was scrapped. Its line lived on: CIFA-2 in 1959, CIFA-3 in 1961 and CIFA-4 in 1962, and Bulgaria's first computer, Vitosha, was built on the CIFA-3 model. A line that ends well hands its work to the next; this release closes the year's line the same way.
 
 ## 2026.12.6 — Cifa
 

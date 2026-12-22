@@ -163,7 +163,7 @@ updater, which has no gate: read that release's box yourself.
    out. The update warns about it and names the command that installs the
    shipped unit; the updater never rewrites the unit itself.
 
-   **The database image** (since 2027.1.0): right after the service stops,
+   **The database image** (since 2026.12.7): right after the service stops,
    `pg-image-step.sh` moves the bundled Postgres to the image
    `deps.compose.yaml` pins, when it runs another one. It keeps the old image
    (tagged `localhost/vornik-postgres-previous:<UTC>`, recorded in the
@@ -188,7 +188,7 @@ updater, which has no gate: read that release's box yourself.
    `vornikctl retention upgrade-dumps --dir "$HOME" --apply`. See
    [Database dumps are pruned](#database-dumps-are-pruned) below. A failure
    here is a warning; the upgrade has already succeeded.
-8. **Scheduled backups** (since 2027.1.0, #1203) — runs
+8. **Scheduled backups** (since 2026.12.7, #1203) — runs
    `install-backup-timer.sh`, which installs and enables the daily
    `vornik-backup.timer` when neither `vornik-backup.service` nor
    `vornik-backup.timer` exists in `~/.config/systemd/user`. An existing unit

@@ -244,4 +244,4 @@ Contributions welcome under a [CLA](docs/public/contributing.md)
 
 </div>
 
-<!-- summary-reviewed-through: 2026.12.6 -->
+<!-- summary-reviewed-through: 2026.12.7 -->

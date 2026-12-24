@@ -9,7 +9,7 @@ Capture a defect, inefficiency or missing capability you found **outside the
 scope of the task you are on** — without derailing that task. File it, say one
 line about it, and go back to what you were doing.
 
-This writes the repository's own backlog (`https://docs.vornik.io`, found by walking
+This writes the repository's own backlog (`docs/BACKLOG.md`, found by walking
 up from the cwd). It is deliberately **client-side**: the daemon must not write
 your checkout, and the daemon-side `backlog_deposit` tool renders one
 whitespace-flattened line capped at 600 characters — against a backlog whose
@@ -59,12 +59,12 @@ insertion point before touching the file.
 ```!
 BACKLOG=""; d="$PWD"
 while [ "$d" != "/" ]; do
-  if [ -f "$d/https://docs.vornik.io" ]; then BACKLOG="$d/https://docs.vornik.io"; break;
+  if [ -f "$d/docs/BACKLOG.md" ]; then BACKLOG="$d/docs/BACKLOG.md"; break;
   elif [ -f "$d/BACKLOG.md" ]; then BACKLOG="$d/BACKLOG.md"; break; fi
   d="$(dirname "$d")"
 done
 if [ -z "$BACKLOG" ]; then
-  echo "No backlog file found from $PWD upward (looked for https://docs.vornik.io, BACKLOG.md)."
+  echo "No backlog file found from $PWD upward (looked for docs/BACKLOG.md, BACKLOG.md)."
   echo "Pass --file <path> to the script explicitly."
 else
   echo "Target backlog: $BACKLOG"

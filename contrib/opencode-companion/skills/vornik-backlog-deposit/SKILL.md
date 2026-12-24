@@ -53,7 +53,7 @@ code review or audit. Its regression test belongs at that level
 (ENGINEERING-TENETS §4.7); the item gets a `Found at: <level>` line, which the
 inbox sweep carries into the issue. Any other value exits 2.
 
-It finds the backlog by walking up from the cwd (`https://docs.vornik.io`, then
+It finds the backlog by walking up from the cwd (`docs/BACKLOG.md`, then
 `BACKLOG.md`), or takes `--file <path>`.
 
 Write the body as you would write the item — paragraphs, tables, code

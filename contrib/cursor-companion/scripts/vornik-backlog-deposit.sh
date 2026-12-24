@@ -34,7 +34,7 @@
 #   --found-at <level> optional; where the bug was found (ENGINEERING-TENETS
 #                      §4.7): unit | integration | executor-e2e | e2e-lane |
 #                      production | review
-#   --file    <path>   backlog file (default: nearest https://docs.vornik.io, then BACKLOG.md)
+#   --file    <path>   backlog file (default: nearest docs/BACKLOG.md, then BACKLOG.md)
 #   --dry-run          print what would be written; touch nothing
 #   --allow-duplicate  deposit even if a similar title already exists
 #
@@ -80,14 +80,14 @@ esac
 if [ -z "$FILE" ]; then
   _d="$PWD"
   while [ "$_d" != "/" ]; do
-    if   [ -f "$_d/https://docs.vornik.io" ]; then FILE="$_d/https://docs.vornik.io"; break
+    if   [ -f "$_d/docs/BACKLOG.md" ]; then FILE="$_d/docs/BACKLOG.md"; break
     elif [ -f "$_d/BACKLOG.md" ];      then FILE="$_d/BACKLOG.md"; break
     fi
     _d="$(dirname "$_d")"
   done
 fi
 if [ -z "$FILE" ] || [ ! -f "$FILE" ]; then
-  echo "error: no backlog file found (looked for https://docs.vornik.io then BACKLOG.md from $PWD upward)." >&2
+  echo "error: no backlog file found (looked for docs/BACKLOG.md then BACKLOG.md from $PWD upward)." >&2
   echo "       Pass --file <path> to name one explicitly." >&2
   exit 5
 fi

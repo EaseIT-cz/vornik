@@ -251,9 +251,15 @@ holds it, exactly as git reports it (`git -C <file's dir> rev-parse
 --show-prefix` plus the file name), ending in the artifact's `name`. The path
 is the document's identity: re-ingesting the same path in the same
 `repo_scope` supersedes the earlier versions, so memory serves only the
-newest. Take `repo_scope` from the FILE's repository (`git -C <file's dir>
-config --get remote.origin.url`), not your working directory, and send one
-repository's files per call. Always send `repo_scope` with a `path`: without
+newest. Take `repo_scope` from the FILE's repository, not your working
+directory, with this command. It prints the scope only: a clone address may
+hold a password or token, so never print the address itself.
+
+```bash
+git -C <file's dir> config --get remote.origin.url | sed -E 's#\.git$##; s#^(https?|ssh)://([^/]*@)?##; s#^[^:/@]+@##; s#^([^:/]*):#\1/#'
+```
+
+Send one repository's files per call. Always send `repo_scope` with a `path`: without
 a scope nothing supersedes, so the daemon refuses a `path` with no
 `repo_scope` unless the key has a default scope. A file outside any
 repository gets no `path`. To label the outputs, put `tag=<label>` in the
@@ -350,20 +356,27 @@ scope, else project-wide, as before migration 75.
 <!-- end only -->
 <!-- only:codex,connector -->
 No hook states a scope here: resolve it yourself, once per session, or
-deposits land unscoped and pollute other repositories' recalls. Run `git
-config --get remote.origin.url` and normalize it to a stable `host/path`
-token, the same rules the Claude Code hook uses so scopes do not drift
-between clients:
+deposits land unscoped and pollute other repositories' recalls. This command
+prints a stable `host/path` token, by the same rules as the Claude Code hook,
+so scopes do not drift between clients:
 
-- strip a trailing `.git`;
-- strip the scheme (`https://`, `http://`, `ssh://`);
-- strip a leading `<user>@` (such as `git@`) before the first `:` or `/`;
-- replace the first `:` with `/`.
+```bash
+git config --get remote.origin.url | sed -E 's#\.git$##; s#^(https?|ssh)://([^/]*@)?##; s#^[^:/@]+@##; s#^([^:/]*):#\1/#'
+```
+
+It strips a trailing `.git`, the scheme (`https://`, `http://`, `ssh://`) and
+whatever stands before the host (`git@`, `user:token@`), and replaces the
+first `:` with `/`:
 
 ```text
-https://github.com/acme/widgets.git  -> github.com/acme/widgets
-git@github.com:acme/widgets.git      -> github.com/acme/widgets
+https://github.com/acme/widgets.git             -> github.com/acme/widgets
+https://user:token@github.com/acme/widgets.git  -> github.com/acme/widgets
+git@github.com:acme/widgets.git                 -> github.com/acme/widgets
 ```
+
+Never print the clone address itself, and never pass a scope that holds an
+`@` before the host: the address may hold a password or token. If you cannot
+run the command, ask the user for the scope.
 
 Do not hand-guess or recase the token (`github.com/Acme/Widgets` is WRONG
 for the examples above): derive it from the remote so it matches the scope

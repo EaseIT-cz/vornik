@@ -285,7 +285,7 @@
     {
       "bundle": "claude-code",
       "file": "contrib/claude-code-companion/scripts/rag_ingest_cmd.py",
-      "line": 334,
+      "line": 310,
       "tool": "delegate",
       "arguments": {
         "workflow": "companion-rag-ingest",
@@ -316,7 +316,7 @@
     {
       "bundle": "claude-code",
       "file": "contrib/claude-code-companion/scripts/upload_cmd.py",
-      "line": 245,
+      "line": 222,
       "tool": "delegate",
       "arguments": {
         "workflow": "companion-architectural-review",
@@ -334,7 +334,7 @@
     {
       "bundle": "claude-code",
       "file": "contrib/claude-code-companion/hooks/session-start.sh",
-      "line": 292,
+      "line": 299,
       "tool": "list",
       "arguments": {
         "limit": 20
@@ -343,7 +343,7 @@
     {
       "bundle": "claude-code",
       "file": "contrib/claude-code-companion/hooks/session-start.sh",
-      "line": 365,
+      "line": 372,
       "tool": "recent_memory",
       "arguments": {
         "limit": 5,

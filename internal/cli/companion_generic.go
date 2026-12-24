@@ -179,7 +179,7 @@ func companionInstructionsText(id companionIdentity) string {
 	b.WriteString("- When a session starts, call Vornik's `recent_memory` to catch up on what is known.\n")
 	b.WriteString("- Your assistant shows Vornik's tools under a prefix (Gemini CLI: `mcp_vornik_recall`; opencode: `vornik_recall`): call the tool whose name ends in Vornik's tool name, such as `recall`.\n")
 	if id.DefaultScope == "" {
-		b.WriteString("- Pass `repo_scope` (this repository's remote, such as `github.com/ORG/REPO`) to `remember`, `recall` and `delegate`: this key has no default.\n")
+		b.WriteString("- Pass `repo_scope` (this repository's remote without any user name or token, such as `github.com/ORG/REPO`) to `remember`, `recall` and `delegate`: this key has no default.\n")
 	}
 	b.WriteString("\n")
 	b.WriteString(strings.TrimSpace(id.Instructions))

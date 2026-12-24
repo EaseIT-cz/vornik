@@ -203,6 +203,7 @@ fi
 #
 # Token convention (matches the chunk-side semantics):
 #   - origin = https://github.com/X/Y(.git) → "github.com/X/Y"
+#   - origin = https://user:token@host/X/Y  → "host/X/Y"
 #   - origin = git@github.com:X/Y(.git)     → "github.com/X/Y"
 #   - origin = ssh://git@host/path          → "host/path"
 #   - repo with no remote → repo basename
@@ -225,25 +226,31 @@ resolve_repo_scope() {
   remote_url=$(git -C "$PWD" config --get remote.origin.url 2>/dev/null) || true
   if [[ -n "$remote_url" ]]; then
     remote_url="${remote_url%.git}"
-    # Strip scheme first so any embedded "user@" sits at the start.
-    remote_url="${remote_url#https://}"
-    remote_url="${remote_url#http://}"
-    remote_url="${remote_url#ssh://}"
-    # Then strip any "<user>@" prefix — git@, gitlab@, custom-bot@,
-    # https://user@host — anything that's a user separator BEFORE
-    # the first ":" or "/". This is what the /vornik-{upload,rag-
-    # ingest} Python resolvers do; the shell side has to match so
-    # session-start scope and slash-command scope can't drift.
+    case "$remote_url" in
+      https://*|http://*|ssh://*)
+        # Drop the scheme and any "user:token@" before the host. The
+        # credential must not become part of the scope, which is sent to
+        # Vornik (GitHub #1294). The host follows the LAST "@": a password
+        # may hold one.
+        remote_url="${remote_url#*://}"
+        local host="${remote_url%%/*}"
+        remote_url="${host##*@}${remote_url#"$host"}"
+        ;;
+    esac
+    # Without a scheme (git@host:path): strip "<user>@" only when the "@"
+    # comes before the first ":" or "/"; otherwise it is inside the path.
+    # scripts/vornik_scope.py holds the same rule for /upload and
+    # /rag-ingest: change them together.
     if [[ "$remote_url" == *"@"* ]]; then
       local before_at="${remote_url%%@*}"
-      # Confirm the "@" actually precedes the first ":" or "/".
-      # Without this guard, "host/path/user@artifact" would get
-      # mangled (unlikely in a git remote, but cheap to protect).
       if [[ "$before_at" != *":"* && "$before_at" != *"/"* ]]; then
         remote_url="${remote_url#*@}"
       fi
     fi
-    remote_url="${remote_url/://}"
+    # host:path becomes host/path; a ":" after the first "/" stays.
+    if [[ "${remote_url%%/*}" == *":"* ]]; then
+      remote_url="${remote_url/://}"
+    fi
     printf '%s' "$remote_url"
     return
   fi
@@ -267,7 +274,7 @@ MCP_URL="$VORNIK_URL/api/v1/mcp/companion"
 # client by its signature (error 1010), which blocked every /upload (GitHub
 # #628). Keep the version equal to plugin.json; scripts/user_agent_test.sh
 # checks it.
-VORNIK_UA="vornik-companion/0.55.0 (claude-code)"
+VORNIK_UA="vornik-companion/0.56.2 (claude-code)"
 
 # build_digest emits the digest's markdown to stdout. Wrapped in a
 # function so the caller can capture it once at the end and emit the

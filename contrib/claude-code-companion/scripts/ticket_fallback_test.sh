@@ -101,6 +101,17 @@ grep -q 'Call call_ticket again' <<<"$OUT2" || fail "a refused ticket did not sa
 [ ! -e "$KEPT" ] || fail "a refused ticket run left the kept arguments"
 pass "a refused ticket says to call call_ticket again"
 
+# --- a ticket that does not allow the call: a new one will not help (#1231) ---
+serve
+block upload "companion-doc-review \"check this\" $TMP/doc.md" "http://127.0.0.1:$PORT"
+OUT="$(run_block)"; kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null; SRV=
+CMD="$(step "$OUT")"
+echo 403 > "$TMP/status"; serve
+CMD="$(sed -E -e "s#VORNIK_URL=('[^']*'|[^ ]*)#VORNIK_URL='http://127.0.0.1:$PORT'#" -e "s#<ticket>#vo_tk_forbidden#" <<<"$CMD")"
+OUT2="$(env -i HOME="$TMP" PATH="/usr/bin:/bin" TMPDIR="$TMP" bash -c "$CMD" 2>&1)"; wait "$SRV" 2>/dev/null; SRV=; rm -f "$TMP/status"
+grep -q 'A new ticket will not help' <<<"$OUT2" || fail "a 403 on a ticket gave no reason: $OUT2"
+pass "a ticket that does not allow the call says a new one will not help"
+
 # --- a quote in TMPDIR cannot break out of the printed command (review) ---
 QT="$TMP/it's here"; mkdir -p "$QT"
 serve
@@ -124,6 +135,14 @@ run_block >/dev/null; kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null; SRV=
 [ ! -e "$old" ] || fail "an abandoned kept file was not swept"
 [ -e "$young" ] || fail "a kept file still in use was swept"
 pass "an abandoned kept file is swept; one in use is kept"
+
+# --- and by a run that has a key (#1231) ---
+: > "$old"; touch -d '20 minutes ago' "$old"
+serve
+block upload "companion-doc-review \"check this\" $TMP/doc.md" "http://127.0.0.1:$PORT"
+run_block VORNIK_COMPANION_TOKEN=sk-vornik-sweep >/dev/null; wait "$SRV" 2>/dev/null; SRV=
+[ ! -e "$old" ] || fail "a run with a key left an abandoned kept file"
+pass "a run with a key sweeps an abandoned kept file"
 
 # --- a key in the environment still wins: no ticket step ---
 serve

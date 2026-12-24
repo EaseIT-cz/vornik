@@ -12,7 +12,8 @@ description: |
 
 In this harness the tools are `mcp__vornik__recall`, `mcp__vornik__remember`,
 `mcp__vornik__memory_correct` and `mcp__vornik__delegate`. Pass the
-repository's scope (its git remote as `host/owner/repo`) as `repo_scope`. To
+repository's scope (its git remote as `host/owner/repo`, without any user name
+or token; the delegate skill has the command) as `repo_scope`. To
 send a record and the files it describes to a workflow, delegate with base64
 `inputArtifacts`, each with its repository `path`; see the delegate skill.
 

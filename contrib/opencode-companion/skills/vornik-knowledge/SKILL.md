@@ -65,10 +65,14 @@ its body and apply it rather than reinventing it.
 
 No session-start hook injects a scope here, so — as with the memory tools — you MUST
 resolve `repo_scope` yourself and pass it on every skill call, or rely on the
-key's default scope. Derive the canonical `<host>/<path>` token from
-`git config --get remote.origin.url` (strip `.git`, scheme, and any leading
-`user@`; replace the first `:` with `/`). Pass `repo_scope="*"` only for a
-genuinely cross-repo procedure.
+key's default scope. This command prints the canonical `<host>/<path>` token.
+Never print the clone address itself: it may hold a password or token.
+
+```bash
+git config --get remote.origin.url | sed -E 's#\.git$##; s#^(https?|ssh)://([^/]*@)?##; s#^[^:/@]+@##; s#^([^:/]*):#\1/#'
+```
+
+Pass `repo_scope="*"` only for a genuinely cross-repo procedure.
 
 ## Capability errors
 

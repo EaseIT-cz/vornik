@@ -201,9 +201,15 @@ holds it, exactly as git reports it (`git -C <file's dir> rev-parse
 --show-prefix` plus the file name), ending in the artifact's `name`. The path
 is the document's identity: re-ingesting the same path in the same
 `repo_scope` supersedes the earlier versions, so memory serves only the
-newest. Take `repo_scope` from the FILE's repository (`git -C <file's dir>
-config --get remote.origin.url`), not your working directory, and send one
-repository's files per call. Always send `repo_scope` with a `path`: without
+newest. Take `repo_scope` from the FILE's repository, not your working
+directory, with this command. It prints the scope only: a clone address may
+hold a password or token, so never print the address itself.
+
+```bash
+git -C <file's dir> config --get remote.origin.url | sed -E 's#\.git$##; s#^(https?|ssh)://([^/]*@)?##; s#^[^:/@]+@##; s#^([^:/]*):#\1/#'
+```
+
+Send one repository's files per call. Always send `repo_scope` with a `path`: without
 a scope nothing supersedes, so the daemon refuses a `path` with no
 `repo_scope` unless the key has a default scope. A file outside any
 repository gets no `path`. To label the outputs, put `tag=<label>` in the

@@ -96,8 +96,9 @@ plugs in without any vornik-side change.
     Guards against the characteristic failure: a confident, plausible,
     nonexistent config key.
   - `configure-vornik` — configuring a deployment: finding the config
-    tree the daemon actually reads, scaffolding projects and swarms, and
-    the validate → reload → confirm loop.
+    tree the daemon actually reads, scaffolding projects and swarms, the
+    validate → reload → confirm loop, and choosing a model for every role
+    and memory step.
   - `validate-install` — checking a deployment against the published
     reference architecture: strictly read-only, resolved state over
     configured state, and a severity split that keeps absent optional

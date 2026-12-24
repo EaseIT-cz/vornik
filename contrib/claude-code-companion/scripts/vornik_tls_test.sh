@@ -8,7 +8,7 @@
 # simulated through the helper's seam.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-tmp=$(mktemp -d); trap 'kill "${srv:-0}" 2>/dev/null || true; rm -rf "$tmp"' EXIT
+tmp=$(mktemp -d); trap '[ -z "${srv:-}" ] || kill "$srv" 2>/dev/null || true; rm -rf "$tmp"' EXIT
 command -v openssl >/dev/null || { echo "SKIP: openssl not installed"; exit 0; }
 
 # A throwaway CA and a server certificate for 127.0.0.1.

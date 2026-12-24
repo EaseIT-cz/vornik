@@ -99,8 +99,9 @@ SELECT extversion FROM pg_extension WHERE extname = 'vector';
 ```
 
 pgvector present, migrations at head, and the embedding column's dimension matching
-the configured model. A dimension mismatch fails *every* insert, so it presents as
-a total memory outage rather than as degraded quality.
+the configured model. With a mismatch no vector can be stored: from 2027.1.0 the
+daemon logs one error and memory searches by keyword only; before that every
+vector insert failed.
 
 **5. Memory.** `GET /api/v1/memory/stats` for `chunksTotal` / `chunksEmbedded` /
 `queueDepth`, then `SELECT count(*) FROM memory_embed_dlq` for failures. A large

@@ -239,4 +239,33 @@ else
   fail "/upload --scope was not honoured outside a repository: $(cat "$tmp/out")"
 fi
 
+# --- GitHub #1294 (found at: review): a clone address may hold a credential.
+# user:token@host used to become the scope user/token@host/..., so the token
+# was sent to Vornik with every call. Both commands, each address shape.
+mkdir -p "$tmp/cred"
+echo "e" > "$tmp/cred/e.md"
+git -C "$tmp/cred" init -q
+while read -r url want; do
+  git -C "$tmp/cred" config remote.origin.url "$url"
+  for c in rag-ingest upload; do
+    if [ "$c" = upload ]; then
+      run_upload companion-architectural-review '"review this"' "$tmp/cred/e.md"
+    else
+      run "$tmp/cred/e.md"
+    fi
+    if [ -s "$tmp/requests.jsonl" ] && req | grep -F "\"repo_scope\": \"$want\"" >/dev/null; then
+      pass "/$c: $url gives $want"
+    else
+      fail "/$c: $url did not give $want: $(req 2>/dev/null) $(cat "$tmp/out")"
+    fi
+  done
+done <<'CASES'
+https://user:tok@git.example/o/r.git git.example/o/r
+https://tok@git.example/o/r git.example/o/r
+https://u:p@ss@git.example/o/r git.example/o/r
+ssh://git@git.example/o/r.git git.example/o/r
+git@git.example:o/r.git git.example/o/r
+https://git.example/o/r@v2 git.example/o/r@v2
+CASES
+
 [ "$fails" -eq 0 ] || exit 1

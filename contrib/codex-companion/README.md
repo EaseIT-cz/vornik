@@ -38,7 +38,8 @@ packaging is different.
   `vornik-docs` (where the documentation lives, with the real site map, and
   `vornikctl --help` ahead of recall so Codex quotes flags that exist),
   `configure-vornik` (find the config tree the daemon actually reads,
-  scaffold, then validate → reload → confirm), `validate-install` (check a
+  scaffold, validate → reload → confirm, and choose a model for every role
+  and memory step), `validate-install` (check a
   deployment against the published reference architecture, read-only, on
   resolved state rather than configured state), `troubleshoot-vornik`
   (route by symptom through the doctor, the failure-class playbook, and

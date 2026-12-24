@@ -14,8 +14,14 @@ import { fileURLToPath } from "node:url";
 
 // 0.2.0: the delegate and knowledge skills follow the Codex copies' wording
 // change (GitHub #1198).
+// 0.4.2: the delegate and knowledge skills give one command that prints the
+// memory scope without a password or token from the clone address (GitHub #1294).
+// 0.4.1: configure-vornik says that setup asks a wide embedding model for vectors
+// that fit (GitHub #1191).
+// 0.4.0: configure-vornik helps pick the model for every role and memory step
+// (GitHub #1192).
 // 0.3.0: the delegate skill follows the one shared text (GitHub #1213).
-const VERSION = "0.3.0";
+const VERSION = "0.4.2";
 const TESTED_OPENCODE = "1.14.37";
 void VERSION; void TESTED_OPENCODE; // read by vornikctl companion doctor, not here
 

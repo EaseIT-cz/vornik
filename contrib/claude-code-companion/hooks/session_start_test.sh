@@ -315,4 +315,23 @@ if grep -q "where Claude Code starts" <<<"$(printf '%s' "$OUT" | jq -r '.hookSpe
 OUT="$(env -i HOME="$SI" PATH="$SI/bin:/usr/bin:/bin" STUB_FAIL=1 CLAUDE_PLUGIN_OPTION_COMPANION_AUTH=signin VORNIK_URL="http://127.0.0.1:1" bash "$HOOK" </dev/null 2>/dev/null)"
 grep -q "where Claude Code starts" <<<"$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.additionalContext')" || fail "#1117: an unusable option-only signin did not name the variable: $OUT"
 
+# --- GitHub #1294 (found at: review): a clone address may hold a credential.
+# user:token@host used to become the scope user/token@host/..., so the token
+# was sent to Vornik with every call. The same cases as
+# scripts/scope_resolution_test.sh.
+git -C "$SI" init -q repo
+while read -r url want; do
+  git -C "$SI/repo" config remote.origin.url "$url"
+  OUT="$(cd "$SI/repo" && env -i HOME="$SI" PATH="/usr/bin:/bin" VORNIK_COMPANION_TOKEN=test-token VORNIK_URL="http://127.0.0.1:1" bash "$HOOK" </dev/null 2>/dev/null)"
+  CTX="$(printf '%s' "$OUT" | jq -r '.hookSpecificOutput.additionalContext')"
+  grep -qF "repo_scope: \"$want\"" <<<"$CTX" || fail "#1294: $url did not give the scope $want: $(grep -m1 'repo_scope: "' <<<"$CTX")"
+done <<'CASES'
+https://user:tok@git.example/o/r.git git.example/o/r
+https://tok@git.example/o/r git.example/o/r
+https://u:p@ss@git.example/o/r git.example/o/r
+ssh://git@git.example/o/r.git git.example/o/r
+git@git.example:o/r.git git.example/o/r
+https://git.example/o/r@v2 git.example/o/r@v2
+CASES
+
 echo "PASS: session-start.sh emits every standing directive on both paths, skips the digest on --refresh, and degrades cleanly without a token"

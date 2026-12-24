@@ -4,8 +4,8 @@ description: |
   Teaches opencode how to help an operator configure a Vornik deployment —
   daemon settings, projects, swarms, workflows, models, secrets, channels.
   Use this skill whenever the user wants to set up, change, or add something
-  to Vornik's configuration: "add a project", "change the model", "connect a
-  channel", "where do I put this API key", "how do I turn X on", and
+  to Vornik's configuration: "add a project", "change the model", "which
+  model should each role or memory step use", "connect a channel", "where do I put this API key", "how do I turn X on", and
   "connect Claude / Codex / Hermes to Vornik", "let my assistant use Vornik
   as a broker", "pair my phone". The core
   discipline is: find the tree the running daemon actually reads, scaffold
@@ -162,8 +162,11 @@ no check for those at all. A clean `env_file_freshness` therefore does not
 mean "the environment is fresh". After changing the unit itself, restart;
 don't wait for a check to tell you to.
 
-Rule of thumb: edits *inside* the config file or registry tree reload; edits
-to what the unit hands the process do not.
+Rule of thumb: edits to the **registry tree** reload. Most settings in the
+**config file** do not: the reload accepts the file, but Vornik read those
+settings once, at start. `config reload-status` names some of them, not all.
+Unless the docs say a setting reloads, restart. Edits to what the unit hands
+the process always need a restart.
 
 ## Step 6 — The restart guard
 
@@ -191,6 +194,167 @@ vornikctl swarm list
 
 An object that is absent from these lists did not load, however good the YAML
 looks on disk.
+
+## Choosing the model for each part of Vornik
+
+Offer this once at setup ("Shall we check which AI model each part of Vornik
+uses?"), and do it whenever the user asks about models, cost or speed. Many
+installs run every part on one model nobody chose for that job.
+
+Explain it in plain words. Vornik has several **slots**, each with its own
+model: one for every assistant role, and one for every step that files the
+user's notes into memory. Change a slot only after the user says yes to it.
+
+### 1. See what each slot uses now
+
+```
+vornikctl models tiers                             # every assistant role and its model
+vornikctl config show --provenance --json=false    # every setting; read the lines named below
+vornikctl models list                              # models your providers offer, with prices
+vornikctl doctor                                   # model_* checks: failing or retired models
+```
+
+`models tiers` prints each role's model. `(setup model)` means nobody chose
+one: the role runs on the installation's default model. Start with the swarms
+that `vornikctl project list` shows in use.
+
+In `config show`, read `chat.model`, `chat.router.*.endpoint`,
+`runtime.agent_llm.*`, `agent_admin.models` and `memory.*`. `file` beside a
+value means someone set it; `unset` means the "If unset" column below applies.
+When a memory step's `enabled` setting is not `true`, the step makes no calls:
+show it as "off", and do not turn it on just to give it a model.
+
+### 2. Recommend one model per slot
+
+Show the user one table: the slot, its model now, your suggestion, the reason.
+Fill it from this one, using only models that `vornikctl models list` shows.
+(That list may leave out embedding models; take those from the provider.)
+
+| Slot | Setting | If unset | What to recommend, and why |
+|---|---|---|---|
+| Planning and review roles (tier `complex`) | the role's model | default model | The strongest reasoning model available: a mistake here spoils every later step. |
+| Coding roles (tier `coding`) | the role's model | default model | A model made for code that calls tools reliably: it works through tools. |
+| Routine roles (tier `standard`) | the role's model | default model | A fast, cheaper model that calls tools: the work is mechanical. |
+| Yes/no and sorting roles (tier `trivial`) | the role's model | default model | The cheapest model that returns valid JSON: the answers are one line. |
+| Roles that look at images (tier `vision`) | the role's model | default model | A model that accepts images **and** calls tools: a text-only model fails. |
+| Searching memory by meaning | `memory.embedding_model` | search by words only | A small embedding model that knows the user's languages and returns **1024** numbers: see the warning in part 3. |
+| Sorting search results | `memory.reranker.model` | default chat model | The fastest small model: a task waits for it, and after 15 seconds Vornik goes on without it. |
+| Labelling notes by kind | `memory.classifier.model` | default chat model | A small, cheap model: it picks from a fixed list, in the background. |
+| Naming notes | `memory.titler.model` | default chat model | A small, cheap model: a few words per note, in the background. |
+| Project summary | `memory.llm_consolidate_model` | default chat model | A small, cheap model: one paragraph, once an hour. It runs only while labelling is on too. |
+| Knowledge graph: finding names | `memory.graph.extractor_model` | `openai.gpt-oss-20b-1:0` | A small model with reliable JSON that does not "think" at length: long thinking can use up the answer. |
+| Knowledge graph: matching names | `memory.graph.resolver_model` | `openai.gpt-oss-20b-1:0` | A small model with reliable JSON: it decides whether two names mean the same thing. |
+| Knowledge graph: finding links | `memory.graph.relationship_model` | `openai.gpt-oss-120b-1:0` | The strongest of the four: it has to understand how things relate. |
+| Knowledge graph: checking | `memory.graph.validator_model` | `openai.gpt-oss-20b-1:0` | A small model with reliable JSON: it accepts or rejects each finding. |
+
+A role with no tier belongs in the row that describes its work.
+
+**The knowledge graph defaults are Amazon Bedrock names.** On an install
+without Bedrock they may not answer. If the graph is on and these settings are
+unset there, set all four.
+
+Say these trade-offs once, not for every slot:
+
+- **Where the text goes.** A model on the user's own machine or network keeps
+  the work there. A **remote** model sends that slot's work to its provider:
+  for a role, everything it reads and writes; for a memory slot, the text of
+  the notes, from every project. Treat every provider in `models list` as
+  remote, except `http` when `chat.router.http.endpoint` names a machine the
+  user runs. A model whose ID ends in `:cloud` or `-cloud` is remote even
+  there. For the embedding model, look at `memory.embedding_endpoint` instead. If you cannot
+  tell, call it remote.
+- **Cost.** The price columns are US dollars per million tokens. A `-` means
+  Vornik knows no price, not that the model is free. Most memory slots run for
+  every note, so their price adds up.
+- **Speed.** Chat, memory search and sorting its results keep someone waiting.
+  The other memory slots run in the background and may be slow.
+- **Open models.** An open-weight model can later move to the user's own
+  hardware; a closed one cannot.
+
+`models list` does not show how much text a model can hold, or whether it
+accepts images. Check the provider's own page and say which page you used. If
+you could not find out, say so; do not guess. When `agent_admin.models` is
+set, it is the operator's own list, with a line on what each model is good
+for: prefer it.
+
+### 3. Ask, then test the model
+
+**A remote model needs a clear yes first**, for that slot and that provider:
+"This sends your notes to <provider>. Is that all right?" The test below makes
+one real call, which a paid provider bills, so ask before you run it.
+
+Test any model except the embedding one through Vornik itself. Vornik uses the
+provider key it already holds, so no key passes through this chat:
+
+```
+[ -r ~/.config/vornik/shell-env.sh ] && . ~/.config/vornik/shell-env.sh
+curl -sS -m 60 "${VORNIK_API_URL:-http://localhost:8080}/api/v1/chat/completions" \
+  -H "X-API-Key: $VORNIK_API_KEY" -H 'Content-Type: application/json' -d '{
+  "model": "MODEL-ID", "max_tokens": 1024,
+  "messages": [{"role": "user", "content": "Call the get_time tool."}],
+  "tools": [{"type": "function", "function": {"name": "get_time",
+    "description": "Returns the current time.",
+    "parameters": {"type": "object", "properties": {}}}}]}'
+```
+
+It passes when the reply's `model` is the one you asked for (the provider may
+add a prefix or a version) and it holds a `tool_calls` entry for `get_time`. An error, or another model's name, is a
+fail. For a role, plain text instead of `tool_calls` is a fail too. For a
+memory slot, repeat the call without `tools`, ask for a small JSON object, and
+check that the reply is valid JSON. Never switch a slot to a model that failed.
+
+Test an **embedding model** on the setup page (`/ui/setup`, Long-term memory,
+**Test embedding**).
+
+> **Embedding warning.** Vornik's memory stores 1024 numbers per note, and a
+> model must return exactly that many. Leave the dimension blank or enter 1024.
+> From 2027.1.0 setup asks a wide `qwen3-embedding` or `text-embedding-3` model
+> for 1024 (search can then be less exact), refuses any other model that
+> does not fit and says why; a value set by hand leaves memory searching by
+> keyword only. After a change of model setup names the projects to re-embed.
+> On an older version, read the dimension the test reports and stop unless it is
+> 1024. (An install whose operator rebuilt that database column uses its own
+> count.)
+
+### 4. Switch it
+
+Write down the old value first, so you can go back.
+
+| Slot | How | Takes effect |
+|---|---|---|
+| One role | The console: Swarms, edit the swarm, set the role's model. Vornik tests the model before it saves. | at once, for new tasks |
+| Many roles, on a provider Vornik has a profile for | `vornikctl models profile list`, then `vornikctl models profile apply NAME` to preview, and the same with `--apply` to write. Vornik tests each model. It **replaces** the tier and role choices already made. | after a restart |
+| Many roles, any other provider | `runtime.agent_llm.tiers` in the config file | after a restart |
+| Embedding model | The setup page, Long-term memory | after a restart |
+| Every other memory slot | its setting in the config file | after a restart |
+
+An assistant connected with `vornikctl agent connect` can also set a `model`
+on the roles of its own swarms, with the `define_swarm` tool that connection
+gives it; the user approves a remote model on the phone.
+
+For a memory slot, `vornikctl config reload` is **not** enough: `config show`
+prints the new model while Vornik still uses the old one. From 2027.1.0 the
+reload warns that a restart is needed; before that, nothing did. Make all the config-file changes, run `vornikctl doctor`, then restart
+once, following the restart guard in Step 6.
+
+After a new embedding model, old notes must be processed again, or searches
+compare numbers from two different models. Run `vornikctl memory reembed
+--project <id>` for each project. It sends every note of that project to the
+new model, so name the provider and the cost before you start. Going back to
+the old embedding model means running it again.
+
+### 5. Check it worked
+
+```
+vornikctl models tiers                             # the role shows the new model
+vornikctl config show --provenance --json=false    # the memory setting shows it, from "file"
+vornikctl doctor                                   # model_tiers, model_route_coverage, model_calls_live
+vornikctl memory stats                             # after a new embedding model: coverage and queue
+```
+
+`model_calls_live` counts real calls since the last restart, memory slots
+included, so look again after some work has run. If a slot fails, put the old
+value back. Finish by showing the user the table with the models now in use.
 
 ## Connecting an assistant to Vornik (agent administration)
 

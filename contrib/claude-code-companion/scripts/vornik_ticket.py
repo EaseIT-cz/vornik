@@ -73,7 +73,6 @@ def read_ticket():
 def ask_for_ticket(command, script, args_file, url):
     """Keeps the arguments, prints the next step, and exits 0 so the command
     still prints its end marker."""
-    _sweep_abandoned()
     fd, kept = tempfile.mkstemp(prefix=RETRY_PREFIX)
     os.close(fd)
     os.chmod(kept, 0o600)
@@ -96,6 +95,7 @@ def ask_for_ticket(command, script, args_file, url):
 
 def credentials(command, script, args_file, ticket_mode):
     """Returns (url_base, bearer) for one call, or exits."""
+    _sweep_abandoned(args_file)  # on every run, also one that has a key (GitHub #1231)
     url = url_base()
     if not url:
         print("error: no Vornik URL: set VORNIK_URL, or the plugin's Vornik URL option")
@@ -108,8 +108,9 @@ def credentials(command, script, args_file, ticket_mode):
     return url, token
 
 
-def _sweep_abandoned():
-    """Removes kept arguments files a model never ran again (review b49c)."""
+def _sweep_abandoned(in_use):
+    """Removes kept arguments files a model never ran again (review b49c), but
+    not in_use, the one this run was given."""
     tmp = tempfile.gettempdir()
     try:
         names = os.listdir(tmp)
@@ -121,7 +122,7 @@ def _sweep_abandoned():
             continue
         path = os.path.join(tmp, name)
         try:
-            if os.path.isfile(path) and now - os.path.getmtime(path) > STALE_SECONDS:
+            if path != in_use and os.path.isfile(path) and now - os.path.getmtime(path) > STALE_SECONDS:
                 os.remove(path)
         except OSError:
             pass
@@ -141,4 +142,7 @@ def rejected_ticket(code):
     if code == 401:
         return ("the call ticket was refused: it is used once and lasts 5 minutes. "
                 "Call call_ticket again and rerun the same command with the new ticket.")
+    if code == 403:
+        return ("the call ticket was accepted but does not allow this call: a ticket is for one delegate call by its "
+                "key. A new ticket will not help; check that the key may run this workflow.")
     return ""

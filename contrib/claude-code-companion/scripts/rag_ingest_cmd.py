@@ -7,6 +7,7 @@ Usage: rag_ingest_cmd.py [--ticket-stdin] <arguments file>
 import sys, os, json, base64, shlex, urllib.request, urllib.error
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import vornik_scope  # noqa: E402  (GitHub #1294)
 import vornik_ticket  # noqa: E402  (GitHub #1227)
 
 ARGS_FILE, TICKET_MODE = vornik_ticket.split_argv(sys.argv)
@@ -147,35 +148,10 @@ def git(args, cwd):
         return ""
     return out.stdout.strip() if out.returncode == 0 else ""
 
-def normalize_remote(url):
-    for suf in (".git",):
-        if url.endswith(suf):
-            url = url[:-len(suf)]
-    # Strip scheme first so any embedded "user@" sits at the start.
-    for pre in ("https://", "http://", "ssh://"):
-        if url.startswith(pre):
-            url = url[len(pre):]
-    # Then strip any "<user>@" prefix: covers git@, gitlab@,
-    # https://user@host shapes, and any future provider that ships a
-    # different username convention. The "@" must come before the
-    # first ":" or "/" to actually be a user separator (otherwise it is
-    # inside the path).
-    at_idx = url.find("@")
-    if at_idx > 0:
-        first_sep = min(
-            (i for i in (url.find(":"), url.find("/")) if i != -1),
-            default=-1,
-        )
-        if first_sep == -1 or at_idx < first_sep:
-            url = url[at_idx + 1:]
-    if ":" in url and "/" not in url.split(":", 1)[0]:
-        url = url.replace(":", "/", 1)
-    return url
-
 def scope_of_repo(top):
     # No remote: the repository's folder name. Never empty.
     url = git(["config", "--get", "remote.origin.url"], top)
-    return normalize_remote(url) if url else os.path.basename(top)
+    return vornik_scope.normalize_remote(url) if url else os.path.basename(top)
 
 def cwd_scope():
     # Files outside any repository: the working directory's repository, and
@@ -336,7 +312,7 @@ body = {
 # The plugin names itself: Cloudflare (error 1010) refuses Python's default
 # "Python-urllib" signature, which blocked every call behind it (GitHub #628).
 # Keep the version equal to plugin.json; scripts/user_agent_test.sh checks it.
-VORNIK_UA = "vornik-companion/0.55.0 (claude-code)"
+VORNIK_UA = "vornik-companion/0.56.2 (claude-code)"
 req = urllib.request.Request(
     url,
     data=json.dumps(body).encode("utf-8"),

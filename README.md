@@ -12,9 +12,9 @@ in isolated containers, with no network egress by default.**
 [![License](https://img.shields.io/badge/license-AGPL--3.0-1665AD)](LICENSE)
 [![CI](https://github.com/EaseIT-cz/vornik/actions/workflows/ci.yaml/badge.svg)](https://github.com/EaseIT-cz/vornik/actions/workflows/ci.yaml)
 [![Docs](https://img.shields.io/badge/docs-vornik.io-1665AD)](https://docs.vornik.io)
-[![Stars](https://img.shields.io/github/stars/EaseIT-cz/vornik?style=flat&color=1665AD)](https://github.com/EaseIT-cz/vornik/stargazers)
+[![Stars](https://img.shields.io/github/stars/EaseIT-cz/vornik?style=flat&color=1665AD)](https://github.com/EaseIT-cz/vornik)
 
-[Quick start](#quick-start) · [How it works](#how-it-works) · [Benchmarks](#benchmarks-measured-not-asserted) · [Docs](https://docs.vornik.io)
+[Quick start](#let-your-agent-install-it) · [How it works](#how-it-works) · [Benchmarks](#benchmarks--measured-not-asserted) · [Docs](https://docs.vornik.io)
 
 </div>
 
@@ -62,8 +62,9 @@ curl -fsSLO "$base/quickstart.sh" && curl -fsSLO "$base/quickstart.sh.sha256"
 sha256sum -c quickstart.sh.sha256 && VORNIK_REF="$REF" bash quickstart.sh
 ```
 
-When it finishes, open <http://localhost:8080/ui>. A first-run guide takes three steps
-in the browser: connect a model (with a live connection test), choose what your
+When it finishes, open <http://localhost:8080/ui> and sign in with the API key it
+generated (`VORNIK_API_KEY` in `~/.config/vornik/secrets/api.env`). A first-run guide
+takes three steps in the browser: connect a model (with a live connection test), choose what your
 assistant is for, and say hello. Vornik restarts itself once on the way; long-term
 memory is optional and can be set up later. Details and tunables:
 [deployments/podman/README.md](deployments/podman/README.md).
@@ -72,12 +73,11 @@ memory is optional and can be set up later. Details and tunables:
 
 ```sh
 git clone https://github.com/EaseIT-cz/vornik && cd vornik
-go build -o bin/vornik ./cmd/vornik     # the Community daemon
-./bin/vornik                            # reads ./config.yaml
-vornikctl init project my-project --swarm basic-swarm
-vornikctl task submit -p my-project --prompt "Summarise README.md"
-vornikctl task tail   -p my-project <taskId>
+make build    # bin/vornik (the daemon) and bin/vornikctl (the CLI)
 ```
+
+[Getting started](docs/public/getting-started/index.md#point-vornik-at-a-database) goes
+on from there: the database, the first start, a swarm, a project and a task.
 
 </details>
 
@@ -159,7 +159,10 @@ through a multi-agent swarm and scores what the agents did, not just whether the
 finished. On one RTX 3090, the open-weight `gemma-4-26b-a4b` (4B active parameters)
 completed 89 to 90 of 90 tasks, for €1.34 to €1.40 of electricity per full run.
 
-**Memory retrieval** is measured on the public LongMemEval dataset (last measured on 2026.11.7):
+**Memory retrieval** is measured on the public LongMemEval dataset. On 120 items, Vornik
+reaches recall 0.985, precision 0.985 and MRR 0.996 (last measured on 2026.11.7).
+
+Against another memory system, hindsight 0.9.0, on six items (an earlier release):
 
 <img src="docs/public/assets/benchmark-retrieval.svg" alt="Retrieval quality on LongMemEval: recall tied at 1.000; Vornik precision 0.944 vs 0.681, MRR 0.944 vs 0.729" width="100%">
 
@@ -178,7 +181,7 @@ judge-free figures did not move at all, so the judge-free tier is the headline n
 
 | | |
 |---|---|
-| **Runs on your hardware** | One daemon, one Postgres. No SaaS, no telemetry you did not switch on. |
+| **Runs on your hardware** | One daemon, one Postgres, no SaaS. Vornik sends two anonymous counts, a new installation and a new project, and nothing about your work; [one setting turns them off](docs/public/reference/telemetry-and-privacy.md). |
 | **Agents are contained** | Rootless Podman, no direct egress, tools brokered over MCP; a connection to a private or tailnet address is refused unless its host is listed. |
 | **Work is durable** | Leased tasks, persisted results, classified failures, resumable runs. |
 | **Memory that compounds** | pgvector RAG with a gate stack, scoped per project and per repo. |
@@ -227,7 +230,7 @@ Full documentation: <https://docs.vornik.io>
 - **An LLM provider** — a self-hosted open-weight endpoint, or a cloud API
 
 ```sh
-make build    # go build ./...
+make build    # bin/vornik and bin/vornikctl
 make test     # go test ./...  (integration tests need PostgreSQL)
 make lint     # gofmt + go vet
 ```

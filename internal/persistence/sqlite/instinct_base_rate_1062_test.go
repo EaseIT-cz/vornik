@@ -17,7 +17,9 @@ func TestToolErrorStepsBaseRate_1062(t *testing.T) {
 	ctx := context.Background()
 	db := sqlitetest.Memory(t)
 	repo := sqlite.NewInstinctRepository(db.DB)
-	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	// The real time: RecomputeConfidence reads the clock itself, so a fixed date
+	// failed once it was a BaseRateWindow old (2026-12-23, every CI run).
+	now := time.Now().UTC().Truncate(time.Second)
 	w := persistence.BaseRateWindow
 	n := 0
 	step := func(swapped string, ok bool, at time.Time) persistence.ToolErrorStep {

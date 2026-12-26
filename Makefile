@@ -3,7 +3,7 @@
 .PHONY: build test vet fmt lint docs-gen ui-css ui-css-check
 
 build:
-	go build ./...
+	go build -o bin/ ./cmd/vornik ./cmd/vornikctl
 
 test:
 	go test ./...

@@ -1,0 +1,56 @@
+# Vornik Community Edition: vornikctl on a real Mac, on every push to main.
+# Injected into the public repo at export time by scripts/export-public-ce.sh.
+#
+# A workflow of its own, so that the README's CI badge speaks of ci.yaml alone:
+# twice in December 2026 GitHub had no free Mac, cancelled the job unstarted
+# after 15 minutes, and a tree whose tests all passed showed "failing".
+name: macos
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # The packages `vornikctl agent` depends on, run natively on a Mac on every
+  # push, so a darwin regression shows at export time, not at tag time
+  # (packaging design, amendment 2026-10-02). macOS runners cost nothing on a
+  # public repository.
+  macos-check:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+      # Build AND run it: an execution failure must show on the export push,
+      # not first at a release tag (packaging design, "As shipped, 2026.10.2").
+      # vornikctl version prints to stderr, so both streams are captured.
+      - name: Build and run vornikctl
+        run: |
+          set -euo pipefail
+          go build -o "$RUNNER_TEMP/vornikctl" ./cmd/vornikctl
+          out="$("$RUNNER_TEMP/vornikctl" version 2>&1)"
+          printf '%s\n' "$out"
+          case "$out" in
+            *"vornikctl version"*) ;;
+            *) echo "::error::vornikctl version printed no version line"; exit 1 ;;
+          esac
+          "$RUNNER_TEMP/vornikctl" agent connect --help >/dev/null
+      # go test passes on a package with no tests and on a -run that matches
+      # none; a floor on the PASS count keeps this check from going vacuous
+      # (review 20261002-0013 F4).
+      - name: The agent packages' tests, natively
+        run: |
+          set -euo pipefail
+          out="$(go test -v ./internal/agentbridge/... ./internal/harnessconfig/... 2>&1)" || { echo "$out"; exit 1; }
+          n="$(grep -c -- '--- PASS' <<<"$out" || true)"
+          echo "agentbridge + harnessconfig: $n tests passed"
+          [ "$n" -ge 10 ] || { echo "::error::only $n tests ran; expected at least 10"; exit 1; }
+          out="$(go test -v ./internal/cli/ -run 'Agent|Connect|Bridge|Harness' 2>&1)" || { echo "$out"; exit 1; }
+          n="$(grep -c -- '--- PASS' <<<"$out" || true)"
+          echo "cli agent tests: $n passed"
+          [ "$n" -ge 10 ] || { echo "::error::only $n cli agent tests ran; expected at least 10"; exit 1; }
